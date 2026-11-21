@@ -1,0 +1,65 @@
+name: Build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '0 0 * * *'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - packages/a2uigen_annotation
+          - packages/a2uigen
+          - packages/a2uigen/example
+        dependencies: [get]
+
+    name: ${{ matrix.package }} (${{ matrix.dependencies }})
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+
+      - name: Remove nested example
+        # The example is tested as its own matrix entry, like freezed's CI.
+        if: matrix.package == 'packages/a2uigen'
+        run: rm -rf example
+
+      - name: Install dependencies
+        run: flutter pub ${{ matrix.dependencies }}
+
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed .
+
+      - name: Generate code
+        if: matrix.package == 'packages/a2uigen/example'
+        run: flutter pub run build_runner build
+
+      - name: Analyze
+        if: matrix.package == 'packages/a2uigen_annotation'
+        run: dart analyze --fatal-infos
+
+      - name: Analyze
+        if: matrix.package == 'packages/a2uigen'
+        run: flutter analyze
+
+      - name: Analyze
+        if: matrix.package == 'packages/a2uigen/example'
+        run: flutter analyze || true
+
+      - name: Test
+        run: flutter test

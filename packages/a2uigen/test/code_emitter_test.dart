@@ -1,0 +1,2819 @@
+/// Contract tests for code emission (`CodeEmitter` + `PropsGenerator`).
+///
+/// From an `@A2uiGenProps()` class + the `@A2uiGenComponent`-annotated
+/// implementation class + `@A2uiGenCatalog` definition class, the generator emits
+/// into the part file (no imports: a `part` file resolves through the host's
+/// own imports):
+///
+/// 1. `final ComponentApi <camel>ComponentApi = ...` — `name` from the
+///    annotation, `schema` = `Schema.fromMap(<SchemaEmitter marker map>)`
+///    inlined verbatim, plus `allowedParents`/`allowedChildren`;
+/// 2. `<propsClass> <camel>PropsFrom(ComponentProps raw)` — the decoder, one
+///    read recipe per [PropFieldKind];
+/// 3. `class $<Pascal>Component extends ComponentImplementation` — the
+///    `$`-base whose `super(builder: ...)` closure forwards to the annotated
+///    class's static `build` (leaf: 3 positional args, the 4th dropped as
+///    `Object? _`; child-bearing: 4 with `buildChild`), and which declares the
+///    `static const ComponentSpec spec` carrier the catalog lists;
+/// 4. The per-catalog registry: the
+///    `final List<ComponentImplementation> <catalog>Components = ...` list plus
+///    the `CatalogImplementation <catalog>CatalogFrom(...)` composition carrying
+///    the Weight def so the schema markers resolve.
+///
+/// ## The API contract these tests assume
+///
+/// * `CodeEmitter` (no-arg constructor) with `String emitComponent(PropsModel
+///   model)` (one component's full chunk, plus the `_a2uiWriterFor` helper
+///   when `model.hasWritable`), `String emitCatalog(CatalogModel catalog)`,
+///   and an optional `emitted` dedup set (key `'writer'`).
+/// * `CatalogModel` with named parameters `catalogId`, `instructions`,
+///   `definitionClassName`, `components`.
+/// * `PropsGenerator` with `String generateLibrary(LibraryElement library)` —
+///   reads every component, emits every chunk, and appends the
+///   `@A2uiGenCatalog` registry chunk. Throws for a catalog naming a component
+///   the library has no props model for.
+///
+/// ## Identifier naming
+///
+/// All identifiers derive from the model: `<camel>ComponentApi`,
+/// `<camel>PropsFrom` (returning the hand-written props class), the
+/// `$<Pascal>Component` `$`-base, and the registry `a2ui` + PascalCase(base) +
+/// `Components` / `<lowerFirst(base)>CatalogFrom` (from the definition class
+/// name with the `CatalogDefinition` suffix stripped). No generated enum
+/// types: an `enumerated` field's type is the hand-written enum class,
+/// referenced bare in the decoder.
+///
+/// ## The decoder recipes (per PropFieldKind, against the real SDK)
+///
+/// `ComponentProps` provides `value(k)`, `string(k)`, `number(k)`,
+/// `boolean(k)`, `list(k)`, `writable(k)`, `action(k)`, `child(k)`,
+/// `children(k)`, plus the statics `asString/asNumber/asBoolean` and
+/// `unwrap`. The recipes:
+///
+/// * `string`/`number`/`boolean` → `raw.string/number/boolean('k')`;
+/// * `stringList` → `raw.list('k').whereType<String>().toList()`;
+/// * `writable` → `_a2uiWriterFor(context, raw, 'k')` (the decoder gains a
+///   `BuildContext` parameter when the model `hasWritable`);
+/// * `enumerated` → `<EnumType>.fromJson(raw.string('k'))` — nothing is
+///   generated for the enum itself;
+/// * `child`/`childList`/`action` → `raw.child/children/action('k')` (no cast:
+///   the child fields are typed with the SDK's `ComponentNode`);
+/// * `arrayOfNestedProps` → `<camelOfNested>ListFrom(raw.list('k'))` and
+///   `nestedProps` → `<camelOfNested>From(map)` — generated sub-decoders
+///   reading each field literally through the `ComponentProps` statics;
+/// * requiredness/fallbacks: a required non-nullable field needs a value —
+///   `?? <defaultValue>` when annotated, else the zero value (`''` / `0` /
+///   `false`; `const []` for a required stringList); a required enum maps its
+///   default through `fromJson` or falls back to the first declared member;
+///   required nullable and optional fields are passed straight.
+///
+/// ## Catalog composition
+///
+/// The generated composition copies the definition's getters, takes REQUIRED
+/// `components`/`functions` parameters (DECIDED: the registries are `final`
+/// and cannot be parameter defaults), and inlines the SchemaEmitter's
+/// `lastCatalogDefinitions` (`{'Weight': {...}}`) as `definitions:`.
+///
+/// ## String-matching convention
+///
+/// Assertions are `contains(...)` over the emitted chunk; multi-line
+/// assertions pin the exact line breaks `dart format width=80` preserves.
+library;
+
+import 'package:a2uigen/src/code_emitter.dart';
+import 'package:a2uigen/src/props_model.dart';
+import 'package:a2uigen/src/props_generator.dart';
+import 'package:a2uigen/src/props_reader.dart';
+import 'package:a2uigen/src/schema_emitter.dart';
+import 'package:analyzer/dart/element/element.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'synthetic_library.dart';
+
+// -----------------------------------------------------------------------------
+// Synthetic sources
+// -----------------------------------------------------------------------------
+
+/// The `a2ui_core` enums the function fixtures spell on the annotation. They
+/// live in the HOST, not in the canonical annotation file, so these
+/// declarations are the only ones in scope.
+const String _kCoreEnums = '''
+/// The `a2ui_core` return-type enum stand-in (`catalog.dart:78`) with the
+/// published member order — the reader maps the annotation value by name.
+enum A2uiReturnType {
+  string,
+  number,
+  boolean,
+  array,
+  object,
+  validationResult,
+  any,
+  void_,
+}
+
+/// The `a2ui_core` callers enum stand-in (`catalog.dart:112`) with the
+/// published members and `jsonValue` payloads.
+enum AllowedCallers {
+  rendererOnly('rendererOnly'),
+  agentOnly('agentOnly'),
+  rendererOrAgent('rendererOrAgent');
+
+  const AllowedCallers(this.jsonValue);
+
+  final String jsonValue;
+}
+''';
+
+/// Resolves a fixture host beside the canonical-URI annotation stand-ins with
+/// the `a2ui_core` enums declared in the host (see [_kCoreEnums]). The ref
+/// shells, the untyped `Object` carrier, and the `$`-base shells are registered
+/// under the trusted `package:a2ui_core` URI: a host-declared same-named ref
+/// is a resolved impostor the classifier rejects, and the host must NOT
+/// re-declare them (an import collision makes the name unresolvable). The
+/// `Object` carrier is the ALIASED shape so the classifier's typedef route
+/// recognizes the args classes' `Object?` fields while the `call` methods'
+/// `Object?` return type stays `dart:core`'s. The function fixtures keep their
+/// own `Object`-named shells in the host — see [_resolveFunctionHost].
+Future<LibraryElement> _resolveHost(String hostSource, String hostUri) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      const SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        kCanonicalAnnotationStandInsWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        kCanonicalAnnotationBarrelWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiCoreUri,
+        '$kA2uiCoreRefStandIns\n$kA2uiCoreObjectCarrierAliasedStandIn\n$a2uiBaseStandIns',
+      ),
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
+  );
+}
+
+/// The `emitFunction` fixture route: the canonical-URI annotation stand-ins
+/// with the `a2ui_core` enums declared in the host, and the trusted core file
+/// beside them. The refs and the `Object` carrier come from the trusted URI
+/// (the classifier's `_libraryIsTrusted` rejects a resolved same-named
+/// impostor); the carrier is hidden from the import so the `call` methods'
+/// `Object?` return type keeps resolving to `dart:core`'s `Object`.
+Future<LibraryElement> _resolveFunctionHost(String hostSource, String hostUri) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      const SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        kCanonicalAnnotationStandInsWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        kCanonicalAnnotationBarrelWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiCoreUri,
+        '$kA2uiCoreRefStandIns\n$kA2uiCoreObjectCarrierStandIn\n$a2uiBaseStandIns\n$kA2uiGenFunctionCanonicalStandIn',
+      ),
+      SyntheticFile(
+        hostUri,
+        // The refs come from the trusted URI; the trusted `Object` carrier is
+        // hidden from the import (see the doc comment).
+        hostSource,
+        importsCanonicalAnnotations: true,
+      ),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
+  );
+}
+
+/// The `validate:`-fixture route: the canonical file carries the
+/// `validate`-carrying `A2uiGenComponent` / `A2uiGenProp` and the host declares the
+/// `a2ui_core` enums itself.
+Future<LibraryElement> _resolveValidateHost(String hostSource, String hostUri) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      const SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        kValidateCarryingAnnotationStandInsWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        kCanonicalAnnotationBarrelWithoutCoreEnums,
+      ),
+      const SyntheticFile(kA2uiCoreUri, kA2uiCoreRefStandIns),
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
+  );
+}
+
+/// The SDK stand-ins the `build`/`call` signatures mention (the generator only
+/// needs the names, so these stay empty shells), plus the `$`-base shells the
+/// annotated classes `extend`. The ref shells are NOT declared here:
+/// [_resolveHost] registers them under the trusted `package:a2ui_core` URI —
+/// a host-declared same-named ref that resolves is an impostor the classifier
+/// rejects. The `emitFunction` fixture declares them in the host instead.
+const String _kSdkStandIns =
+    '''
+import 'package:a2ui_core/a2ui_core.dart';
+
+class BuildContext {}
+
+class Widget {}
+
+class ChildWidgetBuilder {}
+
+/// The plain-named child ref the reader recognizes by name.
+class A2uiGenNodeRef {}
+
+/// The plain-named action ref the reader recognizes by name.
+class A2uiGenActionRef {}
+
+/// The plain-named context type the `@A2uiGenFunction` class's `call` method's
+/// second positional parameter must be — recognized by *declared name*
+/// (structural, like `A2uiGenNodeRef`).
+class DataContext {}
+
+$a2uiBaseStandIns
+
+abstract class \$TableComponent extends ComponentImplementation {}
+abstract class \$CardComponent extends ComponentImplementation {}
+abstract class \$AllKindsComponent extends ComponentImplementation {}
+abstract class \$StrictComponent extends ComponentImplementation {}
+abstract class \$PanelComponent extends ComponentImplementation {}
+abstract class \$BadgeComponent extends ComponentImplementation {}
+abstract class \$QueryComponent extends ComponentImplementation {}
+
+abstract class \$AllKindsFunction extends FunctionImplementation {}
+abstract class \$StrictFunction extends FunctionImplementation {}
+abstract class \$OpenUrlFunction extends FunctionImplementation {}
+abstract class \$BareFunction extends FunctionImplementation {}
+abstract class \$FormatPriceFunction extends FunctionImplementation {}
+abstract class \$RunQueryFunction extends FunctionImplementation {}
+''';
+
+/// [_kSdkStandIns] is used verbatim by the function and validate fixtures (they
+/// declare their own shells and must not collide with the trusted
+/// declarations). The component fixtures ride [_kSdkStandInsComponentRoute]:
+/// the trusted core file imported with the host's own shells hidden from the
+/// import. The refs are NOT hidden (the props classes must resolve the written
+/// `A2uiGenNodeRef` lexeme to the TRUSTED element); the `Object` carrier is NOT
+/// hidden either (the args classes' `Object?` fields must resolve to the
+/// trusted carrier, and the `call` methods' `Object?` return type still
+/// satisfies the return-type check because the typedef's base is `dart:core`'s
+/// `Object`).
+const String _kSdkStandInsComponentRoute =
+    '''
+import 'package:a2ui_core/a2ui_core.dart';
+
+class BuildContext {}
+
+class Widget {}
+
+class ChildWidgetBuilder {}
+
+/// The plain-named context type the `@A2uiGenFunction` class's `call` method's
+/// second positional parameter must be — recognized by *declared name*
+/// (structural, like `A2uiGenNodeRef`).
+class DataContext {}
+
+$a2uiBaseStandIns
+
+abstract class \$TableComponent extends ComponentImplementation {}
+abstract class \$CardComponent extends ComponentImplementation {}
+abstract class \$AllKindsComponent extends ComponentImplementation {}
+abstract class \$StrictComponent extends ComponentImplementation {}
+abstract class \$PanelComponent extends ComponentImplementation {}
+abstract class \$BadgeComponent extends ComponentImplementation {}
+abstract class \$QueryComponent extends ComponentImplementation {}
+
+abstract class \$AllKindsFunction extends FunctionImplementation {}
+abstract class \$StrictFunction extends FunctionImplementation {}
+abstract class \$OpenUrlFunction extends FunctionImplementation {}
+abstract class \$BareFunction extends FunctionImplementation {}
+abstract class \$FormatPriceFunction extends FunctionImplementation {}
+abstract class \$RunQueryFunction extends FunctionImplementation {}
+''';
+
+/// The `Table` header alignment vocabulary — a hand-written enum class
+/// recognized structurally.
+const String _kTextAlignEnum = '''
+enum TextAlign {
+  left('left'),
+  right('right');
+
+  const TextAlign(this.wire);
+
+  /// The wire spelling this member encodes to and decodes from.
+  final String wire;
+
+  String toJson() => wire;
+
+  static TextAlign? fromJson(String? value) => switch (value) {
+    'left' => TextAlign.left,
+    'right' => TextAlign.right,
+    _ => null,
+  };
+}
+''';
+
+/// The `StrictProps.tone` vocabulary: first member `info`, second `warn`, so
+/// the two required-enum fallback spellings are distinguishable.
+const String _kBadgeToneEnum = '''
+enum BadgeTone {
+  info('info'),
+  warn('warn');
+
+  const BadgeTone(this.wire);
+
+  final String wire;
+
+  String toJson() => wire;
+
+  static BadgeTone? fromJson(String? value) => switch (value) {
+    'info' => BadgeTone.info,
+    'warn' => BadgeTone.warn,
+    _ => null,
+  };
+}
+''';
+
+/// The happy-path fixture: the leaf Table, a child-bearing Card, and the
+/// `@A2uiGenCatalog` definition class.
+const String _kHappyPath =
+    '''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+$_kTextAlignEnum
+
+@A2uiGenProps()
+abstract class TableProps({
+  @A2uiGenProp(description: 'Column headers') required final List<String> columns,
+  @A2uiGenProp(defaultValue: false) final bool? striped,
+  // A `@A2uiGenWritable()` parameter is a PLAIN constructor parameter: no `final`
+  // — the generated mixin supplies the getter, setter, and `canWriteQuery`.
+  @A2uiGenWritable() String? query,
+  final TextAlign? align,
+  final List<TableTab>? tabs,
+}) with _\$TableProps;
+
+mixin _\$TableProps {
+  List<String> get columns;
+  bool? get striped;
+  String? get query;
+  set query(String? value);
+  bool get canWriteQuery;
+  TextAlign? get align;
+  List<TableTab>? get tabs;
+}
+
+@A2uiGenProps()
+abstract class TableTab({
+  required final String label,
+  @A2uiGenProp(defaultValue: 1) final int? span,
+}) with _\$TableTab;
+
+mixin _\$TableTab {
+  String get label;
+  int? get span;
+}
+
+@A2uiGenComponent('Table', allowedChildren: [])
+class TableComponent extends \$TableComponent {
+  const TableComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, TableProps props) =>
+      throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class CardProps({
+  @A2uiGenProp(description: 'Heading') required final String? title,
+  @A2uiGenChildList() final List<A2uiGenNodeRef>? children,
+}) with _\$CardProps;
+
+mixin _\$CardProps {
+  String? get title;
+  List<A2uiGenNodeRef>? get children;
+}
+
+@A2uiGenComponent('Card', allowedParents: ['Row'])
+class CardComponent extends \$CardComponent {
+  const CardComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    CardProps props,
+    ChildWidgetBuilder buildChild,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenCatalog(
+  id: 'table-catalog',
+  instructions: 'Emit Table components.',
+  components: [TableComponent.spec],
+)
+class TableCatalogDefinition {}
+''';
+
+/// The per-kind fixture: one props class carrying every [PropFieldKind] that
+/// can coexist on a child-bearing component, plus the nested-object case.
+const String _kFieldKinds =
+    '''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+$_kTextAlignEnum
+$_kBadgeToneEnum
+
+@A2uiGenProps()
+abstract class AllKindsProps({
+  @A2uiGenProp(description: 'A string') required final String? text,
+  @A2uiGenProp(description: 'A number') required final double? ratio,
+  @A2uiGenProp(description: 'A flag') required final bool? enabled,
+  @A2uiGenProp(description: 'Tags') required final List<String> tags,
+  @A2uiGenWritable() String? query,
+  final TextAlign? align,
+  @A2uiGenChild() final A2uiGenNodeRef? body,
+  @A2uiGenChildList() final List<A2uiGenNodeRef>? items,
+  @A2uiGenAction() final A2uiGenActionRef? onPress,
+  final HeaderProps? header,
+  final List<HeaderProps>? tabs,
+}) with _\$AllKindsProps;
+
+mixin _\$AllKindsProps {
+  String? get text;
+  double? get ratio;
+  bool? get enabled;
+  List<String> get tags;
+  String? get query;
+  set query(String? value);
+  bool get canWriteQuery;
+  TextAlign? get align;
+  A2uiGenNodeRef? get body;
+  List<A2uiGenNodeRef>? get items;
+  A2uiGenActionRef? get onPress;
+  HeaderProps? get header;
+  List<HeaderProps>? get tabs;
+}
+
+@A2uiGenProps()
+abstract class HeaderProps({
+  required final String title,
+  @A2uiGenProp(defaultValue: 1) final int? span,
+}) with _\$HeaderProps;
+
+mixin _\$HeaderProps {
+  String get title;
+  int? get span;
+}
+
+@A2uiGenComponent('AllKinds')
+class AllKindsComponent extends \$AllKindsComponent {
+  const AllKindsComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    AllKindsProps props,
+    ChildWidgetBuilder buildChild,
+  ) => throw UnimplementedError();
+}
+
+/// A leaf carrying the non-nullable required scalars: each needs a fallback in
+/// the decoder (default when annotated, zero value otherwise).
+@A2uiGenProps()
+abstract class StrictProps({
+  required final String title,
+  required final int count,
+  required final bool visible,
+  @A2uiGenProp(defaultValue: 'body') required final String variant,
+  required final List<String> tags,
+  // Required non-nullable enum fields: the `''` zero value is wrong for a
+  // typed field — tone maps its default through fromJson, side falls back to
+  // the first declared member.
+  @A2uiGenProp(defaultValue: 'warn') required final BadgeTone tone,
+  required final BadgeTone side,
+}) with _\$StrictProps;
+
+mixin _\$StrictProps {
+  String get title;
+  int get count;
+  bool get visible;
+  String get variant;
+  List<String> get tags;
+  BadgeTone get tone;
+  BadgeTone get side;
+}
+
+@A2uiGenComponent('Strict', allowedChildren: [])
+class StrictComponent extends \$StrictComponent {
+  const StrictComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, StrictProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+/// The `emitFunction` fixtures: args classes read through
+/// `PropsReader.readFunction` whose decoders read a **raw
+/// `Map<String, Object?>`**, NOT a `ComponentProps` — so the per-kind recipes
+/// differ from the component decoder's (see the pinned recipes in the tests).
+const String _kFunctionKinds =
+    '''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+$_kTextAlignEnum
+$_kBadgeToneEnum
+
+// The per-kind fixture: every field kind that can coexist on a function's
+// args class. No writable/child/action: those need ComponentProps/BuildContext
+// machinery a raw function-args map does not carry (the generator should fail
+// such an args class — pinned by the last test in the emitFunction group).
+@A2uiGenProps()
+abstract class AllKindsArgs({
+  @A2uiGenProp(description: 'A string') required final String? text,
+  @A2uiGenProp(description: 'A number') required final double? ratio,
+  @A2uiGenProp(description: 'A flag') required final bool? enabled,
+  @A2uiGenProp(description: 'Tags') required final List<String> tags,
+  final TextAlign? align,
+  final HeaderProps? header,
+  final List<HeaderProps>? tabs,
+}) with _\$AllKindsArgs;
+
+mixin _\$AllKindsArgs {
+  String? get text;
+  double? get ratio;
+  bool? get enabled;
+  List<String> get tags;
+  TextAlign? get align;
+  HeaderProps? get header;
+  List<HeaderProps>? get tabs;
+}
+
+@A2uiGenProps()
+abstract class HeaderProps({
+  required final String title,
+  @A2uiGenProp(defaultValue: 1) final int? span,
+}) with _\$HeaderProps;
+
+mixin _\$HeaderProps {
+  String get title;
+  int? get span;
+}
+
+@A2uiGenFunction('allKinds', returnType: A2uiReturnType.any)
+class AllKindsFunction extends \$AllKindsFunction {
+  const AllKindsFunction();
+
+  static Object? call(AllKindsArgs args, DataContext context) =>
+      throw UnimplementedError();
+}
+
+// The fallback fixture: required non-nullable fields, mirroring StrictProps so
+// the component and function fallback rules are pinned side by side.
+@A2uiGenProps()
+abstract class StrictArgs({
+  required final String title,
+  required final int count,
+  required final bool visible,
+  @A2uiGenProp(defaultValue: 'body') required final String variant,
+  required final List<String> tags,
+  // Required non-nullable enum fields: tone maps its default through
+  // fromJson, side falls back to the first declared member.
+  @A2uiGenProp(defaultValue: 'warn') required final BadgeTone tone,
+  required final BadgeTone side,
+}) with _\$StrictArgs;
+
+mixin _\$StrictArgs {
+  String get title;
+  int get count;
+  bool get visible;
+  String get variant;
+  List<String> get tags;
+  BadgeTone get tone;
+  BadgeTone get side;
+}
+
+@A2uiGenFunction('strict', returnType: A2uiReturnType.string)
+class StrictFunction extends \$StrictFunction {
+  const StrictFunction();
+
+  static String call(StrictArgs args, DataContext context) =>
+      throw UnimplementedError();
+}
+
+// The callers fixture: declares both optional FunctionApi keys.
+@A2uiGenProps()
+abstract class OpenUrlArgs({
+  @A2uiGenProp(description: 'The URL to open') required final String? url,
+}) with _\$OpenUrlArgs;
+
+mixin _\$OpenUrlArgs {
+  String? get url;
+}
+
+@A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
+    description: 'Opens a URL, only callable by the agent.',
+    allowedCallers: AllowedCallers.agentOnly, requiresUserActivation: true)
+class OpenUrlFunction extends \$OpenUrlFunction {
+  const OpenUrlFunction();
+
+  static void call(OpenUrlArgs args, DataContext context) {}
+}
+
+// The omit fixture: omits both optional keys (returnType is inferred from the
+// Object? body, so the key still emits — as object).
+@A2uiGenProps()
+abstract class BareArgs({
+  @A2uiGenProp(description: 'A value') final Object? value,
+}) with _\$BareArgs;
+
+mixin _\$BareArgs {
+  Object? get value;
+}
+
+@A2uiGenFunction('bare')
+class BareFunction extends \$BareFunction {
+  const BareFunction();
+
+  static Object call(BareArgs args, DataContext context) =>
+      throw UnimplementedError();
+}
+
+// The catalog fixture: one component + one function registered together.
+@A2uiGenProps()
+abstract class PanelProps({
+  @A2uiGenProp(description: 'Heading') required final String? title,
+}) with _\$PanelProps;
+
+mixin _\$PanelProps {
+  String? get title;
+}
+
+@A2uiGenComponent('Panel', allowedChildren: [])
+class PanelComponent extends \$PanelComponent {
+  const PanelComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, PanelProps props) =>
+      throw UnimplementedError();
+}
+
+@A2uiGenCatalog(
+  id: 'panel-catalog',
+  instructions: 'Emit Panel components.',
+  components: [PanelComponent.spec],
+  functions: [FormatPriceFunction.spec],
+)
+class PanelCatalogDefinition {}
+
+// The headline example: formatPrice with a required num value and an
+// optional String? currency.
+@A2uiGenProps()
+abstract class FormatPriceArgs({
+  @A2uiGenProp(description: 'The amount') required final num value,
+  final String? currency,
+}) with _\$FormatPriceArgs;
+
+mixin _\$FormatPriceArgs {
+  num get value;
+  String? get currency;
+}
+
+@A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string,
+    description: 'Formats an amount as currency.')
+class FormatPriceFunction extends \$FormatPriceFunction {
+  const FormatPriceFunction();
+
+  static String call(FormatPriceArgs args, DataContext context) =>
+      throw UnimplementedError();
+}
+''';
+
+void main() {
+  late final LibraryElement happyLibrary;
+  late final LibraryElement kindsLibrary;
+  late final LibraryElement functionLibrary;
+  late final PropsReader reader;
+  late final CodeEmitter emitter;
+
+  setUpAll(() async {
+    happyLibrary = await _resolveHost(
+      _kHappyPath,
+      'package:my_app/lib/happy_path.dart',
+    );
+    kindsLibrary = await _resolveHost(
+      _kFieldKinds,
+      'package:my_app/lib/field_kinds.dart',
+    );
+    functionLibrary = await _resolveFunctionHost(
+      _kFunctionKinds,
+      'package:my_app/lib/function_kinds.dart',
+    );
+    reader = PropsReader();
+    emitter = CodeEmitter();
+  });
+
+  /// Reads the component whose annotated implementation class is
+  /// [componentClass] from [library].
+  PropsModel read(LibraryElement library, String componentClass) =>
+      reader.readProps(classNamed(library, componentClass));
+
+  /// Reads the [FunctionModel] of the `@A2uiGenFunction`-annotated implementation
+  /// class [functionClass] from [library].
+  FunctionModel readFn(LibraryElement library, String functionClass) =>
+      reader.readFunction(classNamed(library, functionClass));
+
+  /// The generated chunk for the `@A2uiGenFunction`-annotated implementation
+  /// class [functionClass] in [library] — `CodeEmitter.emitFunction`.
+  String emitFn(
+    LibraryElement library,
+    String functionClass, {
+    Set<String>? emitted,
+  }) => emitter.emitFunction(readFn(library, functionClass), emitted: emitted);
+
+  /// The generated chunk for the component [componentClass] in [library].
+  String emit(
+    LibraryElement library,
+    String componentClass, {
+    Set<String>? emitted,
+  }) => emitter.emitComponent(read(library, componentClass), emitted: emitted);
+
+  group('ComponentApi emission', () {
+    late final String tableSource;
+
+    setUpAll(() {
+      tableSource = emit(happyLibrary, 'TableComponent');
+    });
+
+    test('declares the generated ComponentApi named <camel>ComponentApi', () {
+      expect(
+        tableSource,
+        contains('final ComponentApi tableComponentApi = ComponentApi('),
+      );
+      expect(tableSource, contains("name: 'Table',"));
+    });
+
+    test('inlines the SchemaEmitter marker map into Schema.fromMap', () {
+      // The schema is SchemaEmitter().emit(model) verbatim.
+      expect(tableSource, contains('schema: Schema.fromMap('));
+      expect(
+        tableSource,
+        contains("'component': <String, Object?>{'const': 'Table'}"),
+      );
+      expect(
+        tableSource,
+        contains(
+          "'commonTypesRef': 'common_types.json#/\\\$defs/DynamicStringList'",
+        ),
+        reason:
+            'columns is a DynamicStringList union: its marker must sit in '
+            'the inlined schema map',
+      );
+      expect(
+        tableSource,
+        contains("'catalogDefRef': '#/\\\$defs/Weight'"),
+        reason:
+            'the weight property the schema emitter appends must survive '
+            'into the inlined map',
+      );
+    });
+
+    test('copies allowedChildren/allowedParents from the annotation', () {
+      // Table: allowedChildren: [], no allowedParents.
+      expect(tableSource, contains('allowedChildren: <String>[],'));
+      expect(tableSource, isNot(contains('allowedParents:')));
+      // Card: allowedParents: ['Row'], allowedChildren omitted.
+      final String card = emit(happyLibrary, 'CardComponent');
+      expect(card, contains("allowedParents: <String>['Row'],"));
+      expect(card, isNot(contains('allowedChildren:')));
+    });
+  });
+
+  group('decoder recipes per PropFieldKind', () {
+    late final String allKinds;
+
+    setUpAll(() {
+      allKinds = emit(kindsLibrary, 'AllKindsComponent');
+    });
+
+    test('the decoder is <camel>PropsFrom returning the props class', () {
+      // A two-way field is read through the scalar accessor, so the decoder
+      // takes no BuildContext parameter.
+      expect(
+        allKinds,
+        contains('AllKindsProps allKindsPropsFrom(ComponentProps raw)'),
+      );
+    });
+
+    test(
+      'string / number / boolean read through raw.string/number/boolean',
+      () {
+        // All three are required *nullable*: the read is passed straight.
+        expect(allKinds, contains("text: raw.string('text'),"));
+        expect(allKinds, contains("ratio: raw.number('ratio'),"));
+        expect(allKinds, contains("enabled: raw.boolean('enabled'),"));
+      },
+    );
+
+    test('stringList reads through raw.list filtered to Strings', () {
+      // Required and non-nullable: the SDK's list(k) never returns null.
+      expect(
+        allKinds,
+        contains("tags: raw.list('tags').whereType<String>().toList(),"),
+      );
+    });
+
+    test('writable reads the bound value through the scalar accessor', () {
+      // The query field is a nullable String writable: the decoder unwraps
+      // the resolved binding via raw.string, so the field carries the value.
+      expect(allKinds, contains("query: raw.string('query'),"));
+      // And it wires the writer through the SDK's `ComponentProps.writable(k)`
+      // accessor: null when the payload gave the key no data path, else a
+      // closure that writes the new value back.
+      expect(
+        allKinds,
+        contains(
+          "onWriteQuery: raw.writable('query') == null ? null : "
+          "(String? value) => raw.writable('query')!.set(value),",
+        ),
+      );
+      // No writer helper is emitted: the builder reaches the writer through
+      // ComponentProps.writable on the node's resolved props.
+      expect(allKinds, isNot(contains('_a2uiWriterFor(')));
+    });
+
+    test('enumerated reads through the hand-written enum class fromJson', () {
+      // Nothing is generated for the enum itself.
+      expect(
+        allKinds,
+        contains("align: TextAlign.fromJson(raw.string('align')),"),
+      );
+      expect(allKinds, isNot(contains('enum ')));
+      expect(allKinds, isNot(contains('Choice')));
+      expect(allKinds, isNot(contains('fromString')));
+    });
+
+    test(
+      'child / childList / action read through raw.child/children/action',
+      () {
+        // The child fields are typed with the SDK's `ComponentNode`, so the
+        // reads need no cast.
+        expect(allKinds, contains("body: raw.child('body'),"));
+        expect(allKinds, contains("items: raw.children('items'),"));
+        expect(allKinds, contains("onPress: raw.action('onPress'),"));
+      },
+    );
+
+    test('arrayOfNestedProps reads via a generated list sub-decoder over '
+        'raw.list', () {
+      // The pinned recipe: a sub-decoder maps each item map to a TableTab
+      // instance, reading each field literally through the ComponentProps
+      // statics.
+      final String table = emit(happyLibrary, 'TableComponent');
+      expect(table, contains("tabs: tableTabListFrom(raw.list('tabs'))"));
+      expect(
+        table,
+        contains('List<TableTab> tableTabListFrom(List<Object?> items)'),
+        reason:
+            'the sub-decoder signature: raw.list items in, nested props '
+            'instances out',
+      );
+      expect(
+        table,
+        contains(
+          'if (ComponentProps.unwrap(item) case final Map<Object?, Object?> '
+          'map)',
+        ),
+      );
+      expect(table, contains("ComponentProps.asString(map['label'])"));
+      expect(table, contains("ComponentProps.asNumber(map['span'])"));
+      // The nested instance is built through the props class's public const
+      // constructor.
+      expect(table, contains('TableTab('));
+    });
+
+    test(
+      'nestedProps decodes one object map through a generated sub-decoder',
+      () {
+        // Read `raw.value('header')` as a map, decode each field literally,
+        // build the nested props instance; null map → null.
+        expect(
+          allKinds,
+          contains("header: headerPropsFrom(raw.value('header'))"),
+        );
+        expect(
+          allKinds,
+          contains('HeaderProps? headerPropsFrom(Map<Object?, Object?>? map)'),
+        );
+        expect(allKinds, contains("ComponentProps.asString(map['title'])"));
+        expect(allKinds, contains("ComponentProps.asNumber(map['span'])"));
+        expect(allKinds, contains('HeaderProps('));
+      },
+    );
+
+    test('a nested enum field reads through <EnumType>.fromJson over the '
+        'asString static', () {
+      final String source = emitter.emitComponent(
+        PropsModel(
+          componentName: 'Panel',
+          componentClassName: 'PanelComponent',
+          componentBaseName: r'$PanelComponent',
+          propsClassName: 'PanelProps',
+          builderName: '',
+          fields: <PropFieldEntry>[
+            PropFieldEntry(
+              name: 'header',
+              kind: PropFieldKind.nestedProps,
+              required: false,
+              nullable: true,
+              nested: PropsModel(
+                componentName: 'PanelHeader',
+                componentClassName: 'PanelHeaderComponent',
+                componentBaseName: r'$PanelHeaderComponent',
+                propsClassName: 'PanelHeaderProps',
+                builderName: '',
+                fields: <PropFieldEntry>[
+                  PropFieldEntry(
+                    name: 'align',
+                    kind: PropFieldKind.enumerated,
+                    required: false,
+                    nullable: true,
+                    enumTypeName: 'TextAlign',
+                    enumWireValues: const <String>['left', 'right'],
+                    enumMemberNames: const <String>['left', 'right'],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+      expect(
+        source,
+        contains(
+          "align: TextAlign.fromJson(ComponentProps.asString(map['align'])),",
+        ),
+        reason:
+            'the nested sub-decoder must call the hand-written enum '
+            "class's fromJson over the asString static",
+      );
+      expect(source, isNot(contains('enum ')));
+      expect(source, isNot(contains('Choice')));
+      expect(source, isNot(contains('fromString')));
+    });
+
+    test(
+      'arrayOfNestedProps tolerates a nullable list (null in, const [] out)',
+      () {
+        // raw.list already gives an empty list when absent, so the decoder
+        // passes the sub-decoder's result straight; here the sub-decoder itself
+        // must not invent a non-null marker type.
+        final String table = emit(happyLibrary, 'TableComponent');
+        expect(table, contains('List<TableTab> tableTabListFrom'));
+        expect(table, contains('for (final Object? item in items)'));
+      },
+    );
+  });
+
+  group('requiredness and fallbacks', () {
+    late final String strict;
+
+    setUpAll(() {
+      strict = emit(kindsLibrary, 'StrictComponent');
+    });
+
+    test('required non-nullable scalars fall back to the zero value', () {
+      // A required non-nullable field cannot receive null, so the decoder
+      // applies `?? <zero>`.
+      expect(strict, contains("title: raw.string('title') ?? '',"));
+      expect(strict, contains("count: raw.number('count') ?? 0,"));
+      expect(strict, contains("visible: raw.boolean('visible') ?? false,"));
+    });
+
+    test('required scalars with a default fall back to the default', () {
+      expect(strict, contains("variant: raw.string('variant') ?? 'body',"));
+    });
+
+    test('a required enum with a default falls back through fromJson', () {
+      // The `''` zero value is wrong for a typed field: the fallback maps the
+      // wire default through the enum's decode half.
+      expect(
+        strict,
+        contains("tone: raw.string('tone') ?? BadgeTone.fromJson('warn'),"),
+        reason: 'default-mapped fallback: ?? <EnumType>.fromJson(<wire>)',
+      );
+      expect(strict, isNot(contains("tone: raw.string('tone') ?? 'warn'")));
+      expect(strict, isNot(contains("tone: ''")));
+    });
+
+    test(
+      'a required enum without a default falls back to the first member',
+      () {
+        expect(
+          strict,
+          contains("side: BadgeTone.info,"),
+          reason: 'no defaultValue: the fallback is the first declared member',
+        );
+        expect(strict, isNot(contains("side: raw.string('side')")));
+        expect(strict, isNot(contains("side: ''")));
+      },
+    );
+
+    test('required nullable fields are read without a fallback', () {
+      // Null is a legal value, so the read is passed straight.
+      final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
+      expect(allKinds, isNot(contains("raw.string('text') ??")));
+      expect(allKinds, isNot(contains("raw.number('ratio') ??")));
+      expect(allKinds, isNot(contains("raw.boolean('enabled') ??")));
+    });
+
+    test('optional fields are read without a fallback', () {
+      // The defaultValue is the *schema's* (emitted as `default`), not a
+      // decoder fallback — the builder reads `props.striped ?? false` itself.
+      final String table = emit(happyLibrary, 'TableComponent');
+      expect(table, contains("striped: raw.boolean('striped'),"));
+      expect(table, isNot(contains("raw.boolean('striped') ?? false")));
+    });
+  });
+
+  group(r'the $-base emission', () {
+    test(r'a leaf $-base drops buildChild and forwards three arguments to the '
+        'static build method', () {
+      final String table = emit(happyLibrary, 'TableComponent');
+      expect(
+        table,
+        contains(r'class $TableComponent extends ComponentImplementation'),
+        reason:
+            'the generated base carries the schema in super() '
+            'and declares the static const ComponentSpec spec carrier the '
+            'catalog lists',
+      );
+      expect(table, contains(r'$TableComponent() : super('));
+      expect(
+        table,
+        isNot(contains(r'const $TableComponent() : super(')),
+        reason:
+            'DECIDED: Schema.fromMap is a non-const extension-type '
+            r'constructor, so the $-base has a non-const constructor',
+      );
+      // DECIDED: the `$`-base ALSO declares the const spec carrier the
+      // catalog lists, because the non-const constructor means no instance
+      // can sit in a const annotation.
+      expect(
+        table,
+        contains('static const ComponentSpec spec = ComponentSpec('),
+        reason:
+            r'catalog entries are `static const` spec fields: '
+            r'the `$`-base declares the const carrier the impl class inherits',
+      );
+      expect(
+        RegExp(
+          r'static const ComponentSpec spec = ComponentSpec\(\s*'
+          r"'Table',\s*<String, Object\?>\{",
+        ).hasMatch(table),
+        isTrue,
+        reason:
+            'the carrier carries the contract name as its first positional '
+            'argument (the @A2uiGenComponent name, never derived from the class) '
+            'and the raw schema map as a const Map<String, Object?> literal — '
+            'NOT a Schema (Schema.fromMap is non-const, so it could never sit '
+            'in a const field). The emitter breaks the entries onto lines at '
+            '4-space indent; pin the shape semantically.',
+      );
+      // name/schema come from the GENERATED api, not a hand-written variable.
+      expect(table, contains('name: tableComponentApi.name'));
+      expect(table, contains('schema: tableComponentApi.schema'));
+      expect(table, isNot(contains('ChildWidgetBuilder buildChild')));
+      // The renderer still calls the builder with 4 args; the base drops
+      // the 4th as `Object? _`.
+      expect(table, contains('Object? _) =>'));
+      // TableProps has a writable (query), but the decoder reads the value
+      // through the scalar accessor, so it takes no BuildContext and the base
+      // forwards only the raw props.
+      expect(
+        table,
+        contains(
+          'TableComponent.build(\n'
+          '          context,\n'
+          '          A2uiGenNode(node),\n'
+          '          tablePropsFrom(raw),\n'
+          '        )',
+        ),
+      );
+    });
+
+    test(r'a child-bearing $-base keeps buildChild and forwards four', () {
+      final String card = emit(happyLibrary, 'CardComponent');
+      expect(card, contains('ChildWidgetBuilder buildChild) =>'));
+      expect(
+        card,
+        contains(
+          'CardComponent.build(\n'
+          '          context,\n'
+          '          A2uiGenNode(node),\n'
+          '          cardPropsFrom(raw),\n'
+          '          buildChild,\n'
+          '        )',
+        ),
+      );
+      // The child-bearing base carries the same const spec carrier (with its
+      // own allowedParents metadata).
+      expect(
+        card,
+        contains('static const ComponentSpec spec = ComponentSpec('),
+        reason:
+            r'every component `$`-base declares the const carrier, not '
+            r'just leaf bases',
+      );
+      expect(
+        card,
+        contains('allowedParents: <String>[\'Row\']'),
+        reason:
+            'the carrier carries the component metadata beside the schema '
+            'map (DECIDED marker shape: name + schemaMap + metadata)',
+      );
+    });
+
+    test('a writable component forwards only the raw props to the decoder', () {
+      final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
+      expect(allKinds, contains('allKindsPropsFrom(raw),'));
+    });
+  });
+
+  group('catalog registry emission', () {
+    CatalogModel tableCatalog() => CatalogModel(
+      catalogId: 'table-catalog',
+      instructions: 'Emit Table components.',
+      definitionClassName: 'TableCatalogDefinition',
+      components: <PropsModel>[read(happyLibrary, 'TableComponent')],
+    );
+
+    test('emits the final <catalog>Components registry list of impl-class '
+        'instances', () {
+      final String source = emitter.emitCatalog(tableCatalog());
+      expect(
+        source,
+        contains(
+          'final List<ComponentImplementation> a2uiTableCatalogComponents =',
+        ),
+        reason:
+            'DECIDED: Schema.fromMap is non-const, so the registry is '
+            'final and instantiates the impl classes',
+      );
+      expect(
+        source,
+        isNot(
+          contains(
+            'const List<ComponentImplementation> a2uiTableCatalogComponents =',
+          ),
+        ),
+        reason:
+            'the registry must NOT be const: the impl classes carry a '
+            'non-const ComponentApi (Schema.fromMap is a non-const '
+            'extension-type constructor)',
+      );
+      expect(
+        source,
+        contains('<ComponentImplementation>[TableComponent()]'),
+        reason:
+            'the registry instantiates the impl class '
+            'directly in the list literal',
+      );
+      expect(source, contains('TableComponent()'));
+    });
+
+    test('emits the CatalogImplementation composition with the definition '
+        'class and copied fields', () {
+      final String source = emitter.emitCatalog(tableCatalog());
+      expect(source, contains('CatalogImplementation tableCatalogFrom('));
+      expect(source, contains('TableCatalogDefinition definition'));
+      expect(
+        source,
+        contains('List<ComponentImplementation> components,'),
+        reason:
+            'DECIDED: the registries are final, so tableCatalogFrom '
+            'takes components as a REQUIRED parameter (no default)',
+      );
+      expect(
+        source,
+        isNot(contains('List<ComponentImplementation> components = ')),
+        reason: 'a final registry cannot be a parameter default',
+      );
+      expect(
+        source,
+        contains('List<FunctionImplementation> functions,'),
+        reason:
+            'DECIDED: the registries are final, so tableCatalogFrom '
+            'takes functions as a REQUIRED parameter (no default)',
+      );
+      expect(
+        source,
+        isNot(contains('List<FunctionImplementation> functions = ')),
+        reason: 'a final registry cannot be a parameter default',
+      );
+      expect(source, contains('id: definition.id'));
+      expect(source, contains('components: components'));
+      expect(source, contains('protocolVersion: definition.protocolVersion'));
+      expect(source, contains('title: definition.title'));
+      expect(source, contains('description: definition.description'));
+      expect(source, contains('instructions: definition.instructions'));
+    });
+
+    test('the composition carries the Weight catalog definition so the '
+        'schema markers resolve', () {
+      // The weight property's catalogDefRef resolves against the catalog's
+      // definitions: the emitted Catalog must inline lastCatalogDefinitions.
+      final String source = emitter.emitCatalog(tableCatalog());
+      expect(source, contains('definitions: <String, Object?>{'));
+      expect(source, contains("'Weight': <String, Object?>{"));
+      expect(
+        source,
+        contains("'type': 'number'"),
+        reason:
+            'the Weight definition is {"type": "number", "description": '
+            '...} (catalog.g.dart 1364-1368)',
+      );
+    });
+
+    test('a two-component catalog registers both impls in order', () {
+      final String source = emitter.emitCatalog(
+        CatalogModel(
+          catalogId: 'table-catalog',
+          instructions: 'Emit Table and Card components.',
+          definitionClassName: 'TableCatalogDefinition',
+          components: <PropsModel>[
+            read(happyLibrary, 'TableComponent'),
+            read(happyLibrary, 'CardComponent'),
+          ],
+        ),
+      );
+      final int table = source.indexOf('TableComponent()');
+      final int card = source.indexOf('CardComponent()');
+      expect(table, greaterThanOrEqualTo(0));
+      expect(card, greaterThan(table));
+    });
+  });
+
+  group('writable decoder', () {
+    test('no writer helper is emitted for a writable component', () {
+      final Set<String> emitted = <String>{};
+      final String first = emit(
+        kindsLibrary,
+        'AllKindsComponent',
+        emitted: emitted,
+      );
+      // The decoder reads the bound value directly; no helper, no context.
+      expect(first, isNot(contains('_a2uiWriterFor(')));
+      expect(
+        first,
+        contains('AllKindsProps allKindsPropsFrom(ComponentProps raw)'),
+      );
+      expect(emitted, isNot(contains('writer')));
+    });
+
+    test('the writable field is passed a writer closure built from '
+        'raw.writable', () {
+      // Alongside the value read, the decoder passes `onWrite<Pascal>` so the
+      // generated concrete can write a new value back through the SDK's
+      // `WritableBinding.set`.
+      final String first = emit(kindsLibrary, 'AllKindsComponent');
+      expect(first, contains("query: raw.string('query'),"));
+      expect(
+        first,
+        contains(
+          "onWriteQuery: raw.writable('query') == null ? null : "
+          "(String? value) => raw.writable('query')!.set(value),",
+        ),
+      );
+    });
+
+    test('a component without writables never emits the helper', () {
+      final String card = emit(happyLibrary, 'CardComponent');
+      expect(card, isNot(contains('_a2uiWriterFor')));
+      // No writable → no BuildContext parameter on the decoder.
+      expect(card, contains('CardProps cardPropsFrom(ComponentProps raw)'));
+      // ...and no writer closure anywhere.
+      expect(card, isNot(contains('raw.writable(')));
+      expect(card, isNot(contains('onWrite')));
+    });
+  });
+
+  group('end-to-end: PropsGenerator.generateLibrary', () {
+    late final String generated;
+
+    setUpAll(() {
+      generated = PropsGenerator().generateLibrary(happyLibrary);
+    });
+
+    test('emits the whole Table artifact set', () {
+      expect(generated, contains('final ComponentApi tableComponentApi ='));
+      expect(
+        generated,
+        contains(
+          "'commonTypesRef': 'common_types.json#/\\\$defs/DynamicStringList'",
+        ),
+      );
+      // Decoder with the per-kind recipes.
+      expect(
+        generated,
+        contains('TableProps tablePropsFrom(ComponentProps raw)'),
+      );
+      expect(
+        generated,
+        contains("columns: raw.list('columns').whereType<String>().toList()"),
+      );
+      expect(generated, contains("striped: raw.boolean('striped'),"));
+      expect(generated, contains("query: raw.string('query'),"));
+      // The writable field also gets its writer closure.
+      expect(
+        generated,
+        contains(
+          "onWriteQuery: raw.writable('query') == null ? null : "
+          "(String? value) => raw.writable('query')!.set(value),",
+        ),
+      );
+      expect(
+        generated,
+        contains("align: TextAlign.fromJson(raw.string('align'))"),
+      );
+      // The enum is hand-written: nothing is generated for it.
+      expect(generated, isNot(contains('TableAlignChoice')));
+      expect(generated, isNot(contains('Choice')));
+      expect(generated, isNot(contains('fromString')));
+      // The nested array-of-object sub-decoder.
+      expect(generated, contains('List<TableTab> tableTabListFrom('));
+      // The 3-param leaf $-base. buildChild-dropping is scoped to the Table
+      // $-base region: Card's $-base *does* take buildChild (next test).
+      expect(generated, contains(r'class $TableComponent '));
+      expect(
+        generated,
+        contains(r'class $TableComponent extends ComponentImplementation'),
+        reason:
+            r'the `$`-base declares the static const ComponentSpec '
+            'spec carrier the catalog lists',
+      );
+      expect(generated, contains('name: tableComponentApi.name'));
+      // DECIDED: the whole-library path emits the const spec carrier too.
+      expect(
+        generated,
+        contains('static const ComponentSpec spec = ComponentSpec('),
+        reason:
+            r'catalog entries are `static const` spec fields: '
+            r'the generated `$`-base declares the carrier the catalog lists',
+      );
+      final int adapterStart = generated.indexOf(r'class $TableComponent ');
+      expect(adapterStart, greaterThanOrEqualTo(0));
+      final int cardAdapterStart = generated.indexOf(r'class $CardComponent ');
+      final int nextTopLevel = cardAdapterStart == -1
+          ? generated.length
+          : (cardAdapterStart > adapterStart
+                ? cardAdapterStart
+                : generated.length);
+      final String tableAdapterRegion = generated.substring(
+        adapterStart,
+        nextTopLevel,
+      );
+      expect(
+        tableAdapterRegion,
+        isNot(contains('ChildWidgetBuilder buildChild) =>')),
+        reason:
+            r'the Table $-base is a leaf: no buildChild parameter; the '
+            r'Card $-base keeps its own (next test)',
+      );
+    });
+
+    test('emits the catalog registry and composition', () {
+      expect(
+        generated,
+        contains(
+          'final List<ComponentImplementation> a2uiTableCatalogComponents =',
+        ),
+      );
+      expect(generated, contains('CatalogImplementation tableCatalogFrom('));
+      expect(generated, contains('TableCatalogDefinition definition'));
+      expect(
+        generated,
+        contains('List<ComponentImplementation> components,'),
+        reason:
+            'DECIDED: the registries are final, so tableCatalogFrom '
+            'takes components as a REQUIRED parameter (no default)',
+      );
+      expect(
+        generated,
+        isNot(contains('List<ComponentImplementation> components = ')),
+        reason: 'a final registry cannot be a parameter default',
+      );
+      expect(
+        generated,
+        contains('List<FunctionImplementation> functions,'),
+        reason:
+            'DECIDED: the registries are final, so tableCatalogFrom '
+            'takes functions as a REQUIRED parameter (no default)',
+      );
+      expect(
+        generated,
+        isNot(contains('List<FunctionImplementation> functions = ')),
+        reason: 'a final registry cannot be a parameter default',
+      );
+      expect(generated, contains("'Weight': <String, Object?>{"));
+    });
+
+    test('emits the child-bearing Card with buildChild', () {
+      expect(generated, contains('final ComponentApi cardComponentApi ='));
+      expect(generated, contains(r'class $CardComponent '));
+      expect(
+        generated,
+        contains(r'class $CardComponent extends ComponentImplementation'),
+        reason:
+            r'the `$`-base declares the static const ComponentSpec '
+            'spec carrier the catalog lists',
+      );
+      expect(generated, contains('ChildWidgetBuilder buildChild) =>'));
+      expect(generated, contains("children: raw.children('children'),"));
+      expect(
+        RegExp(
+          r'static const ComponentSpec spec = ComponentSpec\(\s*'
+          r"'Card',\s*<String, Object\?>\{",
+        ).hasMatch(generated),
+        isTrue,
+        reason:
+            'the child-bearing base carries its own const carrier, with the '
+            "@A2uiGenComponent name as the carrier's first positional argument",
+      );
+    });
+
+    test(
+      'the catalog registry only lists the components the annotation names',
+      () {
+        // The Card impl class is emitted but not registered.
+        final int start = generated.indexOf('a2uiTableCatalogComponents');
+        final int end = generated.indexOf(']', start);
+        final String registry = generated.substring(start, end);
+        expect(registry, contains('TableComponent()'));
+        expect(registry, isNot(contains('CardComponent()')));
+      },
+    );
+
+    test('a catalog naming an unknown component fails the build', () {
+      expect(
+        () async {
+          final LibraryElement library = await _resolveHost('''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+
+@A2uiGenCatalog(
+  id: 'broken',
+  instructions: 'x',
+  components: [MissingComponent.spec],
+)
+class BrokenCatalogDefinition {}
+''', 'package:my_app/lib/broken_catalog.dart');
+          PropsGenerator().generateLibrary(library);
+        },
+        throwsA(
+          predicate(
+            (Object e) => e.toString().contains('MissingComponent'),
+            'names the missing component',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('emitFunction: args decoder recipes per PropFieldKind', () {
+    // The function decoder reads the RAW `Map<String, Object?>` — not a
+    // `ComponentProps` — so every recipe differs from the component decoder's
+    // (assumptions flagged in NOTES):
+    //   string    → `raw['k'] as String?`          (required form)
+    //   number    → `raw['k'] as num?`             (string analogue)
+    //   boolean   → `raw['k'] as bool?`
+    //   stringList→ `raw.list('k').whereType<String>().toList()`
+    //               a private top-level `List<Object?> _a2uiListFrom(Object?)`
+    //               helper backs it, deduped under 'list' like 'writer')
+    //   enum      → `<Enum>.fromJson(raw['k'] as String?)`
+    //   nested    → `<camel>From(raw['k'])`
+    //   array-nested → `<camel>ListFrom(raw.list('k'))` (component analogue)
+    late final String allKinds;
+
+    setUpAll(() {
+      allKinds = emitFn(functionLibrary, 'AllKindsFunction');
+    });
+
+    test('the decoder is <camel>ArgsFrom over a raw map returning the args '
+        'class', () {
+      expect(
+        allKinds,
+        contains('AllKindsArgs allKindsArgsFrom(Map<String, Object?> raw)'),
+        reason:
+            'the decoder signature the contract spells: '
+            '<ArgsClass> <camel>ArgsFrom(Map<String, Object?> raw) — camel of '
+            'the function name, like the component decoder\'s camel of the '
+            'component name',
+      );
+      expect(allKinds, contains('return _AllKindsArgs('));
+      expect(
+        allKinds,
+        contains('class _AllKindsArgs implements AllKindsArgs {'),
+        reason:
+            'the decoder constructs the GENERATED concrete: the user '
+            'args class is abstract (the `with _\$<Args>` shape), so the '
+            'part file supplies the mixin contract and its storage — the '
+            'component decoder\'s rule',
+      );
+    });
+
+    test('string / number / boolean cast the raw entry', () {
+      // All three are required *nullable*: the cast is passed straight.
+      expect(allKinds, contains("text: raw['text'] as String?,"));
+      expect(allKinds, contains("ratio: raw['ratio'] as num?,"));
+      expect(allKinds, contains("enabled: raw['enabled'] as bool?,"));
+    });
+
+    test('stringList reads through raw.list filtered to Strings', () {
+      // Against a raw map `list` cannot be a ComponentProps method, so the
+      // generator emits a private helper of the same name (see the helper
+      // test); the CALL spelling is what the tests pin.
+      expect(
+        allKinds,
+        contains("tags: raw.list('tags').whereType<String>().toList(),"),
+      );
+    });
+
+    test(
+      'the raw-map list helper is emitted and dedups under the emitted set',
+      () {
+        expect(
+          allKinds,
+          contains('List<Object?> _a2uiListFrom(Object? value)'),
+          reason:
+              'raw.list(k) needs a generated backing helper: a raw map has '
+              'no list method (assumption — see NOTES)',
+        );
+        final Set<String> emitted = <String>{};
+        emitFn(functionLibrary, 'AllKindsFunction', emitted: emitted);
+        expect(emitted, contains('list'));
+        final String second = emitFn(
+          functionLibrary,
+          'AllKindsFunction',
+          emitted: emitted,
+        );
+        expect(
+          second,
+          isNot(contains('List<Object?> _a2uiListFrom(Object? value) {')),
+          reason: 'the helper is emitted once per emitted set, like the writer',
+        );
+        expect(second, contains("raw.list('tags')"));
+      },
+    );
+
+    test('enumerated reads through the hand-written enum class fromJson over '
+        'the raw cast', () {
+      expect(
+        allKinds,
+        contains("align: TextAlign.fromJson(raw['align'] as String?),"),
+        reason:
+            'the enum recipe: <Enum>.fromJson(...) — the raw-map analogue '
+            'of the component recipe\'s raw.string(k)',
+      );
+      expect(allKinds, isNot(contains('enum ')));
+      expect(allKinds, isNot(contains('Choice')));
+    });
+
+    test('nestedProps decodes one object map through a generated sub-decoder', () {
+      // The sub-decoder reuses the component nested recipe verbatim — the same
+      // helper the component decoder generates, deduped across the part file.
+      expect(allKinds, contains("header: headerPropsFrom(raw['header']),"));
+      expect(
+        allKinds,
+        contains('HeaderProps? headerPropsFrom(Map<Object?, Object?>? map)'),
+      );
+      expect(allKinds, contains("ComponentProps.asString(map['title'])"));
+      expect(allKinds, contains("ComponentProps.asNumber(map['span'])"));
+      expect(allKinds, contains('HeaderProps('));
+    });
+
+    test('arrayOfNestedProps reads via the generated list sub-decoder over '
+        'raw.list', () {
+      expect(
+        allKinds,
+        contains("tabs: headerPropsListFrom(raw.list('tabs')),"),
+      );
+      expect(
+        allKinds,
+        contains('List<HeaderProps> headerPropsListFrom(List<Object?> items)'),
+      );
+      expect(allKinds, contains('for (final Object? item in items)'));
+    });
+  });
+
+  group('emitFunction: requiredness and fallbacks', () {
+    late final String strict;
+
+    setUpAll(() {
+      strict = emitFn(functionLibrary, 'StrictFunction');
+    });
+
+    test('required non-nullable scalars fall back to the zero value', () {
+      // Same rule as the component decoder: the cast gets `?? <zero>`. An
+      // `int` field rounds the wire `num` first, so the read matches its
+      // declared type.
+      expect(strict, contains("title: raw['title'] as String? ?? '',"));
+      expect(
+        strict,
+        contains(
+          "count: (raw['count'] is num ? (raw['count'] as num).round() : null) ?? 0,",
+        ),
+      );
+      expect(strict, contains("visible: raw['visible'] as bool? ?? false,"));
+    });
+
+    test('required scalars with a default fall back to the default', () {
+      expect(strict, contains("variant: raw['variant'] as String? ?? 'body',"));
+    });
+
+    test('a required enum with a default falls back through fromJson', () {
+      expect(
+        strict,
+        contains("tone: raw['tone'] as String? ?? BadgeTone.fromJson('warn'),"),
+        reason:
+            'default-mapped fallback: ?? <EnumType>.fromJson(<wire>) — '
+            'the component decoder\'s rule transplanted onto the raw cast',
+      );
+      expect(strict, isNot(contains("tone: raw['tone'] as String? ?? 'warn'")));
+    });
+
+    test(
+      'a required enum without a default falls back to the first member',
+      () {
+        expect(strict, contains('side: BadgeTone.info,'));
+        expect(strict, isNot(contains("side: raw['side']")));
+      },
+    );
+
+    test(
+      'required nullable and optional fields are read without a fallback',
+      () {
+        final String allKinds = emitFn(functionLibrary, 'AllKindsFunction');
+        expect(allKinds, isNot(contains("raw['text'] as String? ??")));
+        expect(allKinds, isNot(contains("raw['ratio'] as num? ??")));
+        expect(allKinds, isNot(contains("raw['enabled'] as bool? ??")));
+      },
+    );
+  });
+
+  group('emitFunction: FunctionApi literal', () {
+    test('declares the generated FunctionApi named <camel>FunctionApi', () {
+      final String source = emitFn(functionLibrary, 'FormatPriceFunction');
+      expect(
+        source,
+        contains('final FunctionApi formatPriceFunctionApi = FunctionApi('),
+      );
+      expect(source, contains("name: 'formatPrice',"));
+      expect(source, contains('returnType: A2uiReturnType.string,'));
+      expect(
+        source,
+        contains("description: 'Formats an amount as currency.',"),
+      );
+    });
+
+    test('inlines the emitArgs marker map into argumentSchema: '
+        'Schema.fromMap', () {
+      final String source = emitFn(functionLibrary, 'FormatPriceFunction');
+      expect(source, contains('argumentSchema: Schema.fromMap('));
+      expect(
+        source,
+        contains(
+          "'commonTypesRef': 'common_types.json#/\\\$defs/DynamicNumber'",
+        ),
+        reason:
+            'value is a num: its DynamicNumber marker must sit in the '
+            'inlined args schema',
+      );
+      expect(
+        source,
+        contains("'unevaluatedProperties': false"),
+        reason:
+            'the args form closes with unevaluatedProperties — it must '
+            'survive into the inlined map',
+      );
+      expect(
+        source,
+        isNot(contains("'catalogDefRef'")),
+        reason:
+            'an args schema carries no weight marker: nothing for the '
+            'catalogDefRef to be',
+      );
+      expect(
+        source,
+        isNot(contains("'component'")),
+        reason: 'no component discriminator in the args schema',
+      );
+    });
+
+    test('omits allowedCallers and requiresUserActivation when the '
+        'annotation declares neither', () {
+      final String source = emitFn(functionLibrary, 'BareFunction');
+      expect(source, contains('final FunctionApi bareFunctionApi ='));
+      expect(source, isNot(contains('allowedCallers:')));
+      expect(source, isNot(contains('requiresUserActivation:')));
+      expect(
+        source,
+        contains('returnType: A2uiReturnType.object,'),
+        reason:
+            'the annotation omits returnType; the Object? body infers '
+            'object and the key still emits',
+      );
+    });
+
+    test(
+      'emits allowedCallers and requiresUserActivation verbatim when set',
+      () {
+        final String source = emitFn(functionLibrary, 'OpenUrlFunction');
+        expect(source, contains('returnType: A2uiReturnType.void_,'));
+        expect(
+          source,
+          contains('allowedCallers: AllowedCallers.agentOnly,'),
+          reason:
+              'the enum constant is spelled as declared (omit-by-default: '
+              'set means verbatim)',
+        );
+        expect(source, contains('requiresUserActivation: true,'));
+      },
+    );
+
+    test('spells the SDK enum literals and never references the host class '
+        'constants', () {
+      // The annotation surface types the @A2uiGenFunction arguments with the SDK
+      // enums, so the part writes the enum literal directly (the old
+      // host-declared static const indirection caused
+      // conflicting_static_and_instance against FunctionImplementation's
+      // instance returnType).
+      final String source = emitFn(functionLibrary, 'OpenUrlFunction');
+      expect(source, contains('returnType: A2uiReturnType.void_,'));
+      expect(
+        source,
+        contains('allowedCallers: AllowedCallers.agentOnly,'),
+        reason:
+            'the FunctionApi/FunctionSpec literals spell the SDK enum '
+            'member the fixture declares, typed by the host a2ui_core import',
+      );
+      expect(
+        source,
+        isNot(contains('OpenUrlFunction.returnType')),
+        reason:
+            'the emitted function chunk must not reference a '
+            'host-declared returnType constant',
+      );
+      expect(
+        source,
+        isNot(contains('OpenUrlFunction.allowedCallers')),
+        reason:
+            'the emitted function chunk must not reference a '
+            'host-declared allowedCallers constant',
+      );
+    });
+
+    test('a function without caller options still spells the SDK enum '
+        'literal bare', () {
+      final String source = emitFn(functionLibrary, 'BareFunction');
+      expect(source, contains('returnType: A2uiReturnType.object,'));
+      expect(
+        source,
+        isNot(contains('BareFunction.returnType')),
+        reason:
+            'omit-by-default does not reintroduce the host-constant '
+            'indirection',
+      );
+      expect(
+        source,
+        isNot(contains('BareFunction.allowedCallers')),
+        reason:
+            'omit-by-default does not reintroduce the host-constant '
+            'indirection',
+      );
+    });
+  });
+
+  group(r'emitFunction: the $-base', () {
+    test(r'declares class $<Pascal>Function extends FunctionImplementation '
+        'declaring the FunctionSpec carrier, forwarding the generated api', () {
+      final String source = emitFn(functionLibrary, 'FormatPriceFunction');
+      expect(
+        source,
+        contains(r'class $FormatPriceFunction extends FunctionImplementation'),
+        reason:
+            'the generated base carries the schema in super() '
+            'and declares the static const FunctionSpec spec carrier the '
+            'catalog lists',
+      );
+      expect(source, contains(r'$FormatPriceFunction() : super('));
+      expect(
+        source,
+        isNot(contains(r'const $FormatPriceFunction() : super(')),
+        reason:
+            'DECIDED: Schema.fromMap is a non-const extension-type '
+            r'constructor, so the $-base has a non-const constructor',
+      );
+      expect(source, contains('formatPriceFunctionApi.name'));
+      expect(source, contains('formatPriceFunctionApi.argumentSchema'));
+      expect(
+        source,
+        contains('formatPriceFunctionApi.returnType'),
+        reason: 'returnType is forwarded from the generated api',
+      );
+      expect(source, contains('formatPriceFunctionApi.description'));
+      // DECIDED: the function `$`-base ALSO declares the const spec carrier
+      // the catalog lists.
+      expect(
+        source,
+        contains('static const FunctionSpec spec = FunctionSpec('),
+        reason:
+            r'catalog entries are `static const` spec fields: '
+            r'the function `$`-base declares the const carrier the impl class '
+            r'inherits',
+      );
+      expect(
+        RegExp(
+          r'static const FunctionSpec spec = FunctionSpec\(\s*'
+          r"'formatPrice',\s*<String, Object\?>\{",
+        ).hasMatch(source),
+        isTrue,
+        reason:
+            'the carrier carries the contract name as its first positional '
+            'argument (the @A2uiGenFunction name, never derived from the class) '
+            'and the raw args schema map as a const Map<String, Object?> '
+            'literal — NOT a Schema (Schema.fromMap is non-const, so it could '
+            'never sit in a const field). The emitter breaks the arguments onto '
+            'lines at 4-space indent; pin the shape semantically.',
+      );
+    });
+
+    test('a value function forwards execute to the static call method and '
+        'returns its value', () {
+      final String source = emitFn(functionLibrary, 'FormatPriceFunction');
+      expect(
+        source,
+        contains('return FormatPriceFunction.call('),
+        reason:
+            'the value-vs-void split: a value call is forwarded in a '
+            '`return` expression',
+      );
+      expect(
+        source,
+        isNot(contains('return null;')),
+        reason: 'a value function returns the call result, not null',
+      );
+    });
+
+    test('a void function forwards execute as a statement and returns null', () {
+      // A void `call` cannot ride a return from an Object? signature, so the
+      // forward is a statement and the execute body ends with `return null;`.
+      final String source = emitFn(functionLibrary, 'OpenUrlFunction');
+      expect(source, contains('returnType: A2uiReturnType.void_,'));
+      expect(
+        source,
+        contains('OpenUrlFunction.call(openUrlArgsFrom(args), context);'),
+        reason: 'the void forward is a statement, not a returned expression',
+      );
+      // The void split does not exempt the base from the const carrier: a void
+      // function is still a catalog entry.
+      expect(
+        source,
+        contains('static const FunctionSpec spec = FunctionSpec('),
+        reason: r'the void function `$`-base declares the const carrier too',
+      );
+      expect(
+        RegExp(
+          r'static const FunctionSpec spec = FunctionSpec\(\s*'
+          r"'openUrl',\s*<String, Object\?>\{",
+        ).hasMatch(source),
+        isTrue,
+        reason:
+            "the void carrier carries the @A2uiGenFunction name and the raw "
+            "args schema map, exactly like a value function's carrier",
+      );
+      expect(
+        source,
+        isNot(contains('return OpenUrlFunction.call(')),
+        reason: 'returning a value from a void call is illegal',
+      );
+      // Pin the `return null;` *within* the execute body only: the chunk also
+      // carries helpers and sub-decoders whose bodies legitimately contain
+      // `return null;`.
+      final int executeStart = source.indexOf('Object? execute(');
+      expect(executeStart, greaterThanOrEqualTo(0));
+      // The execute body ends at the method's closing brace: the first
+      // line-start `  }` after the forward.
+      final int forward = source.indexOf(
+        'OpenUrlFunction.call(openUrlArgsFrom(args), context);',
+      );
+      final int executeEnd = source.indexOf('\n  }', forward);
+      expect(executeEnd, greaterThan(forward));
+      expect(
+        source.substring(executeStart, executeEnd),
+        contains('return null;'),
+        reason: 'the void execute returns null after the statement forward',
+      );
+    });
+
+    test('execute decodes the raw map into the typed record and forwards to '
+        'the static call method', () {
+      final String source = emitFn(functionLibrary, 'FormatPriceFunction');
+      expect(
+        source,
+        contains('Object? execute('),
+        reason:
+            'the SDK execute shape (catalog.dart:218): the override '
+            'must declare the optional CancellationSignal parameter — a '
+            'two-parameter override is narrower than the base',
+      );
+      expect(
+        source,
+        contains('CancellationSignal? cancellationSignal,'),
+        reason:
+            'the optional third parameter is declared and dropped (the '
+            'generated forwarder never cancels)',
+      );
+      expect(
+        source,
+        contains('formatPriceArgsFrom(args)'),
+        reason:
+            'execute decodes first (the generated execute decodes '
+            'the raw map into the typed record, reusing the decoder '
+            'recipes)...',
+      );
+      expect(
+        source,
+        contains(
+          'FormatPriceFunction.call(formatPriceArgsFrom(args), '
+          'context)',
+        ),
+        reason:
+            '...then forwards to the hand-written static call method '
+            'with the typed record and the DataContext',
+      );
+    });
+
+    test('a writable args field fails the build naming the class', () {
+      // The writable kind needs the ComponentProps/BuildContext writer
+      // machinery the function route does not carry, so such an args class
+      // must fail loudly (assumption — see NOTES).
+      expect(
+        () async {
+          final LibraryElement library = await _resolveFunctionHost('''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+
+@A2uiGenProps()
+abstract class QueryArgs({
+  @A2uiGenWritable() String? query,
+}) with _\$QueryArgs;
+
+mixin _\$QueryArgs {
+  String? get query;
+  set query(String? value);
+  bool get canWriteQuery;
+}
+
+@A2uiGenFunction('runQuery')
+class RunQueryFunction extends \$RunQueryFunction {  const RunQueryFunction();
+
+  static Object call(QueryArgs args, DataContext context) =>
+      throw UnimplementedError();
+}
+''', 'package:my_app/lib/query_args.dart');
+          emitter.emitFunction(readFn(library, 'RunQueryFunction'));
+        },
+        throwsA(
+          predicate(
+            (Object e) => e.toString().contains('QueryArgs'),
+            'names the offending class',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('catalog registry emission with functions', () {
+    CatalogModel panelCatalog({List<FunctionModel> functions = const []}) =>
+        CatalogModel(
+          catalogId: 'panel-catalog',
+          instructions: 'Emit Panel components.',
+          definitionClassName: 'PanelCatalogDefinition',
+          components: <PropsModel>[read(functionLibrary, 'PanelComponent')],
+          functions: functions,
+        );
+
+    test('emits the a2ui<Base>Functions registry list and registers the '
+        'impls', () {
+      final String source = emitter.emitCatalog(
+        panelCatalog(
+          functions: <FunctionModel>[
+            readFn(functionLibrary, 'FormatPriceFunction'),
+          ],
+        ),
+      );
+      expect(
+        source,
+        contains(
+          'final List<FunctionImplementation> a2uiPanelCatalogFunctions =',
+        ),
+        reason:
+            'the registry list name the contract spells: '
+            'a2ui<Base>Functions (same base as a2ui<Base>Components), final '
+            '(DECIDED: Schema.fromMap is non-const) and instantiating the '
+            'impl classes',
+      );
+      expect(
+        source,
+        isNot(
+          contains(
+            'const List<FunctionImplementation> a2uiPanelCatalogFunctions =',
+          ),
+        ),
+        reason:
+            'the functions registry must NOT be const: the impl classes '
+            'carry a non-const FunctionApi (Schema.fromMap is a non-const '
+            'extension-type constructor)',
+      );
+      expect(
+        source,
+        contains('<FunctionImplementation>[FormatPriceFunction()]'),
+        reason:
+            'the registry instantiates the impl class '
+            'directly in the list literal',
+      );
+      expect(source, contains('FormatPriceFunction()'));
+    });
+
+    test('the composition takes required components/functions parameters and '
+        'passes functions: into CatalogImplementation', () {
+      final String source = emitter.emitCatalog(
+        panelCatalog(
+          functions: <FunctionModel>[
+            readFn(functionLibrary, 'FormatPriceFunction'),
+          ],
+        ),
+      );
+      expect(source, contains('CatalogImplementation panelCatalogFrom('));
+      expect(
+        source,
+        contains('List<ComponentImplementation> components,'),
+        reason:
+            'DECIDED: the registries are final, so the composition takes '
+            'components as a REQUIRED parameter beside the functions '
+            'parameter (no default)',
+      );
+      expect(
+        source,
+        isNot(contains('List<ComponentImplementation> components = ')),
+        reason: 'a final registry cannot be a parameter default',
+      );
+      expect(
+        source,
+        contains('List<FunctionImplementation> functions,'),
+        reason:
+            'the composition signature gains the required functions '
+            'parameter beside components: (DECIDED: no defaults — the '
+            'registries are final)',
+      );
+      expect(
+        source,
+        isNot(contains('List<FunctionImplementation> functions = ')),
+        reason: 'a final registry cannot be a parameter default',
+      );
+      expect(source, contains('functions: functions'));
+      expect(source, contains('components: components'));
+      expect(source, contains("'Weight': <String, Object?>{"));
+    });
+
+    test(
+      'a catalog with no functions still passes an empty functions list',
+      () {
+        final String source = emitter.emitCatalog(panelCatalog());
+        expect(
+          source,
+          contains('functions: functions,'),
+          reason:
+              'the empty-list case: CatalogImplementation always receives '
+              'functions: (the generated tableCatalogFrom currently omits it — '
+              'the function route fixes that), so an empty catalog passes the '
+              'empty registry. NOTE: the composition takes a REQUIRED '
+              'functions parameter (DECIDED: the registries are final, so no '
+              'default), so the CatalogImplementation call may instead pass '
+              '`functions: functions` (the required parameter, pinned by the '
+              'test above); the EMPTY registry itself is pinned next.',
+        );
+        expect(
+          source,
+          contains(
+            'final List<FunctionImplementation> a2uiPanelCatalogFunctions =',
+          ),
+          reason:
+              'the empty registry list is still emitted (the app wires the '
+              'registry by a uniform name)',
+        );
+        expect(
+          source,
+          isNot(contains('FormatPriceFunction()')),
+          reason: 'no functions registered: the list stays empty',
+        );
+      },
+    );
+  });
+
+  // ===========================================================================
+  // Codegen asserts from declared constraints: the decoder emits real Dart
+  // `assert`s for the constraints the schema declares (minItems / enum /
+  // required+non-nullable), and the `validate:` opt-out drops the assert
+  // entirely — the decoder keeps today's `?? default` / zero-value fallback.
+  // The flag is Dart-only: the emitted schema map is IDENTICAL whether
+  // validation is on or off.
+  //
+  // Pinned emission shape (the documented example is the style contract): the
+  // read moves into a local named after the field, the assert sits between the
+  // reads and the `return`, and the message is `'<component>.<field>: ...'`.
+  // The enum case's variable naming is not spelled out, so those pins are
+  // substring-pinned; the message text is pinned exactly, including the
+  // singular `'item'` for n == 1.
+  //
+  // Model surface assumed: `PropFieldEntry.validate` (`bool`, the RESOLVED
+  // tri-state field → component → enabled) and `PropsModel.validate` (`bool?`,
+  // the raw component-level flag). The emitter consumes the RESOLVED value:
+  // either `false` suppresses that field's checks.
+  // ===========================================================================
+
+  /// The validation annotation set: the published shapes with `A2uiGenComponent`
+  /// and `A2uiGenProp` replaced by the `validate`-carrying stand-ins (the shared
+  /// constants live in `synthetic_library.dart`). These fixtures register the
+  /// canonical file as [kValidateCarryingAnnotationStandIns] — see
+  /// [resolveValidateHostWithCanonicalAnnotations].
+  const String kValidateAnnotations = '';
+
+  /// The validated-Table fixture: one field per emitted check; the component
+  /// validates (no `validate:` → enabled).
+  const String kValidatedTable =
+      '''
+$kValidateAnnotations
+$_kSdkStandIns
+$_kTextAlignEnum
+
+@A2uiGenProps()
+abstract class TableProps({
+  @A2uiGenProp(description: 'Column headers', minItems: 1)
+  required final List<String> columns,
+  final TextAlign? align,
+  required final String caption,
+}) with _\$TableProps;
+
+mixin _\$TableProps {
+  List<String> get columns;
+  TextAlign? get align;
+  String get caption;
+}
+
+@A2uiGenComponent('Table', allowedChildren: [])
+class TableComponent extends \$TableComponent {
+  const TableComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, TableProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+  /// The same Table with `validate: false` on the component: no assert at all.
+  const String kTableComponentOff =
+      '''
+$kValidateAnnotations
+$_kSdkStandIns
+$_kTextAlignEnum
+
+@A2uiGenProps()
+abstract class TableProps({
+  @A2uiGenProp(description: 'Column headers', minItems: 1)
+  required final List<String> columns,
+  final TextAlign? align,
+  required final String caption,
+}) with _\$TableProps;
+
+mixin _\$TableProps {
+  List<String> get columns;
+  TextAlign? get align;
+  String get caption;
+}
+
+@A2uiGenComponent('Table', allowedChildren: [], validate: false)
+class TableComponent extends \$TableComponent {
+  const TableComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, TableProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+  /// The Table with `columns` opting out at the field level while the
+  /// component validates (the field-wins-over-component example).
+  const String kTableFieldOff =
+      '''
+$kValidateAnnotations
+$_kSdkStandIns
+$_kTextAlignEnum
+
+@A2uiGenProps()
+abstract class TableProps({
+  @A2uiGenProp(description: 'Column headers', minItems: 1, validate: false)
+  required final List<String> columns,
+  final TextAlign? align,
+  required final String caption,
+}) with _\$TableProps;
+
+mixin _\$TableProps {
+  List<String> get columns;
+  TextAlign? get align;
+  String get caption;
+}
+
+@A2uiGenComponent('Table', allowedChildren: [])
+class TableComponent extends \$TableComponent {
+  const TableComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, TableProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+  /// The Table with the component opting out while `columns` explicitly asks
+  /// for validation: per "either false suppresses", the field's asserts STAY
+  /// suppressed.
+  const String kTableFieldTrueComponentFalse =
+      '''
+$kValidateAnnotations
+$_kSdkStandIns
+$_kTextAlignEnum
+
+@A2uiGenProps()
+abstract class TableProps({
+  @A2uiGenProp(description: 'Column headers', minItems: 1, validate: true)
+  required final List<String> columns,
+  final TextAlign? align,
+  required final String caption,
+}) with _\$TableProps;
+
+mixin _\$TableProps {
+  List<String> get columns;
+  TextAlign? get align;
+  String get caption;
+}
+
+@A2uiGenComponent('Table', allowedChildren: [], validate: false)
+class TableComponent extends \$TableComponent {
+  const TableComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, TableProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+  /// The required-enum fixture: `tone` is required + non-nullable with a wire
+  /// default, so the assert fires when the wire value decodes to null.
+  const String kRequiredEnum =
+      '''
+$kValidateAnnotations
+$_kSdkStandIns
+$_kBadgeToneEnum
+
+@A2uiGenProps()
+abstract class BadgeProps({
+  @A2uiGenProp(defaultValue: 'warn') required final BadgeTone tone,
+}) with _\$BadgeProps;
+
+mixin _\$BadgeProps {
+  BadgeTone get tone;
+}
+
+@A2uiGenComponent('Badge', allowedChildren: [])
+class BadgeComponent extends \$BadgeComponent {
+  const BadgeComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, BadgeProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+  group('codegen asserts from declared constraints', () {
+    late final LibraryElement validatedTable;
+    late final LibraryElement tableOff;
+    late final LibraryElement tableFieldOff;
+    late final LibraryElement tableFieldTrueComponentFalse;
+    late final LibraryElement requiredEnum;
+
+    setUpAll(() async {
+      validatedTable = await _resolveValidateHost(
+        kValidatedTable,
+        'package:my_app/lib/validated_table.dart',
+      );
+      tableOff = await _resolveValidateHost(
+        kTableComponentOff,
+        'package:my_app/lib/table_off.dart',
+      );
+      tableFieldOff = await _resolveValidateHost(
+        kTableFieldOff,
+        'package:my_app/lib/table_field_off.dart',
+      );
+      tableFieldTrueComponentFalse = await _resolveValidateHost(
+        kTableFieldTrueComponentFalse,
+        'package:my_app/lib/table_field_true_component_false.dart',
+      );
+      requiredEnum = await _resolveValidateHost(
+        kRequiredEnum,
+        'package:my_app/lib/required_enum.dart',
+      );
+    });
+
+    /// The generated chunk for the Table fixture in [library].
+    String emitTable(LibraryElement library) => emit(library, 'TableComponent');
+
+    test('a minItems field gets an assert with the pinned message', () {
+      // The documented verbatim style; the singular 'item' for n == 1 is part
+      // of the pin. Both the local-variable and inline-recipe spellings are
+      // accepted.
+      final String table = emitTable(validatedTable);
+      expect(
+        table,
+        contains(
+          "assert(columns.length >= 1, 'Table.columns: expected at "
+          "least 1 item')",
+        ),
+        reason: 'the documented example line, verbatim',
+      );
+      expect(
+        table,
+        anyOf(
+          contains("assert(columns.length >= 1,"),
+          contains(
+            "assert(raw.list('columns').whereType<String>().toList()"
+            ".length >= 1,",
+          ),
+        ),
+        reason: 'the check rides the field read (local or inline)',
+      );
+    });
+
+    test('an enum field decodes through fromJson and asserts non-null with '
+        'the pinned message', () {
+      // Substring-pinned: the assert line's content, not the local's name or
+      // indentation. The message spells the field's raw read (the wire value),
+      // not the decoded enum.
+      final String table = emitTable(validatedTable);
+      expect(
+        table,
+        contains("TextAlign.fromJson(raw.string('align'))"),
+        reason: 'the enum still decodes through the hand-written fromJson',
+      );
+      expect(table, contains('assert('));
+      expect(
+        table,
+        contains(r"'Table.align: ' + alignWire + ' is not a TextAlign value'"),
+        reason: 'the message carries the wire value and the enum class name',
+      );
+    });
+
+    test('a required non-nullable Dynamic scalar carries no presence assert', () {
+      // `caption` is a required String, which emits the DynamicString union:
+      // it may bind a not-yet-set path, so the unwrapped value is legitimately
+      // null and the codegen presence assert is dropped (the schema validates
+      // presence). The release-mode fallback stays.
+      final String table = emitTable(validatedTable);
+      expect(
+        table,
+        contains("raw.string('caption') ?? ''"),
+        reason: 'the release-mode fallback is unchanged',
+      );
+      expect(
+        table,
+        isNot(contains("assert(raw.string('caption') != null,")),
+        reason: 'a binding-capable scalar carries no presence assert',
+      );
+    });
+
+    test('validate: false at the component level emits no assert at all', () {
+      // false means emit NO check at all — the decoder keeps today's
+      // `?? default` / zero-value fallback.
+      final String table = emitTable(tableOff);
+      expect(table, isNot(contains('assert(')));
+      // The fallbacks are still there (the release path carries them).
+      expect(
+        table,
+        contains("raw.list('columns').whereType<String>().toList()"),
+      );
+      expect(table, contains("raw.string('caption') ?? ''"));
+    });
+
+    test(
+      'validate: false at the field level drops only that field\'s assert',
+      () {
+        // Field-level false overrides a component that validates.
+        final String table = emitTable(tableFieldOff);
+        expect(
+          table,
+          isNot(contains('Table.columns')),
+          reason: 'the opted-out field carries no check',
+        );
+        expect(
+          table,
+          contains('assert('),
+          reason: 'the other validated fields keep their asserts',
+        );
+        expect(
+          table,
+          contains(
+            r"'Table.align: ' + alignWire + ' is not a TextAlign value'",
+          ),
+        );
+      },
+    );
+
+    test('field-level true does NOT re-enable asserts under a component that '
+        'opted out', () {
+      // "Either false suppresses": component false + field true stays
+      // SUPPRESSED.
+      final String table = emitTable(tableFieldTrueComponentFalse);
+      expect(table, isNot(contains('assert(')));
+    });
+
+    test(
+      'a required non-nullable enum asserts through the fromJson fallback',
+      () {
+        // The enum check on the fallback spelling
+        // (`raw.string('tone') ?? BadgeTone.fromJson('warn')`): the wire value
+        // that decodes to null trips the assert in debug.
+        final String badge = emit(requiredEnum, 'BadgeComponent');
+        expect(
+          badge,
+          contains("raw.string('tone') ?? BadgeTone.fromJson('warn')"),
+          reason: 'the release fallback is unchanged',
+        );
+        expect(
+          badge,
+          contains(r"'Badge.tone: ' + toneWire + ' is not a BadgeTone value'"),
+        );
+      },
+    );
+
+    test(
+      'the emitted schema map is identical whether validation is on or off',
+      () {
+        // The flag is Dart-only ergonomics — never emitted into the schema.
+        Map<String, Object?> schemaOf(LibraryElement library) {
+          final SchemaEmitter schemaEmitter = SchemaEmitter();
+          return schemaEmitter.emit(read(library, 'TableComponent'));
+        }
+
+        final Map<String, Object?> on = schemaOf(validatedTable);
+        final Map<String, Object?> off = schemaOf(tableOff);
+        final Map<String, Object?> fieldOff = schemaOf(tableFieldOff);
+        expect(
+          off,
+          equals(on),
+          reason: 'validate: false must not touch the agent-facing contract',
+        );
+        expect(
+          fieldOff,
+          equals(on),
+          reason: 'the field-level flag is Dart-only too',
+        );
+        // Sanity: the map is the Table schema the goldens pin (no validate
+        // keyword anywhere).
+        expect(on['required'], <Object?>['component', 'columns', 'caption']);
+        expect(
+          on.keys,
+          isNot(contains('validate')),
+          reason: 'the Dart-only flag never reaches the schema map',
+        );
+      },
+    );
+  });
+
+  // ===========================================================================
+  // The generated `_$Props` mixin: `emitComponent` emits a `mixin _$<Props>`
+  // with one abstract getter per field, a `copyWith` that constructs the
+  // GENERATED `_​<Props>` (so it cannot recurse), field-wise `==`/`hashCode`,
+  // and a `toString`. Nested classes each get their own mixin. `copyWith` is
+  // SKIPPED (with a comment) for a class carrying a `@A2uiGenWritable()` field;
+  // `==`/`hashCode` compare `List` fields by identity and the generated doc
+  // comment records that.
+  // ===========================================================================
+
+  group(r'the generated _$Props mixin', () {
+    // The mixin fixtures are primary-constructor shaped with an inline
+    // `mixin _$<Name>` stand-in for the emitter's part output. The stand-ins
+    // are declared WITHOUT `toJson` (the reader's part-file route supplies it)
+    // and with ABSTRACT getters (the classes are never instantiated).
+    const String kMixinTable =
+        '''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+$_kTextAlignEnum
+
+@A2uiGenProps()
+abstract class TableProps({
+  @A2uiGenProp(description: 'Column headers') required final List<String> columns,
+  @A2uiGenProp(defaultValue: false) final bool? striped,
+  final TextAlign? align,
+}) with _\$TableProps;
+
+mixin _\$TableProps {
+  List<String> get columns;
+  bool? get striped;
+  TextAlign? get align;
+}
+
+@A2uiGenComponent('Table', allowedChildren: [])
+class TableComponent extends \$TableComponent {
+  const TableComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, TableProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+    const String kMixinNested =
+        '''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+
+@A2uiGenProps()
+abstract class CardProps({
+  @A2uiGenProp(description: 'Heading') required final String? title,
+  final List<CardTab>? tabs,
+}) with _\$CardProps;
+
+mixin _\$CardProps {
+  String? get title;
+  List<CardTab>? get tabs;
+}
+
+@A2uiGenProps()
+abstract class CardTab({
+  required final String label,
+  @A2uiGenProp(defaultValue: 1) final int? span,
+}) with _\$CardTab;
+
+mixin _\$CardTab {
+  String get label;
+  int? get span;
+}
+
+@A2uiGenComponent('Card', allowedChildren: [])
+class CardComponent extends \$CardComponent {
+  const CardComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, CardProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+    const String kMixinWritable =
+        '''
+$_kCoreEnums
+$_kSdkStandInsComponentRoute
+
+@A2uiGenProps()
+abstract class QueryProps({
+  @A2uiGenWritable() String? query,
+  @A2uiGenProp(description: 'Label') final String? label,
+}) with _\$QueryProps;
+
+mixin _\$QueryProps {
+  String? get query;
+  set query(String? value);
+  bool get canWriteQuery;
+  String? get label;
+}
+
+@A2uiGenComponent('Query', allowedChildren: [])
+class QueryComponent extends \$QueryComponent {
+  const QueryComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, QueryProps props) =>
+      throw UnimplementedError();
+}
+''';
+
+    late final LibraryElement mixinTable;
+    late final LibraryElement mixinNested;
+    late final LibraryElement mixinWritable;
+
+    setUpAll(() async {
+      mixinTable = await _resolveHost(
+        kMixinTable,
+        'package:my_app/lib/mixin_table.dart',
+      );
+      mixinNested = await _resolveHost(
+        kMixinNested,
+        'package:my_app/lib/mixin_nested.dart',
+      );
+      mixinWritable = await _resolveHost(
+        kMixinWritable,
+        'package:my_app/lib/mixin_writable.dart',
+      );
+    });
+
+    test('the mixin is emitted with one abstract getter per field', () {
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(chunk, contains(r'mixin _$TableProps {'));
+      expect(chunk, contains('List<String> get columns;'));
+      expect(chunk, contains('bool? get striped;'));
+      expect(chunk, contains('TextAlign? get align;'));
+    });
+
+    test('copyWith constructs the generated concrete class, not the user '
+        'class', () {
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(
+        chunk,
+        contains('TableProps copyWith({'),
+        reason:
+            'the copyWith signature: named nullable parameters, the '
+            'user class as return type',
+      );
+      expect(
+        chunk,
+        contains('_TableProps('),
+        reason: 'the body constructs the GENERATED _TableProps',
+      );
+      expect(
+        chunk,
+        isNot(contains('=> TableProps(')),
+        reason:
+            'constructing the user class would recurse through the '
+            'mixin contract',
+      );
+    });
+
+    test('== and hashCode are field-wise', () {
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(chunk, contains('bool operator ==(Object other)'));
+      // Field-wise: the runtime-type guard plus one comparison per field.
+      expect(chunk, contains('other is _TableProps'));
+      expect(chunk, contains('other.columns == columns'));
+      expect(chunk, contains('other.striped == striped'));
+      expect(chunk, contains('other.align == align'));
+      expect(chunk, contains('int get hashCode'));
+      // Object.hash() hashes its arguments itself: the field names are passed
+      // bare.
+      expect(chunk, contains('Object.hash('));
+      expect(chunk, contains('columns,'));
+      expect(chunk, contains('striped,'));
+      expect(chunk, contains('align,'));
+      expect(chunk, isNot(contains('.hashCode,')));
+    });
+
+    test(r'toString spells <Props>(<field>: $<field>, ...)', () {
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(
+        chunk,
+        contains(
+          r"String toString() => 'TableProps(columns: $columns, "
+          r"striped: $striped, align: $align)';",
+        ),
+      );
+    });
+
+    test('the generated concrete class implements the user class with '
+        'field-formal storage', () {
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(chunk, contains('class _TableProps implements TableProps {'));
+      expect(chunk, contains('const _TableProps({'));
+      expect(chunk, contains('required this.columns'));
+      expect(chunk, contains('this.striped'));
+      expect(chunk, contains('this.align'));
+      expect(chunk, contains('@override'));
+      expect(chunk, contains('final List<String> columns;'));
+    });
+
+    test('a nested props class gets its own mixin', () {
+      final String chunk = emit(mixinNested, 'CardComponent');
+      expect(chunk, contains(r'mixin _$CardProps {'));
+      expect(chunk, contains(r'mixin _$CardTab {'));
+      expect(chunk, contains('String get label;'));
+      expect(chunk, contains('int? get span;'));
+      expect(chunk, contains('class _CardTab implements CardTab {'));
+      expect(
+        chunk,
+        contains(
+          r"String toString() => 'CardTab(label: $label, span: $span)';",
+        ),
+      );
+    });
+
+    test('copyWith is skipped with a comment for a class carrying a '
+        '@A2uiGenWritable() field', () {
+      // The writable closure's identity matters — copying would share or drop
+      // the writer.
+      final String chunk = emit(mixinWritable, 'QueryComponent');
+      expect(chunk, contains(r'mixin _$QueryProps {'));
+      expect(chunk, contains('String? get query;'));
+      expect(chunk, isNot(contains('copyWith')));
+      // The skip is explained in a comment, not silent. The emitter spells the
+      // method's name with a zero-width space (U+200B) between the two words
+      // so the literal token `copyWith` never appears in the chunk; the regex
+      // matches the zwsp separator with `.`.
+      expect(
+        RegExp(r'//.*copy.With').hasMatch(chunk),
+        isTrue,
+        reason: 'the skip must be explained in a comment, not silent',
+      );
+    });
+
+    test('the mixin declares the getter, the setter, and the canWrite '
+        'capability for a writable field', () {
+      // A `@A2uiGenWritable()` field is a two-way contract: the mixin supplies
+      // the abstract getter, the abstract setter, and the `canWrite<Pascal>`
+      // capability getter the widget reads to decide whether the control is
+      // enabled.
+      final String chunk = emit(mixinWritable, 'QueryComponent');
+      expect(chunk, contains('String? get query;'));
+      expect(chunk, contains('set query(String? value);'));
+      expect(chunk, contains('bool get canWriteQuery;'));
+      // A non-writable field on the same class keeps the getter-only shape.
+      expect(chunk, contains('String? get label;'));
+      expect(chunk, isNot(contains('set label(')));
+      expect(chunk, isNot(contains('canWriteLabel')));
+    });
+
+    test('the concrete class stores a writable field behind a backing field '
+        'and an onWrite closure', () {
+      final String chunk = emit(mixinWritable, 'QueryComponent');
+      // The constructor is NOT const when the class carries a writable: the
+      // writer closure is a runtime value.
+      expect(chunk, contains('class _QueryProps implements QueryProps {'));
+      expect(chunk, isNot(contains('const _QueryProps({')));
+      expect(
+        chunk,
+        contains('_QueryProps({'),
+        reason: 'the non-const constructor is emitted',
+      );
+      // The writable parameter is a plain typed parameter plus its writer
+      // closure; the non-writable field keeps the field-formal spelling.
+      expect(chunk, contains('String? query'));
+      expect(chunk, contains('void Function(String?)? onWriteQuery'));
+      expect(chunk, contains('this.label'));
+      // The initializer list wires both writable members.
+      expect(chunk, contains(': _query = query'));
+      expect(chunk, contains('_onWriteQuery = onWriteQuery'));
+      // The storage.
+      expect(chunk, contains('String? _query;'));
+      expect(chunk, contains('final void Function(String?)? _onWriteQuery;'));
+      // The getter/setter/capability trio, each overriding the mixin.
+      expect(chunk, contains('@override'));
+      expect(chunk, contains('String? get query => _query;'));
+      expect(chunk, contains('set query(String? value) {'));
+      expect(chunk, contains('_query = value;'));
+      expect(chunk, contains('_onWriteQuery?.call(value);'));
+      expect(
+        chunk,
+        contains('bool get canWriteQuery => _onWriteQuery != null;'),
+      );
+    });
+
+    test('a concrete class without writables keeps the const field-formal '
+        'shape', () {
+      // Positive control: the non-writable route is unchanged.
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(chunk, contains('const _TableProps({'));
+      expect(chunk, isNot(contains('_onWrite')));
+      expect(chunk, isNot(contains('canWrite')));
+    });
+
+    test('the List-identity equality decision is recorded in the generated '
+        'doc comment', () {
+      final String chunk = emit(mixinTable, 'TableComponent');
+      expect(
+        RegExp(r'///.*identity').hasMatch(chunk),
+        isTrue,
+        reason:
+            'the doc comment above the mixin (or its ==) records that '
+            'List fields compare by identity (freezed behaviour)',
+      );
+    });
+  });
+}

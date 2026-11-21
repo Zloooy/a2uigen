@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "skills": {
+    "a2ui": {
+      "source": "a2ui-project/a2ui",
+      "sourceType": "github",
+      "skillPath": "skills/a2ui/SKILL.md",
+      "computedHash": "d29de8b9d6daddb3191ad1e011adb3881bd46454c90be7fb63d67c701b4f767d"
+    },
+    "opencode-agent-architect": {
+      "source": "Zloooy/opencode-agent-architect",
+      "commit": "5f150ff4fb3cf2e9eba5dff6d66d57de319d1bf0",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "12cdc6ef3c309c2848affe7e8fc8eddff453c8f1429b5edd619ebb078632b2a2"
+    }
+  }
+}

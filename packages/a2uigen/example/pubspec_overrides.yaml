@@ -1,0 +1,8 @@
+# Local development overrides (freezed's pattern): pins both repository
+# packages to their source trees so the example always runs against the
+# working copy, never a published version.
+dependency_overrides:
+  a2uigen:
+    path: ../
+  a2uigen_annotation:
+    path: ../../a2uigen_annotation

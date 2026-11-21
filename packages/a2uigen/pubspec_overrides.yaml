@@ -1,0 +1,6 @@
+# Local development overrides (never published — `pub publish` ignores this
+# file, like freezed's). Resolves the sibling annotation package from source so
+# the two packages in this repository develop together.
+dependency_overrides:
+  a2uigen_annotation:
+    path: ../a2uigen_annotation

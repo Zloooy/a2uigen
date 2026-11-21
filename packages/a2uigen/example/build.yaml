@@ -1,0 +1,19 @@
+# Registers the local generator's builder for this app's `lib/**`.
+#
+# The builder itself is declared in `../build.yaml`
+# (`auto_apply: dependents`); this file only scopes it to `lib/**`. The
+# builder is a PartBuilder that writes `<name>.g.dart` directly, so no
+# `source_gen|combining_builder` configuration is needed here.
+#
+# Stage 5 migrated the app to the new props-class mode: the `a2ui_props`
+# builder owns every generated part now (`*.a2ui.g.dart`). The old
+# `a2ui_component` builder (`.g.dart`) is disabled for this app — it is still
+# registered in the package, but no app file is authored in the old mode.
+targets:
+  $default:
+    builders:
+      a2uigen|a2ui_props:
+        enabled: true
+        generate_for:
+          - lib/**
+          - test/decoder_validation_fixture.dart

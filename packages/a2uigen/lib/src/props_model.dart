@@ -1,0 +1,396 @@
+/// The data model the props pipeline reads into and emits from: the
+/// classification enums and the resolved models.
+library;
+
+import 'package:a2ui_core/a2ui_core.dart' show A2uiReturnType, AllowedCallers;
+
+import 'schema_introspect.dart';
+
+export 'package:a2ui_core/a2ui_core.dart' show A2uiReturnType, AllowedCallers;
+
+/// How a component's children reach its builder, decided from the schema.
+enum ChildMode {
+  /// `allowedChildren` is the empty list: no children, no `buildChild` param.
+  none,
+
+  /// Children arrive through a `Child`/`ChildList` property; builder takes
+  /// `buildChild` to render those nodes.
+  props,
+
+  /// Children unconstrained or named types; builder takes `buildChild`.
+  buildChild,
+}
+
+/// Whether a builder of [ChildMode] takes a `ChildWidgetBuilder buildChild`
+/// parameter.
+extension ChildModeX on ChildMode {
+  bool get takesBuildChild => this != ChildMode.none;
+}
+
+/// How one property of an `@A2uiGenProps()` class is classified, by Dart type plus
+/// the field annotation.
+enum PropFieldKind {
+  /// `String` — a `DynamicString` literal member.
+  string,
+
+  /// `num` / `int` / `double` — a `DynamicNumber` literal member.
+  number,
+
+  /// `bool` — a `DynamicBoolean` literal member.
+  boolean,
+
+  /// `List<String>` — a `DynamicStringList` literal member.
+  stringList,
+
+  /// `@A2uiGenWritable()` over a scalar — the matching `Dynamic*` union, decoded
+  /// through `raw.writable(k)`.
+  writable,
+
+  /// A hand-written enum class field — an `enum` allowed-values list.
+  enumerated,
+
+  /// `@A2uiGenChild()` over `A2uiGenNodeRef` — a `Child` ref.
+  child,
+
+  /// `@A2uiGenChildList()` over `List<A2uiGenNodeRef>` — a `ChildList` ref.
+  childList,
+
+  /// `@A2uiGenAction()` over `A2uiActionRef` — an `Action` ref.
+  action,
+
+  /// `List<bool>` — an `array` whose `items` is the bare `DynamicBoolean`
+  /// marker. Only the function route uses it.
+  booleanList,
+
+  /// `Object?` — the untyped/`any` argument, rendered as the bare
+  /// `{description}` map. Only the function route uses it.
+  any,
+
+  /// `Object` — the `DynamicValue` union, routed through
+  /// `commonSchemaFallback('dynamicValue')`. Only the function route uses it.
+  dynamicValue,
+
+  /// A property whose type is another `@A2uiGenProps()` class — a nested object.
+  nestedProps,
+
+  /// A property whose type is `List<ThatClass>` — an array of object schema.
+  arrayOfNestedProps,
+}
+
+/// One property of a [PropsModel]: a constructor parameter classified by Dart
+/// type and field annotation.
+///
+/// **Enum contract.** A property's enum is a hand-written Dart enum class: a
+/// `const` constructor, exactly one non-synthetic instance `String` field
+/// (conventionally `wire`), a `String toJson()` returning it, and a
+/// `static <EnumType>? fromJson(String?)`. Recognised structurally; a type that
+/// fails it fails the build naming the missing member.
+class PropFieldEntry {
+  /// Creates a classified field.
+  PropFieldEntry({
+    required this.name,
+    required this.kind,
+    required this.required,
+    required this.nullable,
+    this.description,
+    this.defaultValue,
+    this.dartDefault,
+    this.enumTypeName,
+    this.enumWireValues = const <String>[],
+    this.enumMemberNames = const <String>[],
+    this.scalar,
+    this.nested,
+    this.minimum,
+    this.minItems,
+    this.format,
+    this.oneOf,
+    this.plainType,
+    this.type,
+    this.isInteger = false,
+    this.validate = true,
+  });
+
+  /// The constructor parameter's name, e.g. `columns`.
+  final String name;
+
+  /// How the field classifies.
+  final PropFieldKind kind;
+
+  /// Whether the *constructor parameter* carries `required` (nullability alone
+  /// does not decide this: `required String? x` is required *and* nullable).
+  final bool required;
+
+  /// The field's Dart nullability.
+  final bool nullable;
+
+  /// The `@A2uiGenProp(description:)` value, or null.
+  final String? description;
+
+  /// The `@A2uiGenProp(defaultValue:)` value, or null. On the primary-constructor
+  /// route this is the **agreed** value: the Dart default is authoritative and
+  /// the two must agree — a mismatch fails the build naming both.
+  final Object? defaultValue;
+
+  /// The parameter's **Dart default value** (primary-constructor route), folded
+  /// from the formal parameter's default clause, or null. The Dart default is
+  /// authoritative; a non-constant default folds to null.
+  final Object? dartDefault;
+
+  /// The enum class's name (e.g. `TextAlign`) for an
+  /// [PropFieldKind.enumerated] field; null otherwise.
+  final String? enumTypeName;
+
+  /// The enum's wire values in declaration order; empty for a non-enum field.
+  final List<String> enumWireValues;
+
+  /// The enum's member names in declaration order; empty for a non-enum field.
+  final List<String> enumMemberNames;
+
+  /// The underlying scalar for the scalar kinds
+  /// ([PropFieldKind.string]/[PropFieldKind.number]/[PropFieldKind.boolean]/
+  /// [PropFieldKind.writable]); null otherwise.
+  final ScalarType? scalar;
+
+  /// The referenced class's own model, for [PropFieldKind.nestedProps] and
+  /// [PropFieldKind.arrayOfNestedProps]; null otherwise.
+  final PropsModel? nested;
+
+  /// The `@A2uiGenProp(minimum:)` passthrough; null omits the key.
+  final num? minimum;
+
+  /// The `@A2uiGenProp(minItems:)` passthrough; null omits the key.
+  final int? minItems;
+
+  /// The `@A2uiGenProp(format:)` passthrough; null omits the key.
+  final String? format;
+
+  /// The `@A2uiGenProp(oneOf:)` passthrough: the member list emitted verbatim as
+  /// the property's `oneOf`, replacing the kind's own shape; null omits the key.
+  final List<Object?>? oneOf;
+
+  /// The `@A2uiGenProp(type:)` **plain-scalar carrier**: `'string'`, `'number'`,
+  /// `'boolean'`, or `'integer'`. A scalar field whose published wire shape is
+  /// the *plain* JSON scalar rather than the `Dynamic*` union carries the JSON
+  /// type here, and [SchemaEmitter.emitArgs] emits `{'type': <plainType>}`.
+  /// Null keeps the kind's own shape.
+  final String? plainType;
+
+  /// The `@A2uiGenProp(type:)` override folded to the plain JSON type string, or
+  /// null when the annotation omits `type:`. Distinguishes an *explicit*
+  /// `type: A2uiGenScalar.string` from an untyped scalar whose Dart type merely
+  /// happens to be `String`: only an explicit declaration pins the wire type.
+  final String? type;
+
+  /// Whether a [PropFieldKind.number] (or [PropFieldKind.writable] over a
+  /// number) field is declared `int` rather than `double`/`num`. [ScalarType]
+  /// has no `integer` member, so int-ness rides this flag.
+  final bool isInteger;
+
+  /// Whether `CodeEmitter` emits this field's decoder `assert` checks. The
+  /// **resolved** tri-state (`@A2uiGenProp.validate` → `@A2uiGenComponent.validate` →
+  /// enabled), decided by the reader and never null. Dart-only: never reaches
+  /// the emitted schema map.
+  final bool validate;
+}
+
+/// One `@A2uiGenProps()` class resolved for emission: the component's name, its
+/// classified fields, and the composition constraints read off the builder's
+/// `@A2uiGenComponent` annotation.
+class PropsModel {
+  /// Creates a resolved props model.
+  PropsModel({
+    required this.componentName,
+    required this.propsClassName,
+    required this.componentClassName,
+    required this.componentBaseName,
+    required this.builderName,
+    required this.fields,
+    this.description,
+    this.allowedParents,
+    this.allowedChildren,
+    this.validate,
+  });
+
+  /// The component's contract name, from the required `@A2uiGenComponent(name)`
+  /// value; never derived from a class name by suffix arithmetic.
+  final String componentName;
+
+  /// The annotated props class's name, e.g. `TableProps`.
+  final String propsClassName;
+
+  /// The developer's annotated implementation class name, e.g. `TableComponent`.
+  final String componentClassName;
+
+  /// The generated base's name, e.g. `$TableComponent`.
+  final String componentBaseName;
+
+  /// The annotated class's business-logic **method** name, always `build`;
+  /// empty when read without a build method (the nested-model path).
+  final String builderName;
+
+  /// The classified properties, in constructor-parameter declaration order.
+  final List<PropFieldEntry> fields;
+
+  /// The component's documentation, from `@A2uiGenComponent(description:)`; null
+  /// when omitted. The schema emitter writes it as the top-level `description`.
+  final String? description;
+
+  /// Copied from the builder's `@A2uiGenComponent`, or null when omitted.
+  final List<String>? allowedParents;
+
+  /// Copied from the builder's `@A2uiGenComponent`, or null when omitted. The empty
+  /// list says the component may contain nothing; null leaves children
+  /// unconstrained. See [childMode].
+  final List<String>? allowedChildren;
+
+  /// The raw component-level `validate` flag, copied from the builder's
+  /// `@A2uiGenComponent`, or null when omitted (null means *enabled*). The
+  /// per-field resolved value is [PropFieldEntry.validate]; Dart-only.
+  final bool? validate;
+
+  /// How this component's children reach its builder: empty `allowedChildren`
+  /// wins → [ChildMode.none]; otherwise a child / child-list field →
+  /// [ChildMode.props]; otherwise [ChildMode.buildChild].
+  ChildMode get childMode {
+    if (allowedChildren != null && allowedChildren!.isEmpty) {
+      return ChildMode.none;
+    }
+    if (fields.any(
+      (PropFieldEntry f) =>
+          f.kind == PropFieldKind.child || f.kind == PropFieldKind.childList,
+    )) {
+      return ChildMode.props;
+    }
+    return ChildMode.buildChild;
+  }
+
+  /// Whether the builder and the generated adapter take a
+  /// `ChildWidgetBuilder buildChild` parameter.
+  bool get takesBuildChild => childMode.takesBuildChild;
+
+  /// Whether any field writes back through the generated writer helper.
+  bool get hasWritable =>
+      fields.any((PropFieldEntry f) => f.kind == PropFieldKind.writable);
+
+  /// The fields that need a nested schema (object / array-of-object).
+  List<PropFieldEntry> get nestedFields => fields
+      .where(
+        (PropFieldEntry f) =>
+            f.kind == PropFieldKind.nestedProps ||
+            f.kind == PropFieldKind.arrayOfNestedProps,
+      )
+      .toList();
+}
+
+// The `A2uiReturnType` and `AllowedCallers` values are the SDK's own — imported
+// above from `package:a2ui_core` and re-exported here so existing
+// `props_model.A2uiReturnType` / `props_model.AllowedCallers` imports keep
+// resolving. The reader recognizes the annotation's `returnType` and
+// `allowedCallers` structurally and maps members by name; the member sets and
+// order mirror the published SDK, `void_` included.
+
+/// One `@A2uiGenFunction` resolved for emission: the function's name, its
+/// classified args fields, and the return type and calling constraints read off
+/// the body's `@A2uiGenFunction` annotation — the [PropsModel] analog for the
+/// function half of the pipeline.
+class FunctionModel {
+  /// Creates a resolved function model.
+  FunctionModel({
+    required this.functionName,
+    required this.argsClassName,
+    required this.functionClassName,
+    required this.functionBaseName,
+    required this.bodyName,
+    required this.bodyReturnType,
+    required this.fields,
+    required this.returnType,
+    this.returnTypeDeclared = true,
+    this.bodyReturnsVoid = false,
+    this.description,
+    this.allowedCallers,
+    this.requiresUserActivation,
+    this.topAnyOf,
+  });
+
+  /// The function's contract name, from the required `@A2uiGenFunction(name)`
+  /// value; never derived from a class name by suffix arithmetic.
+  final String functionName;
+
+  /// The annotated args class's name, e.g. `FormatPriceArgs`.
+  final String argsClassName;
+
+  /// The developer's annotated implementation class name, e.g. `AlertFunction`.
+  final String functionClassName;
+
+  /// The generated base's name, e.g. `$AlertFunction`.
+  final String functionBaseName;
+
+  /// The annotated class's business-logic **method** name, always `call`; empty
+  /// when read without a call method.
+  final String bodyName;
+
+  /// The Dart spelling of the `call` method's declared return type, e.g.
+  /// `'void'` or `'String'`. The emitter uses it for the void-vs-value split;
+  /// [bodyReturnsVoid] stays the bool the split branches on.
+  final String bodyReturnType;
+
+  /// The classified arguments, in constructor-parameter declaration order — read
+  /// by the *same* classifier as a component's props, so every field kind
+  /// decodes identically.
+  final List<PropFieldEntry> fields;
+
+  /// The function's return type, from `@A2uiGenFunction(returnType:)`; when omitted,
+  /// inferred from the body's Dart return type, or [A2uiReturnType.any] for a
+  /// model read without a body.
+  final A2uiReturnType returnType;
+
+  /// Whether the emitted `FunctionApi` carries the `returnType` key: true when
+  /// the body *spells* `returnType:` or the type was inferred from a body's
+  /// signature. Only a model read without a body reports false, and the emitter
+  /// then omits the key. Hand-built models default to true.
+  final bool returnTypeDeclared;
+
+  /// Whether the hand-written `call` method's Dart return type is `void`. The
+  /// generated `execute` cannot `return` a void call, so a void body is forwarded
+  /// as a statement followed by `return null;`. See [bodyReturnType].
+  final bool bodyReturnsVoid;
+
+  /// The function's documentation, from `@A2uiGenFunction(description:)`; null when
+  /// omitted. The schema emitter writes it as the `FunctionApi`'s `description`.
+  final String? description;
+
+  /// Copied from the body's `@A2uiGenFunction`, or null when omitted — the
+  /// omit-by-default decision is the emitter's.
+  final AllowedCallers? allowedCallers;
+
+  /// Copied from the body's `@A2uiGenFunction`, or null when omitted (see
+  /// [allowedCallers]).
+  final bool? requiresUserActivation;
+
+  /// The args class's `@A2uiGenProp(anyOf:)` escape hatch: the required-branch list
+  /// emitted at the **args-schema top level** after `required`. Read off the
+  /// class itself, not a field; null when the class declares no `@A2uiGenProp`.
+  final List<Object?>? topAnyOf;
+
+  /// Whether any field writes back through the generated writer helper.
+  bool get hasWritable =>
+      fields.any((PropFieldEntry f) => f.kind == PropFieldKind.writable);
+
+  /// The fields that need a nested schema (object / array-of-object).
+  List<PropFieldEntry> get nestedFields => fields
+      .where(
+        (PropFieldEntry f) =>
+            f.kind == PropFieldKind.nestedProps ||
+            f.kind == PropFieldKind.arrayOfNestedProps,
+      )
+      .toList();
+
+  /// Whether the raw-map decoder reads a list through `raw.list(k)` (and so
+  /// needs the generated `_a2uiListFrom` helper).
+  bool get needsListHelper => fields.any(
+    (PropFieldEntry f) =>
+        f.kind == PropFieldKind.stringList ||
+        f.kind == PropFieldKind.booleanList ||
+        f.kind == PropFieldKind.arrayOfNestedProps,
+  );
+}

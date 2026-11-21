@@ -1,0 +1,26 @@
+name: a2uigen_annotation
+description: >-
+  Annotation surface for the a2uigen code generator: the @A2uiGenProps,
+  @A2uiGenComponent, @A2uiGenFunction, and @A2uiGenCatalog markers an app declares so
+  build_runner can emit its A2UI schemas, props decoders, and catalog
+  registries.
+version: 0.1.0
+repository: https://github.com/Zloooy/a2uigen
+issue_tracker: https://github.com/Zloooy/a2uigen/issues
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  # The SDK's own `A2uiReturnType` and `AllowedCallers` are the argument types
+  # of `@A2uiGenFunction.returnType`/`.allowedCallers` and
+  # `FunctionSpec.returnType`/`.allowedCallers`, so the emitted parts can bind
+  # one bare name to the SDK enums in the host file.
+  a2ui_core: ^0.9.0
+  # A2uiGenNode wraps the a2ui_flutter ComponentNode handed to annotated builders.
+  a2ui_flutter: ^0.5.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.26.0

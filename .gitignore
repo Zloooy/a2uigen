@@ -1,0 +1,20 @@
+# FVM Version Cache
+.fvm/
+.opencode/
+.agents/
+.idea/
+
+# Local LLM configuration (see .env.example)
+.env
+
+# Dart / Flutter build output
+**/.dart_tool/**
+**/build/**
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock.bak
+
+# Editors / OS
+*.iml
+.DS_Store

@@ -1,0 +1,41 @@
+name: a2uigen
+description: >-
+  build_runner code generator that turns an annotated A2UI `ComponentApi` into
+  a typed props record, its decoder, and the `ComponentImplementation` adapter.
+version: 0.1.0
+repository: https://github.com/Zloooy/a2uigen
+issue_tracker: https://github.com/Zloooy/a2uigen/issues
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  # The annotation surface this generator reads; re-exported from the barrel.
+  a2uigen_annotation: ^0.1.0
+  # The SDK's own `A2uiReturnType` / `AllowedCallers` enums — the argument
+  # types of `@A2uiGenFunction.returnType`/`.allowedCallers`, which the generator
+  # reads and emits by these names.
+  a2ui_core: ^0.9.0
+  # `Builder` / `BuildStep` and the `ConstantReader` / `Element` model the
+  # generator reads the annotation's `ComponentApi` from.
+  analyzer: ^14.7.0
+  build: ^5.0.0
+  # `GeneratorForAnnotation` and `LibraryReader`.
+  source_gen: ^4.3.1
+  # `@visibleForTesting` on the test-driven validation entry points.
+  meta: ^1.16.0
+  # Classifies a property's `Schema` shape by its `commonTypesRef` marker.
+  collection: ^1.19.1
+  # Catalog JSON export builds Schema values for a2ui_core Catalog APIs.
+  json_schema_builder: ^0.1.7
+  path: ^1.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  lints: ^6.0.0
+  test: ^1.26.0
+
+executables:
+  generate_catalog_json:
+  props_from_schema:

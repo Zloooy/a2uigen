@@ -1,0 +1,13 @@
+# Registers the builders this package contributes to any app that depends on
+# it. `build_to: cache` keeps generated output out of the app's source tree
+# except for the `.a2ui.g.dart` parts the app explicitly asks for.
+builders:
+  a2ui_props:
+    import: 'package:a2uigen/builder.dart'
+    builder_factories:
+      - a2uiPropsBuilder
+    build_extensions:
+      '.dart':
+        - '.a2ui.g.dart'
+    auto_apply: dependents
+    build_to: source
