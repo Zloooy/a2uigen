@@ -4,7 +4,7 @@ description: >-
   @A2uiGenComponent, @A2uiGenFunction, and @A2uiGenCatalog markers an app declares so
   build_runner can emit its A2UI schemas, props decoders, and catalog
   registries.
-version: 0.1.0
+version: 0.3.0
 repository: https://github.com/Zloooy/a2uigen
 issue_tracker: https://github.com/Zloooy/a2uigen/issues
 

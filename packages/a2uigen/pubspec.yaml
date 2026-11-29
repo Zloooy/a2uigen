@@ -2,7 +2,7 @@ name: a2uigen
 description: >-
   build_runner code generator that turns an annotated A2UI `ComponentApi` into
   a typed props record, its decoder, and the `ComponentImplementation` adapter.
-version: 0.2.0
+version: 0.3.0
 repository: https://github.com/Zloooy/a2uigen
 issue_tracker: https://github.com/Zloooy/a2uigen/issues
 

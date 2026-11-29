@@ -2000,6 +2000,92 @@ void main() {
       });
     });
 
+    test('a numberList inside nested props emits the top-level union (symmetry)', () {
+      // The nested object's fields go through the SAME property emission as a
+      // component's, so a numberList nested one level deep must carry the
+      // identical bindable array union the top-level test above pins — and the
+      // nested object itself stays a plain object (no `component`
+      // discriminator, no `weight`).
+      final PropsModel chart = PropsModel(
+        componentName: 'Chart',
+        componentClassName: 'ChartComponent',
+        componentBaseName: r'$ChartComponent',
+        propsClassName: 'ChartProps',
+        builderName: '',
+        fields: <PropFieldEntry>[
+          PropFieldEntry(
+            name: 'values',
+            kind: PropFieldKind.numberList,
+            required: true,
+            nullable: false,
+          ),
+          PropFieldEntry(
+            name: 'levels',
+            kind: PropFieldKind.numberList,
+            required: false,
+            nullable: true,
+            isInteger: true,
+          ),
+        ],
+      );
+      PropsModel host(PropFieldKind kind) => PropsModel(
+        componentName: 'Dashboard',
+        componentClassName: 'DashboardComponent',
+        componentBaseName: r'$DashboardComponent',
+        propsClassName: 'DashboardProps',
+        builderName: 'build',
+        fields: <PropFieldEntry>[
+          PropFieldEntry(
+            name: kind == PropFieldKind.nestedProps ? 'chart' : 'charts',
+            kind: kind,
+            required: true,
+            nullable: false,
+            nested: chart,
+          ),
+        ],
+      );
+
+      // The top-level spelling, as the component route emits it.
+      final Map<String, Object?> topLevel = SchemaEmitter().emit(chart);
+      final List<Object?> topMembers =
+          property(topLevel, 'values')['oneOf']! as List<Object?>;
+
+      for (final PropFieldKind kind in <PropFieldKind>[
+        PropFieldKind.nestedProps,
+        PropFieldKind.arrayOfNestedProps,
+      ]) {
+        final Map<String, Object?> schema = SchemaEmitter().emit(host(kind));
+        final String hostName =
+            kind == PropFieldKind.nestedProps ? 'chart' : 'charts';
+        Map<String, Object?> nestedObject = property(schema, hostName);
+        if (kind == PropFieldKind.arrayOfNestedProps) {
+          expect(nestedObject['type'], 'array');
+          nestedObject = nestedObject['items']! as Map<String, Object?>;
+        }
+        expectSchema(nestedObject, <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'values': property(topLevel, 'values'),
+            'levels': property(topLevel, 'levels'),
+          },
+          'required': <Object?>['values'],
+        }, reason:
+            'the nested object carries the nested model\'s fields, with no '
+            'component discriminator and no weight');
+        final Map<String, Object?> nestedValues =
+            property(nestedObject, 'values');
+        expectSchema(nestedValues, property(topLevel, 'values'), reason:
+            'a numberList nested inside props emits the SAME bindable array '
+            'union as the same field at the top level: oneOf of an array of '
+            'bare DynamicNumber items, a DataBinding and a FunctionCall');
+        expect(
+          nestedValues['oneOf']! as List<Object?>,
+          topMembers,
+          reason: 'the union members are identical, not merely equivalent',
+        );
+      }
+    });
+
     test('a nested model built by hand emits its object schema', () {
       final PropsModel nested = PropsModel(
         componentName: 'Tab',

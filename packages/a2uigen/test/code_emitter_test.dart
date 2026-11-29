@@ -952,7 +952,29 @@ void main() {
       // instance, reading each field literally through the ComponentProps
       // statics.
       final String table = emit(happyLibrary, 'TableComponent');
-      expect(table, contains("tabs: tableTabListFrom(raw.list('tabs'))"));
+      // TableProps's `tabs` is `List<TableTab>?` with no default, so the read
+      // is PRESENCE-AWARE (A2UIGEN_ISSUE #3): an absent key (or an explicit
+      // null) decodes to null, while a present list — the empty one included —
+      // decodes through the sub-decoder. Either spelling of the guard
+      // satisfies it: a probe on the read side, or a sub-decoder whose own
+      // return type is nullable.
+      final String tabsRead = _readOf(table, 'tabs');
+      final bool guardedRead = tabsRead.contains("raw.value('tabs')");
+      final bool nullableSubDecoder =
+          table.contains('List<TableTab>? tableTabListFrom(');
+      expect(
+        guardedRead || nullableSubDecoder,
+        isTrue,
+        reason:
+            'an absent tabs key must decode to null, not to the empty list; '
+            'the read still decodes the present arm: $tabsRead',
+      );
+      expect(
+        tabsRead,
+        contains('tableTabListFrom('),
+        reason: 'a present list still decodes row by row through the '
+            'generated sub-decoder',
+      );
       expect(
         table,
         contains('List<TableTab> tableTabListFrom(List<Object?> items)'),
@@ -1181,28 +1203,46 @@ void main() {
     });
 
     test('List<int> rounds each decoded element', () {
-      expect(
-        component,
-        contains(
-          "levels: raw.list('levels')"
-          '.map(ComponentProps.asNumber).whereType<num>()'
-          '.map((num n) => n.round()).toList(),',
-        ),
+      // `levels` is `List<int>?` with no default, so the read is presence-aware
+      // (A2UIGEN_ISSUE #3); the element recipe is the pinned part here: each
+      // element unwrapped through `asNumber`, filtered to `num`, rounded.
+      _expectPresenceAwareList(
+        _readOf(component, 'levels'),
+        probe: "raw.value('levels')",
+        decode: <String>[
+          "raw.list('levels')",
+          '.map(ComponentProps.asNumber)',
+          '.whereType<num>()',
+          '.map((num n) => n.round())',
+          '.toList()',
+        ],
+        reason:
+            'an absent levels key decodes to null, a present list — empty '
+            'included — decodes to [] with every element rounded to an int',
       );
     });
 
     test('List<double> coerces each decoded element', () {
-      expect(
-        component,
-        contains(
-          "series: raw.list('series')"
-          '.map(ComponentProps.asNumber).whereType<num>()'
-          '.map((num n) => n.toDouble()).toList(),',
-        ),
+      // `series` is `List<double>?` with no default: presence-aware (issue #3),
+      // and the present arm coerces each element to a double.
+      _expectPresenceAwareList(
+        _readOf(component, 'series'),
+        probe: "raw.value('series')",
+        decode: <String>[
+          "raw.list('series')",
+          '.map(ComponentProps.asNumber)',
+          '.whereType<num>()',
+          '.map((num n) => n.toDouble())',
+          '.toList()',
+        ],
+        reason:
+            'an absent series key decodes to null, a present list — empty '
+            'included — decodes to [] with every element a double',
       );
     });
 
     test('the raw-map (args) decoder reads through raw.list', () {
+      // The required non-nullable arg keeps the plain list read.
       expect(
         args,
         contains(
@@ -1210,12 +1250,22 @@ void main() {
           '.whereType<num>().toList(),',
         ),
       );
-      expect(
-        args,
-        contains(
-          "levels: raw.list('levels')"
-          '.whereType<num>().map((num n) => n.round()).toList(),',
-        ),
+      // The optional `List<int>?` arg is presence-aware over the RAW MAP entry
+      // (issue #3): absent / explicit null => null, a present list — including
+      // the empty one — decodes through `raw.list`, which the generated
+      // `_a2uiListFrom` helper backs. The args route has no `asNumber` static.
+      _expectPresenceAwareList(
+        _readOf(args, 'levels'),
+        probe: "raw['levels']",
+        decode: <String>[
+          "raw.list('levels')",
+          '.whereType<num>()',
+          '.map((num n) => n.round())',
+          '.toList()',
+        ],
+        reason:
+            'an absent levels argument decodes to null; a present one rounds '
+            'each element to an int',
       );
     });
   });
@@ -3087,4 +3137,773 @@ class QueryComponent extends \$QueryComponent {
       );
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // A2UIGEN_ISSUE #1 (nested numberList), #2 (any pass-through), #3 (optional
+  // list nullability). Models are hand-built — the decoders only read the
+  // model, so the recipes are pinned without the analyzer.
+  // ---------------------------------------------------------------------------
+
+  group('nested numberList recipes (A2UIGEN_ISSUE #1)', () {
+    late final String nested;
+    late final String listOfNested;
+
+    /// The nested props class carrying the three number-list spellings plus a
+    /// required non-nullable `List<num>` (the no-null-fallback case) and a
+    /// required non-nullable `List<String>` (the positive control: its recipe
+    /// must stay exactly as it is today).
+    PropsModel chartModel() => PropsModel(
+      componentName: 'Chart',
+      propsClassName: 'ChartProps',
+      componentClassName: 'ChartComponent',
+      componentBaseName: r'$ChartComponent',
+      builderName: '',
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'values',
+          kind: PropFieldKind.numberList,
+          required: false,
+          nullable: true,
+        ),
+        PropFieldEntry(
+          name: 'levels',
+          kind: PropFieldKind.numberList,
+          required: false,
+          nullable: true,
+          isInteger: true,
+        ),
+        PropFieldEntry(
+          name: 'series',
+          kind: PropFieldKind.numberList,
+          required: false,
+          nullable: true,
+          isDouble: true,
+        ),
+        PropFieldEntry(
+          name: 'requiredValues',
+          kind: PropFieldKind.numberList,
+          required: true,
+          nullable: false,
+        ),
+        PropFieldEntry(
+          name: 'requiredLabels',
+          kind: PropFieldKind.stringList,
+          required: true,
+          nullable: false,
+        ),
+      ],
+    );
+
+    PropFieldEntry hostField(PropFieldKind kind) => PropFieldEntry(
+      name: kind == PropFieldKind.nestedProps ? 'chart' : 'charts',
+      kind: kind,
+      required: false,
+      nullable: true,
+      nested: chartModel(),
+    );
+
+    setUpAll(() {
+      PropsModel host(PropFieldEntry field) => PropsModel(
+        componentName: 'Dashboard',
+        propsClassName: 'DashboardProps',
+        componentClassName: 'DashboardComponent',
+        componentBaseName: r'$DashboardComponent',
+        builderName: '',
+        fields: <PropFieldEntry>[field],
+      );
+      nested = emitter.emitComponent(
+        host(hostField(PropFieldKind.nestedProps)),
+      );
+      listOfNested = emitter.emitComponent(
+        host(hostField(PropFieldKind.arrayOfNestedProps)),
+      );
+    });
+
+    test('the sub-decoders are emitted for both host kinds', () {
+      expect(
+        nested,
+        contains('ChartProps? chartPropsFrom(Map<Object?, Object?>? map)'),
+      );
+      expect(
+        listOfNested,
+        contains('List<ChartProps> chartPropsListFrom(List<Object?> items)'),
+      );
+    });
+
+    test('the nestedProps sub-decoder decodes List<num> through asNumber', () {
+      _expectStages(
+        _readOf(nested, 'values'),
+        _numberListStages("ComponentProps.unwrap(map['values'])"),
+        reason:
+            'the *From sub-decoder must apply the numberList recipe over the '
+            'unwrapped item-map entry; today it falls through to the raw '
+            "map['values']",
+      );
+    });
+
+    test('the nestedProps sub-decoder rounds a List<int> element', () {
+      _expectStages(
+        _readOf(nested, 'levels'),
+        _numberListStages(
+          "ComponentProps.unwrap(map['levels'])",
+          '.map((num n) => n.round())',
+        ),
+      );
+    });
+
+    test('the nestedProps sub-decoder coerces a List<double> element', () {
+      _expectStages(
+        _readOf(nested, 'series'),
+        _numberListStages(
+          "ComponentProps.unwrap(map['series'])",
+          '.map((num n) => n.toDouble())',
+        ),
+      );
+    });
+
+    test('the arrayOfNestedProps sub-decoder applies the same recipe', () {
+      _expectStages(
+        _readOf(listOfNested, 'values'),
+        _numberListStages("ComponentProps.unwrap(map['values'])"),
+        reason:
+            'the *ListFrom sub-decoder reads the same item map, so the '
+            'numberList recipe must be symmetric with the *From half',
+      );
+      _expectStages(
+        _readOf(listOfNested, 'levels'),
+        _numberListStages(
+          "ComponentProps.unwrap(map['levels'])",
+          '.map((num n) => n.round())',
+        ),
+      );
+    });
+
+    test('a required non-nullable nested numberList gets no null fallback', () {
+      final String read = _readOf(nested, 'requiredValues');
+      // Same filter chain as the group's other cases (the finite filter
+      // included) — the required non-nullable route differs only in carrying no
+      // presence guard and no fallback.
+      _expectStages(
+        read,
+        _numberListStages("ComponentProps.unwrap(map['requiredValues'])"),
+      );
+      expect(
+        read,
+        endsWith('.toList()'),
+        reason:
+            'the read must END as the typed list: a required non-nullable '
+            'nested numberList cannot fall back to null (the issue\'s '
+            'no-invalid-null-fallback criterion), so no `?? <fallback>` may '
+            'trail the recipe: $read',
+      );
+      _expectNoNullArm(read);
+    });
+
+    test('the required non-nullable stringList recipe is unchanged (control)',
+        () {
+      // The nested stringList already ends non-null; the numberList fix must
+      // not disturb it.
+      expect(
+        _readOf(nested, 'requiredLabels'),
+        '(ComponentProps.unwrap(map[\'requiredLabels\']) as List<Object?>? ?? '
+        'const []).whereType<String>().toList()',
+      );
+    });
+
+    test('the nested numberList recipe is not the raw map passthrough', () {
+      // Positive pin on the bug: `map['values']` alone hands the constructor an
+      // unwrapped `Object?` list whose rows may be resolved bindings.
+      expect(_readOf(nested, 'values'), isNot("map['values']"));
+      expect(
+        _readOf(nested, 'values'),
+        contains('ComponentProps.asNumber'),
+      );
+    });
+  });
+
+  group('any component prop pass-through (A2UIGEN_ISSUE #2)', () {
+    late final String component;
+
+    setUpAll(() {
+      component = emitter.emitComponent(
+        PropsModel(
+          componentName: 'Payload',
+          propsClassName: 'PayloadProps',
+          componentClassName: 'PayloadComponent',
+          componentBaseName: r'$PayloadComponent',
+          builderName: '',
+          fields: <PropFieldEntry>[
+            // `Object?` is the classifier's `any` carrier: nullable by
+            // construction (a non-nullable `Object` is `dynamicValue`).
+            PropFieldEntry(
+              name: 'payload',
+              kind: PropFieldKind.any,
+              required: false,
+              nullable: true,
+            ),
+            PropFieldEntry(
+              name: 'meta',
+              kind: PropFieldKind.any,
+              required: true,
+              nullable: true,
+            ),
+          ],
+        ),
+      );
+    });
+
+    test('an optional any prop reads the resolved raw value, not null', () {
+      expect(
+        _readOf(component, 'payload'),
+        "raw.value('payload')",
+        reason:
+            'a PropFieldKind.any component prop must pass the resolved raw '
+            'value through; the emitter currently hardcodes null, so the '
+            "builder never sees the agent's payload",
+      );
+    });
+
+    test('a required nullable any prop reads the resolved raw value', () {
+      // A required *nullable* field is passed straight (the scalar rule): null
+      // is a legal value, so no fallback may be appended to the read.
+      expect(_readOf(component, 'meta'), "raw.value('meta')");
+      expect(_readOf(component, 'meta'), isNot(contains('??')));
+    });
+
+    test('the any prop is no longer emitted as a literal null', () {
+      expect(component, isNot(contains('payload: null')));
+      expect(component, isNot(contains('meta: null')));
+    });
+
+    test('the props class still types the field with the untyped carrier', () {
+      // The pass-through needs somewhere to put the value: the generated
+      // getter stays `Object?`.
+      expect(component, contains('Object? get payload;'));
+    });
+
+    test('the adapter forwards the decoded props to the builder', () {
+      // The pass-through only reaches the widget if the decoder result is what
+      // the `$`-base hands the annotated build method.
+      expect(
+        component,
+        contains('PayloadProps payloadPropsFrom(ComponentProps raw)'),
+      );
+      expect(component, contains('payloadPropsFrom(raw),'));
+    });
+  });
+
+  group('optional list nullability semantics (A2UIGEN_ISSUE #3)', () {
+    late final String component;
+    late final String nested;
+    late final String listOfNested;
+    late final String args;
+
+    /// The component decoder's list fields: an optional `stringList` and
+    /// `numberList` (the new contract), a required non-nullable pair (the
+    /// unchanged contract), and the structural `childList` control.
+    PropsModel listsModel() => PropsModel(
+      componentName: 'Lists',
+      propsClassName: 'ListsProps',
+      componentClassName: 'ListsComponent',
+      componentBaseName: r'$ListsComponent',
+      builderName: '',
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'tags',
+          kind: PropFieldKind.stringList,
+          required: false,
+          nullable: true,
+        ),
+        PropFieldEntry(
+          name: 'values',
+          kind: PropFieldKind.numberList,
+          required: false,
+          nullable: true,
+        ),
+        PropFieldEntry(
+          name: 'levels',
+          kind: PropFieldKind.numberList,
+          required: false,
+          nullable: true,
+          isInteger: true,
+        ),
+        PropFieldEntry(
+          name: 'requiredTags',
+          kind: PropFieldKind.stringList,
+          required: true,
+          nullable: false,
+        ),
+        PropFieldEntry(
+          name: 'requiredValues',
+          kind: PropFieldKind.numberList,
+          required: true,
+          nullable: false,
+        ),
+        PropFieldEntry(
+          name: 'items',
+          kind: PropFieldKind.childList,
+          required: false,
+          nullable: true,
+        ),
+      ],
+    );
+
+    PropFieldEntry hostField(PropFieldKind kind) => PropFieldEntry(
+      name: kind == PropFieldKind.nestedProps ? 'lists' : 'listsList',
+      kind: kind,
+      required: false,
+      nullable: true,
+      nested: listsModel(),
+    );
+
+    setUpAll(() {
+      PropsModel host(PropFieldEntry field) => PropsModel(
+        componentName: 'Host',
+        propsClassName: 'HostProps',
+        componentClassName: 'HostComponent',
+        componentBaseName: r'$HostComponent',
+        builderName: '',
+        fields: <PropFieldEntry>[field],
+      );
+      component = emitter.emitComponent(listsModel());
+      nested = emitter.emitComponent(
+        host(hostField(PropFieldKind.nestedProps)),
+      );
+      listOfNested = emitter.emitComponent(
+        host(hostField(PropFieldKind.arrayOfNestedProps)),
+      );
+      args = emitter.emitFunction(
+        FunctionModel(
+          functionName: 'lists',
+          argsClassName: 'ListsArgs',
+          functionClassName: 'ListsFunction',
+          functionBaseName: r'$ListsFunction',
+          bodyName: 'call',
+          bodyReturnType: 'Object?',
+          fields: <PropFieldEntry>[
+            PropFieldEntry(
+              name: 'tags',
+              kind: PropFieldKind.stringList,
+              required: false,
+              nullable: true,
+            ),
+            PropFieldEntry(
+              name: 'values',
+              kind: PropFieldKind.numberList,
+              required: false,
+              nullable: true,
+            ),
+            PropFieldEntry(
+              name: 'levels',
+              kind: PropFieldKind.numberList,
+              required: false,
+              nullable: true,
+              isInteger: true,
+            ),
+            PropFieldEntry(
+              name: 'flags',
+              kind: PropFieldKind.booleanList,
+              required: false,
+              nullable: true,
+            ),
+            PropFieldEntry(
+              name: 'requiredTags',
+              kind: PropFieldKind.stringList,
+              required: true,
+              nullable: false,
+            ),
+            PropFieldEntry(
+              name: 'requiredValues',
+              kind: PropFieldKind.numberList,
+              required: true,
+              nullable: false,
+            ),
+          ],
+          returnType: A2uiReturnType.any,
+        ),
+      );
+    });
+
+    // --- component route -----------------------------------------------------
+
+    test('an optional stringList is presence-aware over the raw value', () {
+      _expectPresenceAwareList(
+        _readOf(component, 'tags'),
+        probe: "raw.value('tags')",
+        decode: <String>[
+          "raw.list('tags')",
+          '.whereType<String>()',
+          '.toList()',
+        ],
+        reason:
+            'absent / explicit null => null; a present empty list => []',
+      );
+    });
+
+    test('an optional numberList is presence-aware over the raw value', () {
+      // The finite filter is NOT pinned here: that is the nested route's
+      // contract (issue #1, `nested numberList recipes`), while this group
+      // pins presence.
+      _expectPresenceAwareList(
+        _readOf(component, 'values'),
+        probe: "raw.value('values')",
+        decode: <String>[
+          "raw.list('values')",
+          '.map(ComponentProps.asNumber)',
+          '.whereType<num>()',
+          '.toList()',
+        ],
+      );
+    });
+
+    test('an optional int-spelled numberList rounds on the present arm', () {
+      _expectPresenceAwareList(
+        _readOf(component, 'levels'),
+        probe: "raw.value('levels')",
+        decode: <String>[
+          "raw.list('levels')",
+          '.map(ComponentProps.asNumber)',
+          '.whereType<num>()',
+          '.map((num n) => n.round())',
+          '.toList()',
+        ],
+      );
+    });
+
+    test('a required non-nullable stringList still decodes to a list', () {
+      // The unchanged half of the contract: the type forbids null, so the read
+      // is the plain filtered list with no null arm.
+      final String read = _readOf(component, 'requiredTags');
+      expect(read, contains("raw.list('requiredTags')"));
+      expect(read, contains('.whereType<String>().toList()'));
+      _expectNoNullArm(read);
+    });
+
+    test('a required non-nullable numberList still decodes to a list', () {
+      final String read = _readOf(component, 'requiredValues');
+      expect(read, contains("raw.list('requiredValues')"));
+      expect(read, contains('.whereType<num>().toList()'));
+      _expectNoNullArm(read);
+    });
+
+    test('the structural childList read is unchanged (control)', () {
+      // childList is a ComponentNode list the SDK owns: presence semantics are
+      // not this issue's, so the read stays the plain accessor.
+      expect(_readOf(component, 'items'), "raw.children('items')");
+    });
+
+    // --- nested route --------------------------------------------------------
+
+    test('a nested optional stringList is presence-aware over the item map',
+        () {
+      _expectPresenceAwareList(
+        _readOf(nested, 'tags'),
+        probe: "ComponentProps.unwrap(map['tags'])",
+        decode: <String>['.whereType<String>()', '.toList()'],
+        reason:
+            'the nested route reads the item-map entry: an absent key and an '
+            'explicit null both unwrap to null and must decode to null',
+      );
+    });
+
+    test('a nested optional numberList is presence-aware over the item map',
+        () {
+      _expectPresenceAwareList(
+        _readOf(nested, 'values'),
+        probe: "ComponentProps.unwrap(map['values'])",
+        decode: _numberListFilters(null),
+      );
+    });
+
+    test('the arrayOfNestedProps sub-decoder is presence-aware too', () {
+      _expectPresenceAwareList(
+        _readOf(listOfNested, 'tags'),
+        probe: "ComponentProps.unwrap(map['tags'])",
+        decode: <String>['.whereType<String>()', '.toList()'],
+        reason: 'the *From and *ListFrom halves must agree',
+      );
+      _expectPresenceAwareList(
+        _readOf(listOfNested, 'values'),
+        probe: "ComponentProps.unwrap(map['values'])",
+        decode: _numberListFilters(),
+      );
+    });
+
+    test('a required non-nullable nested stringList still decodes to a list '
+        '(control)', () {
+      for (final String read in <String>[
+        _readOf(nested, 'requiredTags'),
+        _readOf(listOfNested, 'requiredTags'),
+      ]) {
+        expect(read, contains('.whereType<String>().toList()'));
+        _expectNoNullArm(read);
+      }
+    });
+
+    test('a required non-nullable nested numberList still decodes to a list',
+        () {
+      for (final String read in <String>[
+        _readOf(nested, 'requiredValues'),
+        _readOf(listOfNested, 'requiredValues'),
+      ]) {
+        // Same filter chain as the optional route (finite filter included):
+        // what differs is the ABSENCE of a presence guard, pinned below.
+        _expectStages(read, _numberListFilters(null));
+        _expectNoNullArm(read);
+      }
+    });
+
+    // --- args route ----------------------------------------------------------
+
+    test('an optional args stringList is presence-aware over the raw map', () {
+      _expectPresenceAwareList(
+        _readOf(args, 'tags'),
+        probe: "raw['tags']",
+        decode: <String>[
+          "raw.list('tags')",
+          '.whereType<String>()',
+          '.toList()',
+        ],
+        reason:
+            'the raw map distinguishes an absent key from a present empty '
+            'list; the generated _a2uiListFrom helper collapses both to '
+            'const []',
+      );
+    });
+
+    test('an optional args numberList is presence-aware over the raw map', () {
+      // Only presence is pinned: the raw map has no `ComponentProps.asNumber`,
+      // so the existing args recipe (`whereType<num>()`) stays the filter.
+      _expectPresenceAwareList(
+        _readOf(args, 'values'),
+        probe: "raw['values']",
+        decode: <String>[
+          "raw.list('values')",
+          '.whereType<num>()',
+          '.toList()',
+        ],
+      );
+    });
+
+    test('an optional args booleanList is presence-aware over the raw map', () {
+      _expectPresenceAwareList(
+        _readOf(args, 'flags'),
+        probe: "raw['flags']",
+        decode: <String>[
+          "raw.list('flags')",
+          '.whereType<bool>()',
+          '.toList()',
+        ],
+      );
+    });
+
+    test('a required non-nullable args list still decodes to a list', () {
+      final String tags = _readOf(args, 'requiredTags');
+      expect(tags, contains("raw.list('requiredTags')"));
+      expect(tags, contains('.whereType<String>().toList()'));
+      _expectNoNullArm(tags);
+      final String values = _readOf(args, 'requiredValues');
+      expect(values, contains("raw.list('requiredValues')"));
+      expect(values, contains('.whereType<num>().toList()'));
+      _expectNoNullArm(values);
+    });
+
+    test('the three routes distinguish presence the same way (symmetry)', () {
+      // Each route's presence probe is its own key lookup, and each read
+      // carries exactly one null arm.
+      expect(_readOf(component, 'tags'), contains("raw.value('tags')"));
+      expect(
+        _readOf(nested, 'tags'),
+        contains("ComponentProps.unwrap(map['tags'])"),
+      );
+      expect(_readOf(args, 'tags'), contains("raw['tags']"));
+      for (final String read in <String>[
+        _readOf(component, 'tags'),
+        _readOf(nested, 'tags'),
+        _readOf(args, 'tags'),
+      ]) {
+        expect(
+          RegExp(r'\?\s*null\s*:|:\s*null(?![\w.])').hasMatch(read),
+          isTrue,
+          reason: 'the optional list read needs exactly one null arm: $read',
+        );
+      }
+    });
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Read-pinning helpers (A2UIGEN_ISSUE nested numberList / any / optional lists)
+// -----------------------------------------------------------------------------
+
+/// The read expression the emitter writes for the field [field] in [chunk]:
+/// the text after a line-initial `<field>: ` up to the comma (or semicolon)
+/// that closes the argument, with whitespace runs collapsed so a read the
+/// emitter wraps across lines compares like a single-line one.
+///
+/// The emitter builds one `<indent><field>: <read>,` line per field in the
+/// component decoder, the args decoder, and every nested sub-decoder, so the
+/// recipe is pin-able line-wise. The helper fails when that stops holding —
+/// a read split across arguments would mean a different emission shape.
+String _readOf(String chunk, String field) {
+  final String needle = '$field: ';
+  final List<String> reads = <String>[];
+  int at = 0;
+  while (true) {
+    final int found = chunk.indexOf(needle, at);
+    if (found == -1) break;
+    // Only a line-initial occurrence is a field read: an occurrence inside a
+    // `toString()` or a `_Props(...)` call is preceded by other text.
+    final int lineStart = chunk.lastIndexOf('\n', found) + 1;
+    if (chunk.substring(lineStart, found).trim().isEmpty) {
+      reads.add(_upToClose(chunk, found + needle.length));
+    }
+    at = found + needle.length;
+  }
+  expect(
+    reads,
+    hasLength(1),
+    reason:
+        'exactly one decoder read for "$field" must be emitted; found '
+        '${reads.length}: $reads',
+  );
+  return reads.single;
+}
+
+/// The argument text from [start] up to the depth-0 `,` / `;` that closes it.
+String _upToClose(String chunk, int start) {
+  final StringBuffer out = StringBuffer();
+  int depth = 0;
+  for (int i = start; i < chunk.length; i++) {
+    final String ch = chunk[i];
+    if (ch == '(' || ch == '[' || ch == '{') {
+      depth++;
+    } else if (ch == ')' || ch == ']' || ch == '}') {
+      depth--;
+    } else if ((ch == ',' || ch == ';') && depth == 0) {
+      break;
+    }
+    out.write(ch);
+  }
+  return out.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+/// Asserts [read] has no null arm / null fallback anywhere: the spelling of a
+/// conditional with a `null` branch (`x == null ? null : …`, `x != null ? … :
+/// null`) or a trailing `?? null` fallback. A required non-nullable list read
+/// must be this: the type forbids null, so the recipe ends as the list itself.
+void _expectNoNullArm(String read) {
+  expect(
+    RegExp(r'\?\s*null\s*:|:\s*null(?![\w.])|\?\?\s*null(?![\w.])')
+        .hasMatch(read),
+    isFalse,
+    reason:
+        'a required non-nullable list read must not carry a null arm or a '
+        '`?? null` fallback: $read',
+  );
+}
+
+/// Asserts [stages] all appear in [source], in order: the decode pipeline the
+/// recipe must apply. Extra steps between them (the `.where((num n) =>
+/// n.isFinite)` filter, a cast, a guard) are allowed; a missing or
+/// re-ordered step fails with the step's name.
+void _expectStages(String source, List<String> stages, {String? reason}) {
+  int at = -1;
+  for (final String stage in stages) {
+    final int next = source.indexOf(stage, at + 1);
+    expect(
+      next,
+      greaterThan(at),
+      reason: next == -1
+          ? 'the emitted read has no "$stage" step: $source'
+          : 'the emitted read applies "$stage" out of order: $source',
+    );
+    at = next;
+  }
+  if (reason != null) {
+    // The per-stage expectations above carry the failure text; this records the
+    // contract the chain pins for whoever reads the failure.
+    expect(source, isNotEmpty, reason: reason);
+  }
+}
+
+/// The numberList element pipeline the NESTED route must apply (A2UIGEN_ISSUE
+/// nested numberList): each element unwrapped through the
+/// `ComponentProps.asNumber` static — a resolved binding row is a
+/// `ResolvedValue`, not a `num` — then filtered to `num`, then filtered to
+/// FINITE values, then rounded/coerced for the `int`/`double` spelling, then
+/// built into the typed list.
+///
+/// **Deliberately not pinned:** whether the same finite filter also lands on
+/// the REQUIRED non-nullable route's top-level read. That would change the
+/// recipe the existing `number list recipes` group pins byte-for-byte
+/// (`values: raw.list('values').map(ComponentProps.asNumber)`
+/// `.whereType<num>().toList()`), so those tests stay the gate for that
+/// decision; this helper pins the nested route (where the fix has to apply) and
+/// the optional route's presence semantics only.
+List<String> _numberListFilters([String? elementMap]) => <String>[
+  '.map(ComponentProps.asNumber)',
+  '.whereType<num>()',
+  '.where((num n) => n.isFinite)',
+  ?elementMap,
+  '.toList()',
+];
+
+/// [_numberListFilters] applied to the list source [rawSource].
+List<String> _numberListStages(String rawSource, [String? elementMap]) =>
+    <String>[rawSource, ..._numberListFilters(elementMap)];
+
+/// Asserts [read] decodes an OPTIONAL list with the presence semantics the
+/// issue pins: the key's value ([probe]) is null-tested BEFORE any element
+/// decode, one arm of the conditional is `null`, and the element decode
+/// [decode] runs only on the present arm — so an absent key and an explicit
+/// `null` both decode to `null`, while a present empty list decodes to `[]`.
+///
+/// It deliberately does not fix the arm order: `probe == null ? null : decode`
+/// and `probe != null ? decode : null` are the same contract.
+void _expectPresenceAwareList(
+  String read, {
+  required String probe,
+  required List<String> decode,
+  String? reason,
+}) {
+  final int probeAt = read.indexOf(probe);
+  expect(
+    probeAt,
+    greaterThanOrEqualTo(0),
+    reason: reason == null
+        ? 'the optional list read must test "$probe" for presence: $read'
+        : '$reason — the read must test "$probe" for presence: $read',
+  );
+  final String after = read.substring(probeAt + probe.length).trimLeft();
+  expect(
+    after.startsWith('== null') || after.startsWith('!= null'),
+    isTrue,
+    reason:
+        'presence is a null comparison of the key\'s value (an absent key and '
+        'an explicit null take the same arm); the read continues with '
+        '"$after"',
+  );
+  expect(
+    RegExp(r'\?\s*null\s*:|:\s*null(?![\w.])').hasMatch(read),
+    isTrue,
+    reason:
+        'the read needs a null arm so an absent / explicit-null key decodes to '
+        'null rather than to the empty list: $read',
+  );
+  expect(
+    read,
+    isNot(contains('isEmpty')),
+    reason:
+        'presence must not be tested with isEmpty: that collapses a PRESENT '
+        'empty list to null, which the contract forbids ([] in, [] out)',
+  );
+  expect(
+    read,
+    isNot(startsWith(decode.first)),
+    reason:
+        'the read must not decode the list unconditionally: that is the old '
+        'behaviour, which turns an absent key into []: $read',
+  );
+  _expectStages(read, decode);
 }

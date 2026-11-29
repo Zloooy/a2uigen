@@ -174,7 +174,7 @@ final ComponentApi tableComponentApi = ComponentApi(
 TableProps tablePropsFrom(ComponentProps raw) {
   return _TableProps(
     columns: raw.list('columns').whereType<String>().toList(),
-    rows: tableRowListFrom(raw.list('rows')),
+    rows: raw.value('rows') == null ? null : tableRowListFrom(raw.list('rows')),
   );
 }
 

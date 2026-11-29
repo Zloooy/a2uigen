@@ -763,13 +763,21 @@ class CodeEmitter {
       PropFieldKind.childList ||
       PropFieldKind.action => 'null',
     };
-    if (!field.required || field.nullable) return base;
-    // Required and non-nullable: the read must not hand the constructor null.
-    if (field.kind == PropFieldKind.stringList ||
+    final bool isListKind =
+        field.kind == PropFieldKind.stringList ||
         field.kind == PropFieldKind.booleanList ||
-        field.kind == PropFieldKind.numberList) {
+        field.kind == PropFieldKind.numberList;
+    // Required and non-nullable lists decode to a non-null list.
+    if (field.required && !field.nullable && isListKind) {
       return base;
     }
+    // Optional/nullable lists are presence-aware (A2UIGEN_ISSUE #3): absent or
+    // explicit null => null; a present list (including empty) => [].
+    if (isListKind) {
+      return "raw[$key] == null ? null : $base";
+    }
+    if (!field.required || field.nullable) return base;
+    // Required and non-nullable: the read must not hand the constructor null.
     final String? fallback =
         _defaultLiteral(field.defaultValue) ?? _zeroValue(field.kind);
     return fallback == null ? base : '$base ?? $fallback';
@@ -1157,17 +1165,29 @@ class CodeEmitter {
         '${_lowerFirst(field.nested!.propsClassName)}From(raw.value($key))',
       PropFieldKind.arrayOfNestedProps =>
         '${_lowerFirst(field.nested!.propsClassName)}ListFrom(raw.list($key))',
-      // The function-route kinds cannot reach a component decoder. Defensive.
-      PropFieldKind.any ||
-      PropFieldKind.dynamicValue ||
-      PropFieldKind.booleanList => 'null',
+      // The untyped `any` prop passes through the resolved raw value
+      // (A2UIGEN_ISSUE #2). The remaining function-route kinds cannot reach a
+      // component decoder; keep them defensive.
+      PropFieldKind.any => 'raw.value($key)',
+      PropFieldKind.dynamicValue || PropFieldKind.booleanList => 'null',
     };
-    if (!field.required || field.nullable) return base;
-    // Required and non-nullable: the read must not hand the constructor null.
-    if (field.kind == PropFieldKind.stringList ||
-        field.kind == PropFieldKind.numberList) {
+    final bool isListKind =
+        field.kind == PropFieldKind.stringList ||
+        field.kind == PropFieldKind.numberList ||
+        field.kind == PropFieldKind.booleanList ||
+        field.kind == PropFieldKind.arrayOfNestedProps;
+    // Required and non-nullable lists must decode to a list (never null).
+    if (field.required && !field.nullable && isListKind) {
       return base;
     }
+    // Optional/nullable lists are presence-aware (A2UIGEN_ISSUE #3): an absent
+    // key or an explicit null decodes to null; a present list (including the
+    // empty one) decodes to [].
+    if (isListKind) {
+      return "raw.value($key) == null ? null : $base";
+    }
+    if (!field.required || field.nullable) return base;
+    // Required and non-nullable: the read must not hand the constructor null.
     final String? fallback =
         _defaultLiteral(field.defaultValue) ?? _zeroValue(field.kind);
     return fallback == null ? base : '$base ?? $fallback';
@@ -1320,11 +1340,46 @@ class CodeEmitter {
         '(ComponentProps.unwrap(map[$key]) as List<Object?>? ?? const [])'
             '.whereType<String>()'
             '.toList()',
+      // A number list (A2UIGEN_ISSUE #1): mirror the component numberList
+      // recipe, adapted to the nested item-map read. Finite filtering is applied
+      // as required by the issue.
+      PropFieldKind.numberList =>
+        field.isInteger
+            ? "(ComponentProps.unwrap(map[$key]) as List<Object?>? ?? const [])"
+                  '.map(ComponentProps.asNumber)'
+                  '.whereType<num>()'
+                  '.where((num n) => n.isFinite)'
+                  '.map((num n) => n.round())'
+                  '.toList()'
+            : field.isDouble
+            ? "(ComponentProps.unwrap(map[$key]) as List<Object?>? ?? const [])"
+                  '.map(ComponentProps.asNumber)'
+                  '.whereType<num>()'
+                  '.where((num n) => n.isFinite)'
+                  '.map((num n) => n.toDouble())'
+                  '.toList()'
+            : "(ComponentProps.unwrap(map[$key]) as List<Object?>? ?? const [])"
+                  '.map(ComponentProps.asNumber)'
+                  '.whereType<num>()'
+                  '.where((num n) => n.isFinite)'
+                  '.toList()',
       PropFieldKind.enumerated => '${field.enumTypeName}.fromJson($asString)',
       _ => 'map[$key]',
     };
+    final bool isListKind =
+        field.kind == PropFieldKind.stringList ||
+        field.kind == PropFieldKind.numberList;
+    // Required and non-nullable lists decode to a non-null list.
+    if (field.required && !field.nullable && isListKind) {
+      return base;
+    }
+    // Optional/nullable lists are presence-aware (A2UIGEN_ISSUE #3): absent or
+    // explicit null => null; a present list (including empty) => [].
+    if (isListKind) {
+      final String probe = "ComponentProps.unwrap(map[$key])";
+      return '$probe == null ? null : $base';
+    }
     if (!field.required || field.nullable) return base;
-    if (field.kind == PropFieldKind.stringList) return base;
     final String? fallback =
         _defaultLiteral(field.defaultValue) ?? _zeroValue(field.kind);
     return fallback == null ? base : '$base ?? $fallback';
