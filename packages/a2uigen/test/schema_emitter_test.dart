@@ -189,6 +189,7 @@ abstract class \$WritableComponent extends ComponentImplementation {}
 abstract class \$EnumComponent extends ComponentImplementation {}
 abstract class \$RefComponent extends ComponentImplementation {}
 abstract class \$NestedComponent extends ComponentImplementation {}
+abstract class \$BindableNestedComponent extends ComponentImplementation {}
 abstract class \$DefaultsComponent extends ComponentImplementation {}
 
 abstract class \$StructuralFunction extends FunctionImplementation {}
@@ -568,6 +569,23 @@ class DefaultsComponent extends \$DefaultsComponent {
     BuildContext context,
     A2uiGenNode node,
     DefaultsProps props,
+  ) => throw UnimplementedError();
+}
+@A2uiGenProps()
+abstract class BindableNestedProps({
+  @A2uiGenProp(description: 'The header row', bindable: true)
+  final HeaderProps? header,
+  @A2uiGenProp(description: 'The tabs', bindable: true)
+  final List<HeaderProps>? tabs,
+});
+@A2uiGenComponent('BindableNested', allowedChildren: [])
+class BindableNestedComponent extends \$BindableNestedComponent {
+  const BindableNestedComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    BindableNestedProps props,
   ) => throw UnimplementedError();
 }
 ''';
@@ -1090,6 +1108,12 @@ Map<String, Object?> dynamicStringList() => <String, Object?>{
     call(),
   ],
   ...ref('DynamicStringList'),
+};
+
+/// The **bare** `DynamicNumber` marker map — the shape an array `items` uses
+/// (the booleanList precedent, FINDING 2): just the `commonTypesRef` marker.
+Map<String, Object?> dynamicNumberRef() => <String, Object?>{
+  'commonTypesRef': r'common_types.json#/$defs/DynamicNumber',
 };
 
 /// The `ChildList` union as `schema_eval.dart`'s
@@ -1678,46 +1702,21 @@ void main() {
       });
     });
 
-    test('a nested props class emits an object schema', () {
+    test('a nested props class emits a plain object by default', () {
       final Map<String, Object?> schema = emit(
         fieldKindLibrary,
         'NestedComponent',
       );
-      expectSchema(
-        property(schema, 'header'),
-        <String, Object?>{
-          'type': 'object',
-          'description': 'The header row',
-          'properties': <String, Object?>{
-            'title': <String, Object?>{
-              ...dynamicString(),
-              'description': 'The title',
-            },
-            'span': <String, Object?>{...dynamicNumber(), 'default': 1},
-          },
-          'required': <Object?>['title'],
-        },
-        reason:
-            'a nested props class is an object of its own fields: no '
-            'component discriminator, no component in required, and no '
-            'weight (weight belongs to the component, not a nested object)',
-      );
-    });
-
-    test('List<NestedProps> emits an array of that object', () {
-      final Map<String, Object?> schema = emit(
-        fieldKindLibrary,
-        'NestedComponent',
-      );
-      final Map<String, Object?> tabs = property(schema, 'tabs');
-      expect(tabs['type'], 'array');
-      expect(tabs['description'], 'The tabs');
+      final Map<String, Object?> header = property(schema, 'header');
       expect(
-        tabs['items'],
-        isA<Map<String, Object?>>(),
-        reason: 'an array of nested props needs an "items" object schema',
+        header['oneOf'],
+        isNull,
+        reason:
+            'nested props are literal-only by default; whole-value '
+            'DataBinding/FunctionCall requires bindable: true '
+            '(A2UIGEN_ISSUE #2, gated by a2ui_core 0.9.0 binder limitation)',
       );
-      expectSchema(tabs['items']! as Map<String, Object?>, <String, Object?>{
+      expectSchema(header, <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
           'title': <String, Object?>{
@@ -1727,8 +1726,106 @@ void main() {
           'span': <String, Object?>{...dynamicNumber(), 'default': 1},
         },
         'required': <Object?>['title'],
+        'description': 'The header row',
       });
     });
+
+    test('List<NestedProps> emits a plain array by default', () {
+      final Map<String, Object?> schema = emit(
+        fieldKindLibrary,
+        'NestedComponent',
+      );
+      final Map<String, Object?> tabs = property(schema, 'tabs');
+      expect(
+        tabs['oneOf'],
+        isNull,
+        reason:
+            'array-of-nested-props is literal-only by default; '
+            'whole-value binding requires bindable: true (A2UIGEN_ISSUE #2)',
+      );
+      expectSchema(tabs, <String, Object?>{
+        'type': 'array',
+        'items': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'title': <String, Object?>{
+              ...dynamicString(),
+              'description': 'The title',
+            },
+            'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+          },
+          'required': <Object?>['title'],
+        },
+        'description': 'The tabs',
+      });
+    });
+
+    test(
+      'a nested props class emits a bindable object union when opted in '
+      '(A2UIGEN_ISSUE #2)',
+      () {
+        final Map<String, Object?> schema = emit(
+          fieldKindLibrary,
+          'BindableNestedComponent',
+        );
+        final Map<String, Object?> header = property(schema, 'header');
+        final List<Object?> members = header['oneOf']! as List<Object?>;
+        expect(members, hasLength(3));
+        expectSchema(members[0]! as Map<String, Object?>, <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'title': <String, Object?>{
+              ...dynamicString(),
+              'description': 'The title',
+            },
+            'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+          },
+          'required': <Object?>['title'],
+        });
+        expectSchema(members[1]! as Map<String, Object?>, binding());
+        expectSchema(members[2]! as Map<String, Object?>, call());
+        expect(header['description'], 'The header row');
+      },
+    );
+
+    test(
+      'List<NestedProps> emits a bindable array union when opted in '
+      '(A2UIGEN_ISSUE #2)',
+      () {
+        final Map<String, Object?> schema = emit(
+          fieldKindLibrary,
+          'BindableNestedComponent',
+        );
+        final Map<String, Object?> tabs = property(schema, 'tabs');
+        final List<Object?> members = tabs['oneOf']! as List<Object?>;
+        expect(members, hasLength(3));
+        final Map<String, Object?> array =
+            members[0]! as Map<String, Object?>;
+        expect(array['type'], 'array');
+        expectSchema(members[1]! as Map<String, Object?>, binding());
+        expectSchema(members[2]! as Map<String, Object?>, call());
+        final List<Object?> itemMembers =
+            (array['items']! as Map<String, Object?>)['oneOf']!
+                as List<Object?>;
+        expect(itemMembers, hasLength(3));
+        expectSchema(
+          itemMembers[0]! as Map<String, Object?>,
+          <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'title': <String, Object?>{
+                ...dynamicString(),
+                'description': 'The title',
+              },
+              'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+            },
+            'required': <Object?>['title'],
+          },
+        );
+        expectSchema(itemMembers[1]! as Map<String, Object?>, binding());
+        expectSchema(itemMembers[2]! as Map<String, Object?>, call());
+      },
+    );
   });
 
   group('description and default passthrough', () {
@@ -1762,6 +1859,84 @@ void main() {
   });
 
   group('hand-built PropsModels', () {
+    test('a number list emits a bindable array union (A2UIGEN_ISSUE #3)', () {
+      final PropsModel model = PropsModel(
+        componentName: 'Sparkline',
+        componentClassName: 'SparklineComponent',
+        componentBaseName: r'$SparklineComponent',
+        propsClassName: 'SparklineProps',
+        builderName: 'build',
+        fields: <PropFieldEntry>[
+          PropFieldEntry(
+            name: 'values',
+            kind: PropFieldKind.numberList,
+            required: true,
+            nullable: false,
+          ),
+          PropFieldEntry(
+            name: 'levels',
+            kind: PropFieldKind.numberList,
+            required: false,
+            nullable: true,
+            isInteger: true,
+          ),
+        ],
+      );
+      final Map<String, Object?> schema = SchemaEmitter().emit(model);
+      final List<Object?> members =
+          property(schema, 'values')['oneOf']! as List<Object?>;
+      expect(members, hasLength(3));
+      expectSchema(members[0]! as Map<String, Object?>, <String, Object?>{
+        'type': 'array',
+        'items': dynamicNumberRef(),
+      }, reason: 'the literal array member carries DynamicNumber items');
+      expectSchema(members[1]! as Map<String, Object?>, binding());
+      expectSchema(members[2]! as Map<String, Object?>, call());
+      // The integer spelling shares the wire shape: JSON numbers carry both,
+      // and int-ness is a decode concern (each element is rounded).
+      expect(
+        property(schema, 'levels')['oneOf'],
+        members,
+        reason:
+            'List<int> emits the same DynamicNumber union — int-ness '
+            'never reaches the schema',
+      );
+    });
+
+    test(
+      'a writable enum emits the bindable enum union (A2UIGEN_ISSUE #4)',
+      () {
+        final PropsModel model = PropsModel(
+          componentName: 'RangePicker',
+          componentClassName: 'RangePickerComponent',
+          componentBaseName: r'$RangePickerComponent',
+          propsClassName: 'RangePickerProps',
+          builderName: 'build',
+          fields: <PropFieldEntry>[
+            PropFieldEntry(
+              name: 'range',
+              kind: PropFieldKind.writable,
+              required: false,
+              nullable: true,
+              enumTypeName: 'ChartRange',
+              enumWireValues: const <String>['week', 'month', 'year'],
+              enumMemberNames: const <String>['week', 'month', 'year'],
+            ),
+          ],
+        );
+        final Map<String, Object?> schema = SchemaEmitter().emit(model);
+        final List<Object?> members =
+            property(schema, 'range')['oneOf']! as List<Object?>;
+        expect(members, hasLength(3));
+        expectSchema(members[0]! as Map<String, Object?>, <String, Object?>{
+          'type': 'string',
+          'enum': <Object?>['week', 'month', 'year'],
+        }, reason: 'the literal member is the published enum list shape');
+        expectSchema(members[1]! as Map<String, Object?>, binding());
+        expectSchema(members[2]! as Map<String, Object?>, call());
+      },
+    );
+
     test('emits from a model constructed without the analyzer', () {
       // The emitter must work on the public PropsModel/PropFieldEntry
       // constructors alone — the registry composition and the
@@ -2032,7 +2207,25 @@ void main() {
         property(schema, 'header'),
         <String, Object?>{
           'type': 'object',
+          'properties': <String, Object?>{
+            'title': <String, Object?>{
+              ...dynamicString(),
+              'description': 'The title',
+            },
+            'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+          },
+          'required': <Object?>['title'],
           'description': 'The header row',
+        },
+        reason:
+            'a nested @A2uiGenProps arg is the same plain object the '
+            'component emit produces by default (no component, no weight, no '
+            'unevaluatedProperties inside a nested object)',
+      );
+      expectSchema(property(schema, 'tabs'), <String, Object?>{
+        'type': 'array',
+        'items': <String, Object?>{
+          'type': 'object',
           'properties': <String, Object?>{
             'title': <String, Object?>{
               ...dynamicString(),
@@ -2042,24 +2235,7 @@ void main() {
           },
           'required': <Object?>['title'],
         },
-        reason:
-            'a nested @A2uiGenProps arg is the same object schema the '
-            'component emit produces (no component, no weight, no '
-            'unevaluatedProperties inside a nested object)',
-      );
-      final Map<String, Object?> tabs = property(schema, 'tabs');
-      expect(tabs['type'], 'array');
-      expect(tabs['description'], 'The tabs');
-      expectSchema(tabs['items']! as Map<String, Object?>, <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'title': <String, Object?>{
-            ...dynamicString(),
-            'description': 'The title',
-          },
-          'span': <String, Object?>{...dynamicNumber(), 'default': 1},
-        },
-        'required': <Object?>['title'],
+        'description': 'The tabs',
       });
       expectSchema(property(schema, 'query'), <String, Object?>{
         ...dynamicString(),

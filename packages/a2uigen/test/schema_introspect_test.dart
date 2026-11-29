@@ -260,6 +260,134 @@ void main() {
       expect(label.kind, PropKind.scalar);
       expect(label.scalar, ScalarType.string);
     });
+
+    test('a writable enum union gets PropKind.writable (A2UIGEN_ISSUE #4)', () {
+      // The union the SchemaEmitter now emits for a writable enum field:
+      // the enum list plus the binding members.
+      final PropSpec range = classifyOne(
+        'range',
+        <String, Object?>{
+          'range': <String, Object?>{
+            'oneOf': <Object?>[
+              <String, Object?>{
+                'type': 'string',
+                'enum': <Object?>['week', 'month', 'year'],
+              },
+              binding(),
+              call(),
+            ],
+          },
+        },
+        writable: const <String>{'range'},
+      );
+      expect(range.kind, PropKind.writable);
+      expect(
+        range.enumValues,
+        <String>['week', 'month', 'year'],
+        reason:
+            'the enum wire values ride the spec so the CLI can declare '
+            'the enum class beside the writable field',
+      );
+    });
+
+    test('a non-writable enum union stays a read-only enum', () {
+      final PropSpec range = classifyOne('range', <String, Object?>{
+        'range': <String, Object?>{
+          'oneOf': <Object?>[
+            <String, Object?>{
+              'type': 'string',
+              'enum': <Object?>['week', 'month'],
+            },
+            binding(),
+            call(),
+          ],
+        },
+      });
+      expect(range.kind, PropKind.enumerated);
+      expect(range.enumValues, <String>['week', 'month']);
+    });
+  });
+
+  group('bindable nested unions (A2UIGEN_ISSUE #2)', () {
+    /// The bindable array-of-nested-props union the SchemaEmitter now emits:
+    /// the literal array member plus DataBinding and FunctionCall.
+    Map<String, Object?> bindableArray() => <String, Object?>{
+      'oneOf': <Object?>[
+        <String, Object?>{
+          'type': 'array',
+          'items': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'price': <String, Object?>{'type': 'number'},
+            },
+            'required': <Object?>['price'],
+          },
+        },
+        binding(),
+        call(),
+      ],
+    };
+
+    /// The bindable nested-props object union.
+    Map<String, Object?> bindableObject() => <String, Object?>{
+      'oneOf': <Object?>[
+        <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'title': <String, Object?>{'type': 'string'},
+          },
+          'required': <Object?>['title'],
+        },
+        binding(),
+        call(),
+      ],
+    };
+
+    test('a bindable array union still classifies as objectList', () {
+      final PropSpec bids = classifyOne('bids', <String, Object?>{
+        'bids': bindableArray(),
+      });
+      expect(
+        bids.kind,
+        PropKind.objectList,
+        reason:
+            'the literal array member is the concrete member the '
+            'introspector unwraps; the binding members must not hide it',
+      );
+      expect(bids.objectFields.map((PropSpec f) => f.name), <String>['price']);
+      expect(
+        bids.bindable,
+        isTrue,
+        reason:
+            'the union carries DataBinding/FunctionCall members so the CLI '
+            'can round-trip bindable: true (A2UIGEN_ISSUE #2 opt-in)',
+      );
+    });
+
+    test('a bindable object union still classifies as objectList', () {
+      final PropSpec header = classifyOne('header', <String, Object?>{
+        'header': bindableObject(),
+      });
+      expect(header.kind, PropKind.objectList);
+      expect(header.objectFields.map((PropSpec f) => f.name), <String>[
+        'title',
+      ]);
+      expect(header.bindable, isTrue);
+    });
+
+    test('a plain object classifies as objectList with bindable false', () {
+      final PropSpec header = classifyOne('header', <String, Object?>{
+        'header': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'title': <String, Object?>{'type': 'string'},
+          },
+          'required': <Object?>['title'],
+        },
+      });
+      expect(header.kind, PropKind.objectList);
+      expect(header.bindable, isFalse);
+    });
   });
 
   group('component discriminator', () {

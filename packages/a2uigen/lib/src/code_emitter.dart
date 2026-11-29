@@ -543,21 +543,44 @@ class CodeEmitter {
   static String _fieldType(PropFieldEntry field) {
     final String base = switch (field.kind) {
       PropFieldKind.string => 'String',
-      PropFieldKind.number => field.isInteger ? 'int' : 'num',
+      PropFieldKind.number =>
+        field.isInteger
+            ? 'int'
+            : field.isDouble
+            ? 'double'
+            : 'num',
       PropFieldKind.boolean => 'bool',
       PropFieldKind.stringList => 'List<String>',
       PropFieldKind.booleanList => 'List<bool>',
+      // `List<num>` / `List<int>` / `List<double>`: the declared element
+      // spelling rides the entry's isInteger/isDouble flags (ScalarType folds
+      // all three into `number`), so the generated concrete class stores the
+      // user's exact type.
+      PropFieldKind.numberList =>
+        field.isInteger
+            ? 'List<int>'
+            : field.isDouble
+            ? 'List<double>'
+            : 'List<num>',
       // A two-way field's generated record carries the bound VALUE, typed by
       // the scalar (the author declares `@A2uiGenWritable() final bool? value`).
       // The decoder reads it through the scalar accessor, which unwraps the
       // resolved WritableBinding. The builder writes back through the SDK's
       // `ComponentProps.writable(key)` on the node's resolved props, not
-      // through this field.
-      PropFieldKind.writable => switch (field.scalar?.name) {
-        'string' => 'String',
-        'boolean' => 'bool',
-        _ => field.isInteger ? 'int' : 'num',
-      },
+      // through this field. A writable over a structural enum class types the
+      // field with the hand-written enum class itself (A2UIGEN_ISSUE #4).
+      PropFieldKind.writable =>
+        field.enumTypeName ??
+            switch (field.scalar?.name) {
+              'string' => 'String',
+              'boolean' => 'bool',
+              _ =>
+                field.isInteger
+                    ? 'int'
+                    : field.isDouble
+                    ? 'double'
+                    : 'num',
+            },
       PropFieldKind.enumerated => field.enumTypeName ?? 'Object',
       // The decoder reads a child with `raw.child`/`raw.children`, which return
       // the SDK's `ComponentNode`s — type the field with that name so the
@@ -716,6 +739,17 @@ class CodeEmitter {
       PropFieldKind.boolean => "raw[$key] as bool?",
       PropFieldKind.stringList => 'raw.list($key).whereType<String>().toList()',
       PropFieldKind.booleanList => 'raw.list($key).whereType<bool>().toList()',
+      // A number list (A2UIGEN_ISSUE #3): a raw map has no `asNumber` static,
+      // so the element spelling filters `num` directly; the int spelling
+      // rounds, the double spelling coerces.
+      PropFieldKind.numberList =>
+        field.isInteger
+            ? "raw.list($key).whereType<num>()"
+                  ".map((num n) => n.round()).toList()"
+            : field.isDouble
+            ? "raw.list($key).whereType<num>()"
+                  ".map((num n) => n.toDouble()).toList()"
+            : "raw.list($key).whereType<num>().toList()",
       PropFieldKind.enumerated => '${field.enumTypeName}.fromJson($rawString)',
       PropFieldKind.nestedProps =>
         '${_lowerFirst(field.nested!.propsClassName)}From(raw[$key])',
@@ -732,7 +766,8 @@ class CodeEmitter {
     if (!field.required || field.nullable) return base;
     // Required and non-nullable: the read must not hand the constructor null.
     if (field.kind == PropFieldKind.stringList ||
-        field.kind == PropFieldKind.booleanList) {
+        field.kind == PropFieldKind.booleanList ||
+        field.kind == PropFieldKind.numberList) {
       return base;
     }
     final String? fallback =
@@ -875,12 +910,15 @@ class CodeEmitter {
         // Alongside the value read, a two-way field is passed the
         // `onWrite<Pascal>` closure that writes a new value back through the
         // SDK's `WritableBinding.set` — null when the payload gave the key no
-        // data path.
+        // data path. A writable enum maps the member back to its wire STRING
+        // first: the data model holds the wire value, never the enum object
+        // (A2UIGEN_ISSUE #4).
         if (field.kind == PropFieldKind.writable)
           '    onWrite${_upperFirst(field.name)}: '
               "raw.writable('${field.name}') == null ? null : "
               '(${_fieldType(field)} value) => '
-              "raw.writable('${field.name}')!.set(value),",
+              "raw.writable('${field.name}')!.set("
+              '${_writableSetArgument(field)}),',
       ],
       '  );',
       '}',
@@ -924,6 +962,7 @@ class CodeEmitter {
     if (minItems != null &&
         (field.kind == PropFieldKind.stringList ||
             field.kind == PropFieldKind.booleanList ||
+            field.kind == PropFieldKind.numberList ||
             field.kind == PropFieldKind.arrayOfNestedProps)) {
       // Verbatim: `assert(columns.length >= 1, 'Table.columns: expected at least 1
       // item')` — the singular 'item' for n == 1 is part of the pinned message.
@@ -947,16 +986,21 @@ class CodeEmitter {
         '${RegExp.escape(enumType)}\\.fromJson\\((.+)\\)\$',
       );
       // The required non-nullable fallback, spelled by [_enumFallback]:
-      // `<raw> ?? <Enum>.fromJson('<wire>')`. The raw read is taken **before** the
-      // first ` ?? ` (greedy `(.+)` would swallow the fallback tail too).
+      // `<Enum>.fromJson(<raw>) ?? <Enum>.fromJson('<wire>')` (annotated
+      // default) or `<Enum>.fromJson(<raw>) ?? <Enum>.<member>` (no default —
+      // A2UIGEN_ISSUE #1). The raw read is taken **before** the first ` ?? `
+      // (greedy `(.+)` would swallow the fallback tail too) and unwrapped out
+      // of the `fromJson` call so the wire local keeps the plain string read.
       final int fallbackAt = read.indexOf(' ?? ');
       final RegExp fallback = RegExp(
         '${RegExp.escape(enumType)}'
-        r"\.fromJson\('[^']*'\)$",
+        r"(\.fromJson\('[^']*'|\.[A-Za-z_][A-Za-z0-9_]*)$",
       );
       String? rawRead;
       if (fallbackAt > 0 && fallback.hasMatch(read.substring(fallbackAt + 4))) {
-        rawRead = read.substring(0, fallbackAt);
+        final String beforeFallback = read.substring(0, fallbackAt);
+        rawRead =
+            fromJson.firstMatch(beforeFallback)?.group(1) ?? beforeFallback;
       } else if (fromJson.firstMatch(read) case final RegExpMatch match) {
         rawRead = match.group(1);
       }
@@ -999,6 +1043,7 @@ class CodeEmitter {
         field.kind != PropFieldKind.enumerated &&
         field.kind != PropFieldKind.stringList &&
         field.kind != PropFieldKind.booleanList &&
+        field.kind != PropFieldKind.numberList &&
         field.kind != PropFieldKind.arrayOfNestedProps &&
         // A Dynamic* scalar (no plain carrier) may carry a data binding whose
         // path is not yet set, so the unwrapped value is legitimately null;
@@ -1048,6 +1093,17 @@ class CodeEmitter {
   /// straight.
   String _readExpression(PropsModel model, PropFieldEntry field) {
     final String key = "'${field.name}'";
+    // A writable over a structural enum class: the bound value is the wire
+    // STRING, so it is decoded through the enum's fromJson like a plain
+    // enumerated read (A2UIGEN_ISSUE #4). Required non-nullable rides the
+    // decode-first enum fallback; a nullable/optional read passes straight.
+    if (field.kind == PropFieldKind.writable && field.enumTypeName != null) {
+      final String rawRead = 'raw.string($key)';
+      if (field.required && !field.nullable) {
+        return _enumFallback(field, rawRead);
+      }
+      return '${field.enumTypeName}.fromJson($rawRead)';
+    }
     // A required *and* non-nullable enum cannot use the plain recipe: its
     // `fromJson` already returns `<EnumType>?`, so wrapping that call in `??` would
     // type-error. The whole read is spelled by the enum fallback instead.
@@ -1068,6 +1124,18 @@ class CodeEmitter {
       PropFieldKind.number => 'raw.number($key)',
       PropFieldKind.boolean => 'raw.boolean($key)',
       PropFieldKind.stringList => 'raw.list($key).whereType<String>().toList()',
+      // A number list (A2UIGEN_ISSUE #3): each element is unwrapped through
+      // the `asNumber` static (a resolved binding row is a num); the element
+      // spelling's int-ness/double-ness rides the entry flags.
+      PropFieldKind.numberList =>
+        field.isInteger
+            ? "raw.list($key).map(ComponentProps.asNumber)"
+                  ".whereType<num>().map((num n) => n.round()).toList()"
+            : field.isDouble
+            ? "raw.list($key).map(ComponentProps.asNumber)"
+                  ".whereType<num>().map((num n) => n.toDouble()).toList()"
+            : "raw.list($key).map(ComponentProps.asNumber)"
+                  ".whereType<num>().toList()",
       // A two-way prop resolves to a WritableBinding whose `value` is the
       // bound value; the scalar accessors unwrap it, so the field carries the
       // current value like a one-way prop. The builder writes back through
@@ -1096,7 +1164,10 @@ class CodeEmitter {
     };
     if (!field.required || field.nullable) return base;
     // Required and non-nullable: the read must not hand the constructor null.
-    if (field.kind == PropFieldKind.stringList) return base;
+    if (field.kind == PropFieldKind.stringList ||
+        field.kind == PropFieldKind.numberList) {
+      return base;
+    }
     final String? fallback =
         _defaultLiteral(field.defaultValue) ?? _zeroValue(field.kind);
     return fallback == null ? base : '$base ?? $fallback';
@@ -1122,20 +1193,36 @@ class CodeEmitter {
   /// The whole read expression for a required *and* non-nullable `enumerated`
   /// field, where [rawRead] is the kind's plain string read. The plain recipe
   /// cannot be used: `fromJson` already returns `<EnumType>?`, so appending
-  /// `?? <fallback>` would type-error. Instead: `@A2uiGenProp(defaultValue:`
-  /// `'<wire>')` → `<rawRead> ?? <EnumType>.fromJson('<wire>')`; no default → the
-  /// first declared member; an unresolvable enum type (defensive) → [rawRead]
-  /// unchanged.
+  /// `?? <fallback>` would type-error, and the raw read must NEVER be
+  /// discarded (A2UIGEN_ISSUE #1: hardcoding the first member silently drops
+  /// the wire value — and `String? ?? <Enum>` would not even compile).
+  /// Instead the raw read is decoded through `fromJson` first:
+  /// `@A2uiGenProp(defaultValue: '<wire>')` →
+  /// `<EnumType>.fromJson(<rawRead>) ?? <EnumType>.fromJson('<wire>')`; no
+  /// default → `<EnumType>.fromJson(<rawRead>) ?? <EnumType>.` followed by
+  /// the first declared member; an unresolvable enum type (defensive) →
+  /// [rawRead] unchanged.
   String _enumFallback(PropFieldEntry field, String rawRead) {
     final String? type = field.enumTypeName;
     if (type == null) return rawRead;
     final Object? defaultValue = field.defaultValue;
     if (defaultValue is String) {
       final String wire = _escape(defaultValue);
-      return '$rawRead ?? $type.fromJson(\'$wire\')';
+      return '$type.fromJson($rawRead) ?? $type.fromJson(\'$wire\')';
     }
     if (field.enumMemberNames.isEmpty) return rawRead;
-    return '$type.${field.enumMemberNames.first}';
+    return '$type.fromJson($rawRead) ?? $type.${field.enumMemberNames.first}';
+  }
+
+  /// The argument the writable field's `onWrite` closure hands to
+  /// `WritableBinding.set`: a writable over a structural enum maps the member
+  /// through `toJson` (nullable fields through `value?.toJson`) so the data
+  /// model keeps the wire STRING (A2UIGEN_ISSUE #4); scalars write through.
+  String _writableSetArgument(PropFieldEntry field) {
+    if (field.enumTypeName == null) return 'value';
+    return field.nullable || !field.required
+        ? 'value?.toJson()'
+        : 'value.toJson()';
   }
 
   /// The zero value for a required non-nullable scalar field, mirroring the

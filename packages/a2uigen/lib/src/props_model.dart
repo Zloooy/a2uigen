@@ -62,6 +62,12 @@ enum PropFieldKind {
   /// marker. Only the function route uses it.
   booleanList,
 
+  /// `List<num>` / `List<int>` / `List<double>` — a bindable array whose
+  /// `items` is the bare `DynamicNumber` marker (A2UIGEN_ISSUE #3). The
+  /// element's int-ness rides [PropFieldEntry.isInteger] for the decoder's
+  /// `round()`; `List<double>` shares `num` on the wire.
+  numberList,
+
   /// `Object?` — the untyped/`any` argument, rendered as the bare
   /// `{description}` map. Only the function route uses it.
   any,
@@ -107,7 +113,9 @@ class PropFieldEntry {
     this.plainType,
     this.type,
     this.isInteger = false,
+    this.isDouble = false,
     this.validate = true,
+    this.bindable = false,
   });
 
   /// The constructor parameter's name, e.g. `columns`.
@@ -186,11 +194,25 @@ class PropFieldEntry {
   /// has no `integer` member, so int-ness rides this flag.
   final bool isInteger;
 
+  /// Whether the field's declared spelling is `double` (a `double` scalar, a
+  /// `@A2uiGenWritable()` over `double`, or a `List<double>` element).
+  /// [ScalarType] folds `int`/`double`/`num` into `number`, so the *declared*
+  /// spelling rides these flags: the generated concrete class must store the
+  /// user's exact type or its `implements` half fails to compile.
+  final bool isDouble;
+
   /// Whether `CodeEmitter` emits this field's decoder `assert` checks. The
   /// **resolved** tri-state (`@A2uiGenProp.validate` → `@A2uiGenComponent.validate` →
   /// enabled), decided by the reader and never null. Dart-only: never reaches
   /// the emitted schema map.
   final bool validate;
+
+  /// Whether this `nestedProps` / `arrayOfNestedProps` field opts into a
+  /// whole-value `oneOf [literal, DataBinding, FunctionCall]` schema union.
+  /// Defaults to false. **CAUTION:** a2ui_core 0.9.0 GenericBinder does not
+  /// shape-recurse such unions; inner literal bindings may be silently
+  /// unresolved at runtime. See `A2uiGenProp.bindable`.
+  final bool bindable;
 }
 
 /// One `@A2uiGenProps()` class resolved for emission: the component's name, its
@@ -391,6 +413,7 @@ class FunctionModel {
     (PropFieldEntry f) =>
         f.kind == PropFieldKind.stringList ||
         f.kind == PropFieldKind.booleanList ||
+        f.kind == PropFieldKind.numberList ||
         f.kind == PropFieldKind.arrayOfNestedProps,
   );
 }

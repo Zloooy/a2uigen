@@ -167,30 +167,59 @@ class PropClassifier {
     // 1. Explicit marker annotations decide the kind first.
     if (annotations.writable) {
       final ScalarType? scalar = _scalarOf(type);
-      if (scalar == null) {
-        throw unknownType(propsClass, parameter);
+      if (scalar != null) {
+        return PropFieldEntry(
+          name: parameter.name!,
+          kind: PropFieldKind.writable,
+          required: effectiveRequired,
+          nullable: nullable,
+          description: description,
+          defaultValue: defaultValue,
+          dartDefault: foldedDartDefault ? dartDefault : null,
+          scalar: scalar,
+          // `int` is the one number spelling with a plain-`integer` wire shape;
+          // int-ness rides the entry so the field type and decoder agree with
+          // the author's declared `int`. `double` rides isDouble the same way.
+          isInteger: scalar == ScalarType.number && type.isDartCoreInt,
+          isDouble: scalar == ScalarType.number && _isDouble(type),
+          minimum: minimum,
+          minItems: minItems,
+          format: format,
+          oneOf: oneOf,
+          plainType: plainType,
+          type: declaredType,
+          validate: validate,
+          bindable: prop?.bindable ?? false,
+        );
       }
-      return PropFieldEntry(
-        name: parameter.name!,
-        kind: PropFieldKind.writable,
-        required: effectiveRequired,
-        nullable: nullable,
-        description: description,
-        defaultValue: defaultValue,
-        dartDefault: foldedDartDefault ? dartDefault : null,
-        scalar: scalar,
-        // `int` is the one number spelling with a plain-`integer` wire shape;
-        // int-ness rides the entry so the field type and decoder agree with
-        // the author's declared `int`.
-        isInteger: scalar == ScalarType.number && type.isDartCoreInt,
-        minimum: minimum,
-        minItems: minItems,
-        format: format,
-        oneOf: oneOf,
-        plainType: plainType,
-        type: declaredType,
-        validate: validate,
-      );
+      // A writable STRUCTURAL enum class (A2UIGEN_ISSUE #4): a two-way
+      // semantic control. The enum's decode/write halves live on the entry
+      // (enumTypeName/enumWireValues/enumMemberNames); the decoder reads
+      // through fromJson and the writer maps the member back through toJson.
+      final _EnumClass? enumClass = _enumClassOf(type, propsClass, parameter);
+      if (enumClass != null) {
+        return PropFieldEntry(
+          name: parameter.name!,
+          kind: PropFieldKind.writable,
+          required: effectiveRequired,
+          nullable: nullable,
+          description: description,
+          defaultValue: defaultValue,
+          dartDefault: foldedDartDefault ? dartDefault : null,
+          enumTypeName: enumClass.name,
+          enumWireValues: enumClass.wireValues,
+          enumMemberNames: enumClass.memberNames,
+          minimum: minimum,
+          minItems: minItems,
+          format: format,
+          oneOf: oneOf,
+          plainType: plainType,
+          type: declaredType,
+          validate: validate,
+          bindable: prop?.bindable ?? false,
+        );
+      }
+      throw unknownType(propsClass, parameter);
     }
     if (annotations.child) {
       if (!_isChildRef(type)) throw unknownType(propsClass, parameter);
@@ -209,6 +238,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     if (annotations.childList) {
@@ -228,6 +258,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     if (annotations.action) {
@@ -247,6 +278,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
 
@@ -268,8 +300,11 @@ class PropClassifier {
         dartDefault: foldedDartDefault ? dartDefault : null,
         scalar: scalar,
         // `int` is the one number spelling with a plain-`integer` wire shape;
-        // int-ness rides the entry as a flag for emitArgs.
+        // int-ness rides the entry as a flag for emitArgs. `double` rides
+        // isDouble the same way: the generated concrete class must store the
+        // author's exact declared type.
         isInteger: scalar == ScalarType.number && type.isDartCoreInt,
+        isDouble: scalar == ScalarType.number && _isDouble(type),
         minimum: minimum,
         minItems: minItems,
         format: format,
@@ -277,6 +312,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     if (_isStringList(type)) {
@@ -295,6 +331,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     if (_isBoolList(type)) {
@@ -315,6 +352,31 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
+      );
+    }
+    if (_isNumberList(type)) {
+      // A number list (A2UIGEN_ISSUE #3): `List<num>`, `List<int>`, and
+      // `List<double>` share the DynamicNumber wire shape; int-ness rides
+      // [PropFieldEntry.isInteger] so the decoder rounds each element.
+      return PropFieldEntry(
+        name: parameter.name!,
+        kind: PropFieldKind.numberList,
+        required: effectiveRequired,
+        nullable: nullable,
+        description: description,
+        defaultValue: defaultValue,
+        dartDefault: foldedDartDefault ? dartDefault : null,
+        isInteger: _isIntList(type),
+        isDouble: _isDoubleList(type),
+        minimum: minimum,
+        minItems: minItems,
+        format: format,
+        oneOf: oneOf,
+        plainType: plainType,
+        type: declaredType,
+        validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     if (type case final InterfaceType list when _isListType(list)) {
@@ -337,6 +399,7 @@ class PropClassifier {
           plainType: plainType,
           type: declaredType,
           validate: validate,
+          bindable: prop?.bindable ?? false,
         );
       }
       final InterfaceElement? nestedClass = propsClassOf(element);
@@ -357,6 +420,7 @@ class PropClassifier {
           plainType: plainType,
           type: declaredType,
           validate: validate,
+          bindable: prop?.bindable ?? false,
         );
       }
       throw unknownType(propsClass, parameter);
@@ -379,6 +443,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
 
@@ -404,6 +469,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     // 4. The untyped carriers, decided by the declared type's name
@@ -426,6 +492,7 @@ class PropClassifier {
         plainType: plainType,
         type: declaredType,
         validate: validate,
+        bindable: prop?.bindable ?? false,
       );
     }
     throw unknownType(propsClass, parameter);
@@ -543,8 +610,9 @@ class PropClassifier {
     return InvalidGenerationSourceError(
       'Field "${parameter.name}" of @A2uiGenProps class "${propsClass.name}" has '
       'unsupported type "${parameter.type}". Use a plain scalar (String, num, '
-      'int, double, bool), List<String>, List<bool>, an enum class with a '
-      'String toJson()/static T? fromJson(String?) pair, a '
+      'int, double, bool), List<String>, List<num>/List<int>/List<double>, '
+      'List<bool>, an enum class with a String toJson()/static T? '
+      'fromJson(String?) pair, a '
       '@A2uiGenWritable/@A2uiGenChild/@A2uiGenChildList/@A2uiGenAction-annotated field, '
       'another @A2uiGenProps class (or List<ThatClass>) for a nested object, or '
       'Object?/Object for an untyped (any) or DynamicValue argument.',
@@ -858,6 +926,30 @@ class PropClassifier {
     if (type case final InterfaceType list when _isListType(list)) {
       final DartType element = list.typeArguments.single;
       return _isBool(element);
+    }
+    return false;
+  }
+
+  bool _isNumberList(DartType type) {
+    if (type case final InterfaceType list when _isListType(list)) {
+      final DartType element = list.typeArguments.single;
+      return _isNum(element);
+    }
+    return false;
+  }
+
+  bool _isIntList(DartType type) {
+    if (type case final InterfaceType list when _isListType(list)) {
+      return list.typeArguments.single.isDartCoreInt;
+    }
+    return false;
+  }
+
+  bool _isDouble(DartType type) => type.isDartCoreDouble;
+
+  bool _isDoubleList(DartType type) {
+    if (type case final InterfaceType list when _isListType(list)) {
+      return list.typeArguments.single.isDartCoreDouble;
     }
     return false;
   }

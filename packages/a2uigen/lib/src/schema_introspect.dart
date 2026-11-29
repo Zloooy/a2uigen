@@ -62,6 +62,7 @@ class PropSpec {
     this.enumValues = const [],
     this.defaultValue,
     this.objectFields = const [],
+    this.bindable = false,
   });
 
   /// The schema property key, e.g. `columns`.
@@ -84,6 +85,11 @@ class PropSpec {
 
   /// The item properties, for [PropKind.objectList].
   final List<PropSpec> objectFields;
+
+  /// Whether the schema declares a whole-value DataBinding/FunctionCall union
+  /// for a nested/object-list field (A2UIGEN_ISSUE #2, opt-in). The CLI emits
+  /// `@A2uiGenProp(bindable: true)` so the shape round-trips.
+  final bool bindable;
 }
 
 /// Classifies the top-level properties of a component schema map.
@@ -122,11 +128,33 @@ class SchemaIntrospector {
     // Unwrap oneOf/anyOf: the concrete member alongside dataBinding/functionCall.
     final List<Map<String, Object?>> members = _combinationMembers(property);
     if (members.isNotEmpty) {
+      // A two-way property (A2UIGEN_ISSUE #4): the `--writable` set decides,
+      // like the Dynamic* marker route's `_classifyDynamic` does. The enum
+      // wire values ride the spec so the CLI declares the enum class beside
+      // the writable field.
+      if (writable.contains(name)) {
+        return PropSpec(
+          name: name,
+          kind: PropKind.writable,
+          required: required,
+          enumValues: _enumValuesOf(_firstConcrete(members)),
+        );
+      }
       final Map<String, Object?>? concrete = members.firstWhereOrNull(
         (Map<String, Object?> m) => _commonTypeRef(m) == null,
       );
       if (concrete != null) {
-        return _classifyConcrete(name, concrete, required, dynamic: true);
+        final bool bindable = members.any((Map<String, Object?> m) {
+          final String? ref = _commonTypeRef(m);
+          return ref == 'DataBinding' || ref == 'FunctionCall';
+        });
+        return _classifyConcrete(
+          name,
+          concrete,
+          required,
+          dynamic: true,
+          bindable: bindable,
+        );
       }
       // A combination with no concrete member (e.g. binding-or-call only) is
       // an opaque dynamic value.
@@ -196,6 +224,7 @@ class SchemaIntrospector {
     Map<String, Object?> property,
     bool required, {
     required bool dynamic,
+    bool bindable = false,
   }) {
     final List<String> enumValues = _enumValuesOf(property);
     if (enumValues.isNotEmpty) {
@@ -245,17 +274,20 @@ class SchemaIntrospector {
           defaultValue: property['default'],
         );
       case 'array':
-        return _classifyArray(name, property, required);
+        return _classifyArray(name, property, required, bindable: bindable);
       case 'object':
-        if (dynamic) {
-          // A literal object in a Dynamic* union is an opaque value.
+        if (dynamic && _stringKeyed(property['properties']).isEmpty) {
+          // A literal object in a Dynamic* union is an opaque value — but a
+          // bindable nested-props union (A2UIGEN_ISSUE #2) carries the nested
+          // object schema as its concrete member, and that member has real
+          // `properties`, so it classifies as structured data.
           return PropSpec(
             name: name,
             kind: PropKind.unknown,
             required: required,
           );
         }
-        return _classifyObject(name, property, required);
+        return _classifyObject(name, property, required, bindable: bindable);
       default:
         return PropSpec(name: name, kind: PropKind.unknown, required: required);
     }
@@ -264,8 +296,9 @@ class SchemaIntrospector {
   PropSpec _classifyArray(
     String name,
     Map<String, Object?> property,
-    bool required,
-  ) {
+    bool required, {
+    bool bindable = false,
+  }) {
     final Map<String, Object?> items = _stringKeyed(property['items']);
     if (items.isEmpty) {
       return PropSpec(name: name, kind: PropKind.unknown, required: required);
@@ -286,6 +319,7 @@ class SchemaIntrospector {
         kind: PropKind.objectList,
         required: required,
         objectFields: _classifyProperties(concrete, topLevel: false),
+        bindable: bindable,
       );
     }
     if (items['type'] == 'string' || _enumValuesOf(items).isNotEmpty) {
@@ -301,8 +335,9 @@ class SchemaIntrospector {
   PropSpec _classifyObject(
     String name,
     Map<String, Object?> property,
-    bool required,
-  ) {
+    bool required, {
+    bool bindable = false,
+  }) {
     final Map<String, Object?> properties = _stringKeyed(
       property['properties'],
     );
@@ -315,6 +350,7 @@ class SchemaIntrospector {
       kind: PropKind.objectList,
       required: required,
       objectFields: _classifyProperties(property, topLevel: false),
+      bindable: bindable,
     );
   }
 
@@ -336,6 +372,14 @@ class SchemaIntrospector {
     }
     return const <Map<String, Object?>>[];
   }
+
+  /// The concrete (non-marker) member of [members], or the first member when
+  /// every member carries a marker.
+  Map<String, Object?> _firstConcrete(List<Map<String, Object?>> members) =>
+      members.firstWhereOrNull(
+        (Map<String, Object?> m) => _commonTypeRef(m) == null,
+      ) ??
+      members.first;
 
   List<String> _enumValuesOf(Map<String, Object?> schema) {
     if (schema['enum'] case final List<Object?> values) {

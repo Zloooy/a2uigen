@@ -212,7 +212,18 @@ class SchemaEmitter {
       PropFieldKind.stringList => _common('dynamicStringList'),
       // A two-way prop is a plain Dynamic* union on the wire (the SDK spells
       // CheckBox/TextField/Slider/ChoicePicker values that way): the write-back is
-      // a decoder concern (raw.writable(k)), not a schema one.
+      // a decoder concern (raw.writable(k)), not a schema one. A writable over
+      // a structural enum class is the enum list plus the binding members
+      // (A2UIGEN_ISSUE #4): the agent may send the wire string, a
+      // {"@path": ...} binding, or a {"@call": ...} call.
+      PropFieldKind.writable when field.enumTypeName != null =>
+        <String, Object?>{
+          'oneOf': <Object?>[
+            _enumerated(field),
+            _common('dataBinding'),
+            _common('functionCall'),
+          ],
+        },
       PropFieldKind.writable when plain != null => _plainScalar(plain, field),
       PropFieldKind.writable => _dynamicUnion(
         field.scalar ?? ScalarType.string,
@@ -231,6 +242,21 @@ class SchemaEmitter {
       PropFieldKind.booleanList => <String, Object?>{
         'type': 'array',
         'items': _dynamicRef(ScalarType.boolean),
+      },
+      // A number list (A2UIGEN_ISSUE #3): a bindable union — the literal array
+      // of bare DynamicNumber items, or a whole-list DataBinding / FunctionCall.
+      // There is no published common type for a number list, so the union
+      // carries no `commonTypesRef` marker; int-ness never reaches the schema
+      // (JSON numbers carry both, and the decoder rounds).
+      PropFieldKind.numberList => <String, Object?>{
+        'oneOf': <Object?>[
+          <String, Object?>{
+            'type': 'array',
+            'items': _dynamicRef(ScalarType.number),
+          },
+          _common('dataBinding'),
+          _common('functionCall'),
+        ],
       },
       PropFieldKind.nestedProps => _emitNestedObject(
         field,
@@ -369,6 +395,17 @@ class SchemaEmitter {
   /// at every depth: a nested object inside a **component** keeps its inner fields
   /// exactly as the component goldens pin them, while one inside an **args** class
   /// honours the plain carrier and the passthrough options.
+  ///
+  /// When [PropFieldEntry.bindable] is `true` (A2UIGEN_ISSUE #2, opt-in), the
+  /// object schema is wrapped in a `oneOf` union with the DataBinding and
+  /// FunctionCall members, so the agent may send a literal object, a
+  /// `{"@path": ...}` binding, or a `{"@call": ...}` function call. There is no
+  /// published common type for a *typed* nested object, so the union carries no
+  /// `commonTypesRef` marker.
+  ///
+  /// **CAUTION:** a2ui_core 0.9.0 GenericBinder does not shape-recurse such
+  /// unions; inner literal bindings may be silently unresolved at runtime. The
+  /// flag defaults to false until the core fix lands.
   Map<String, Object?> _emitNestedObject(
     PropFieldEntry field, {
     bool allowPassthrough = true,
@@ -389,20 +426,44 @@ class SchemaEmitter {
       );
       if (inner.required) required.add(inner.name);
     }
-    return <String, Object?>{
+    final Map<String, Object?> object = <String, Object?>{
       'type': 'object',
       'properties': properties,
       'required': <Object?>[...required],
     };
+    if (!field.bindable) return object;
+    return <String, Object?>{
+      'oneOf': <Object?>[
+        object,
+        _common('dataBinding'),
+        _common('functionCall'),
+      ],
+    };
   }
 
+  /// An array-of-nested-props: the typed array, optionally wrapped in the same
+  /// bindable union as [_emitNestedObject] when [PropFieldEntry.bindable] is
+  /// `true` (A2UIGEN_ISSUE #2, opt-in). When bindable, the agent may bind the
+  /// whole array from the DataModel (`{"@path": ...}`) or a function call
+  /// instead of inlining N literal rows with per-index bindings.
+  ///
+  /// **CAUTION:** a2ui_core 0.9.0 GenericBinder does not shape-recurse such
+  /// unions; keep `bindable` false until the core fix lands.
   Map<String, Object?> _emitArrayOfNested(
     PropFieldEntry field, {
     bool allowPassthrough = true,
   }) {
-    return <String, Object?>{
+    final Map<String, Object?> array = <String, Object?>{
       'type': 'array',
       'items': _emitNestedObject(field, allowPassthrough: allowPassthrough),
+    };
+    if (!field.bindable) return array;
+    return <String, Object?>{
+      'oneOf': <Object?>[
+        array,
+        _common('dataBinding'),
+        _common('functionCall'),
+      ],
     };
   }
 

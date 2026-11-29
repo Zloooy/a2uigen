@@ -514,6 +514,7 @@ class A2uiGenProp {
   final List<Object?>? anyOf;
   final String? type;
   final bool? validate;
+  final bool bindable;
   const A2uiGenProp({
     this.description,
     this.defaultValue,
@@ -525,6 +526,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 }
 ''';
@@ -556,6 +558,7 @@ class A2uiGenProp {
   final List<Object?>? anyOf;
   final String? type;
   final bool? validate;
+  final bool bindable;
   const A2uiGenProp({
     this.description,
     this.defaultValue,
@@ -567,6 +570,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 }
 
@@ -725,6 +729,7 @@ class A2uiGenProp {
   final List<Object?>? anyOf;
   final String? type;
   final bool? validate;
+  final bool bindable;
   const A2uiGenProp({
     this.description,
     this.defaultValue,
@@ -736,6 +741,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 }
 
@@ -892,6 +898,7 @@ class A2uiGenProp {
   final List<Object?>? anyOf;
   final String? type;
   final bool? validate;
+  final bool bindable;
   // NOT const: an `@A2uiGenProp(...)` application cannot fold, so
   // computeConstantValue() yields null while the element resolves and the URL
   // checker still matches — the only legitimate AST-fold trigger.
@@ -906,6 +913,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 }
 
@@ -1482,6 +1490,7 @@ class A2uiGenProp {
   final List<Object?>? anyOf;
   final String? type;
   final bool? validate;
+  final bool bindable;
   const A2uiGenProp({
     this.description,
     this.defaultValue,
@@ -1493,6 +1502,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 }
 
@@ -1977,6 +1987,7 @@ class A2uiGenProp {
   final List<Object?>? anyOf;
   final String? type;
   final bool? validate;
+  final bool bindable;
   const A2uiGenProp({
     this.description,
     this.defaultValue,
@@ -1988,6 +1999,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 }
 

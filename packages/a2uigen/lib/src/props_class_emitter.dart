@@ -419,6 +419,16 @@ class PropsClassEmitter {
       case PropKind.scalar:
         type = _scalarType(spec.scalar);
       case PropKind.writable:
+        // A two-way field over a structural enum class (A2UIGEN_ISSUE #4):
+        // the concrete union member carries the `enum` list, so the field is
+        // typed with the enum class the CLI declares (like `enumerated`)
+        // instead of the scalar its Dynamic* spelling suggests.
+        if (spec.enumValues.isNotEmpty) {
+          final String enumType = _enumTypeName(className, spec.name);
+          context.recordEnum(enumType, spec.enumValues);
+          type = enumType;
+          break;
+        }
         type = _scalarType(_dynamicScalar(spec, classified));
       case PropKind.enumerated:
         // The field's type is the enum class the CLI declares beside the
@@ -569,17 +579,22 @@ class PropsClassEmitter {
         args.add('type: A2uiGenScalar.$scalar');
       }
     }
-    if (_refMembers(property) case final List<Object?> members) {
-      final List<String> spelled = <String>[];
-      for (final Object? member in members) {
-        if (member is! Map) continue;
-        final Object? ref = member[r'$ref'];
-        if (ref is! String) continue;
-        spelled.add(_refSpelling(ref));
+    if (!spec.bindable) {
+      if (_refMembers(property) case final List<Object?> members) {
+        final List<String> spelled = <String>[];
+        for (final Object? member in members) {
+          if (member is! Map) continue;
+          final Object? ref = member[r'$ref'];
+          if (ref is! String) continue;
+          spelled.add(_refSpelling(ref));
+        }
+        if (spelled.isNotEmpty) {
+          args.add('oneOf: <A2uiGenRef>[${spelled.join(', ')}]');
+        }
       }
-      if (spelled.isNotEmpty) {
-        args.add('oneOf: <A2uiGenRef>[${spelled.join(', ')}]');
-      }
+    }
+    if (spec.bindable) {
+      args.add('bindable: true');
     }
     if (args.isEmpty) return null;
     return '@A2uiGenProp(${args.join(', ')})';
@@ -707,18 +722,33 @@ class PropsClassEmitter {
   }
 
   /// Whether the top-level property [name] of [schema] is a bare
-  /// `'type': 'object'` node (as opposed to an array of objects).
+  /// `'type': 'object'` node (as opposed to an array of objects). A bindable
+  /// nested-props union (A2UIGEN_ISSUE #2) is bare too: its concrete member —
+  /// the one without a `commonTypesRef`/`$ref` marker — is the object node.
   bool _isBareObjectProperty(Map<String, Object?> schema, String name) {
     if (schema['properties'] case final Map<Object?, Object?> properties) {
       if (properties[name] case final Map<Object?, Object?> property) {
-        return property['type'] == 'object';
+        if (property['type'] == 'object') return true;
+        for (final String keyword in const ['oneOf', 'anyOf', 'allOf']) {
+          if (property[keyword] case final List<Object?> members) {
+            for (final Object? member in members) {
+              if (member is Map &&
+                  !(member.containsKey('commonTypesRef') ||
+                      member.containsKey(r'$ref')) &&
+                  member['type'] == 'object') {
+                return true;
+              }
+            }
+          }
+        }
       }
     }
     return false;
   }
 
   /// The object schema the array/object property [name] of [schema] was
-  /// classified from (the bare node, or the array's `items`).
+  /// classified from (the bare node, the array's `items`, or — for a bindable
+  /// union (A2UIGEN_ISSUE #2) — the concrete member's node or `items`).
   Map<String, Object?>? _objectPropertyOf(
     Map<String, Object?> schema,
     String name,
@@ -728,6 +758,23 @@ class PropsClassEmitter {
         if (property['type'] == 'object') return _stringKeyed(property);
         if (property['items'] case final Map<Object?, Object?> items) {
           return _stringKeyed(items);
+        }
+        // A bindable nested union: the concrete member (no marker) carries
+        // the literal object shape.
+        for (final String keyword in const ['oneOf', 'anyOf', 'allOf']) {
+          if (property[keyword] case final List<Object?> members) {
+            for (final Object? member in members) {
+              if (member is! Map ||
+                  member.containsKey('commonTypesRef') ||
+                  member.containsKey(r'$ref')) {
+                continue;
+              }
+              if (member['type'] == 'object') return _stringKeyed(member);
+              if (member['items'] case final Map<Object?, Object?> items) {
+                return _stringKeyed(items);
+              }
+            }
+          }
         }
       }
     }

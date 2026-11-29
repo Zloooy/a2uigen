@@ -135,6 +135,7 @@ class PropAnnotation {
     this.oneOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 
   final String? description;
@@ -150,6 +151,11 @@ class PropAnnotation {
   /// field inherits the component). A non-constant expression fails the build
   /// (see [AnnotationReader.readFieldAnnotations]).
   final bool? validate;
+
+  /// Whether the field opts into whole-value DataBinding/FunctionCall for
+  /// `nestedProps` / `arrayOfNestedProps`. Defaults to false; see
+  /// `A2uiGenProp.bindable` for the a2ui_core 0.9.0 caution.
+  final bool bindable;
 }
 
 /// Which field markers a constructor parameter (or its field) carries.
@@ -466,6 +472,7 @@ class AnnotationReader {
             ? scalarFromObject(propValue.getField('type'))
             : propValue.getField('type')?.toStringValue(),
         validate: validate,
+        bindable: propValue.getField('bindable')?.toBoolValue() ?? false,
       );
     } else if (propArgsFor() case final AnnotationArgs propArgs) {
       prop = PropAnnotation(
@@ -501,6 +508,7 @@ class AnnotationReader {
             ? propArgs.scalar('type')
             : propArgs.fields['type'] as String?,
         validate: validate,
+        bindable: propArgs.fields['bindable'] as bool? ?? false,
       );
     } else {
       prop = null;

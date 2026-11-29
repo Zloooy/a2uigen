@@ -64,7 +64,9 @@
 /// * requiredness/fallbacks: a required non-nullable field needs a value —
 ///   `?? <defaultValue>` when annotated, else the zero value (`''` / `0` /
 ///   `false`; `const []` for a required stringList); a required enum maps its
-///   default through `fromJson` or falls back to the first declared member;
+///   required enum maps its default through `fromJson` or falls back to the
+///   first declared member — the wire read is decoded through `fromJson`
+///   FIRST and the member is only the fallback;
 ///   required nullable and optional fields are passed straight.
 ///
 /// ## Catalog composition
@@ -258,6 +260,7 @@ abstract class \$CardComponent extends ComponentImplementation {}
 abstract class \$AllKindsComponent extends ComponentImplementation {}
 abstract class \$StrictComponent extends ComponentImplementation {}
 abstract class \$PanelComponent extends ComponentImplementation {}
+abstract class \$LedgerComponent extends ComponentImplementation {}
 abstract class \$BadgeComponent extends ComponentImplementation {}
 abstract class \$QueryComponent extends ComponentImplementation {}
 
@@ -301,6 +304,7 @@ abstract class \$CardComponent extends ComponentImplementation {}
 abstract class \$AllKindsComponent extends ComponentImplementation {}
 abstract class \$StrictComponent extends ComponentImplementation {}
 abstract class \$PanelComponent extends ComponentImplementation {}
+abstract class \$LedgerComponent extends ComponentImplementation {}
 abstract class \$BadgeComponent extends ComponentImplementation {}
 abstract class \$QueryComponent extends ComponentImplementation {}
 
@@ -507,8 +511,9 @@ abstract class StrictProps({
   @A2uiGenProp(defaultValue: 'body') required final String variant,
   required final List<String> tags,
   // Required non-nullable enum fields: the `''` zero value is wrong for a
-  // typed field — tone maps its default through fromJson, side falls back to
-  // the first declared member.
+  // typed field — the wire read is decoded through fromJson first; tone maps
+  // its default through fromJson, side falls back to the first declared
+  // member.
   @A2uiGenProp(defaultValue: 'warn') required final BadgeTone tone,
   required final BadgeTone side,
 }) with _\$StrictProps;
@@ -528,6 +533,64 @@ class StrictComponent extends \$StrictComponent {
   const StrictComponent();
 
   static Widget build(BuildContext context, A2uiGenNode node, StrictProps props) =>
+      throw UnimplementedError();
+}
+
+// The writable-enum fixture (A2UIGEN_ISSUE #4): a two-way control whose bound
+// value is a hand-written enum class — the control decodes the bound wire
+// string through fromJson and writes the member's wire value back through
+// the writer.
+@A2uiGenProps()
+abstract class RangePickerProps({
+  @A2uiGenWritable() TextAlign? range,
+}) with _\$RangePickerProps;
+
+mixin _\$RangePickerProps {
+  TextAlign? get range;
+}
+
+@A2uiGenComponent('RangePicker', allowedChildren: [])
+class RangePickerComponent extends \$RangePickerComponent {
+  const RangePickerComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, RangePickerProps props) =>
+      throw UnimplementedError();
+}
+
+// The nested-enum fixture (A2UIGEN_ISSUE #1): a nested @A2uiGenProps class
+// declaring a REQUIRED NON-NULLABLE enum field with no defaultValue, hosted
+// both through a nestedProps field and an arrayOfNestedProps field, so the
+// generated sub-decoders are pinned to decode the wire value FIRST and only
+// then fall back to the first declared member.
+@A2uiGenProps()
+abstract class BalanceProps({
+  @A2uiGenProp(description: 'The currency the balance is held in')
+  required final BadgeTone currency,
+  @A2uiGenProp(description: 'The formatted balance') required final String amount,
+}) with _\$BalanceProps;
+
+mixin _\$BalanceProps {
+  BadgeTone get currency;
+  String get amount;
+}
+
+@A2uiGenProps()
+abstract class LedgerProps({
+  @A2uiGenProp(description: 'The current balance') final BalanceProps? balance,
+  @A2uiGenProp(description: 'The balance history')
+  required final List<BalanceProps> history,
+}) with _\$LedgerProps;
+
+mixin _\$LedgerProps {
+  BalanceProps? get balance;
+  List<BalanceProps> get history;
+}
+
+@A2uiGenComponent('Ledger', allowedChildren: [])
+class LedgerComponent extends \$LedgerComponent {
+  const LedgerComponent();
+
+  static Widget build(BuildContext context, A2uiGenNode node, LedgerProps props) =>
       throw UnimplementedError();
 }
 ''';
@@ -596,8 +659,9 @@ abstract class StrictArgs({
   required final bool visible,
   @A2uiGenProp(defaultValue: 'body') required final String variant,
   required final List<String> tags,
-  // Required non-nullable enum fields: tone maps its default through
-  // fromJson, side falls back to the first declared member.
+  // Required non-nullable enum fields: the wire read is decoded through
+  // fromJson first — tone maps its default through fromJson, side falls back
+  // to the first declared member.
   @A2uiGenProp(defaultValue: 'warn') required final BadgeTone tone,
   required final BadgeTone side,
 }) with _\$StrictArgs;
@@ -993,6 +1057,169 @@ void main() {
     );
   });
 
+  group('nested required non-nullable enums decode before falling back', () {
+    late final String ledger;
+
+    setUpAll(() {
+      ledger = emit(kindsLibrary, 'LedgerComponent');
+    });
+
+    test('the arrayOfNestedProps sub-decoder decodes the wire value first '
+        '(A2UIGEN_ISSUE #1)', () {
+      expect(
+        ledger,
+        contains(
+          'currency: BadgeTone.fromJson('
+          "ComponentProps.asString(map['currency'])) ?? BadgeTone.info,",
+        ),
+        reason:
+            'the generated *ListFrom sub-decoder must call the enum '
+            "class's fromJson over the raw wire string; hardcoding the "
+            'first declared member silently drops the wire value',
+      );
+    });
+
+    test('the nestedProps sub-decoder decodes the wire value first '
+        '(A2UIGEN_ISSUE #1)', () {
+      expect(ledger, contains('balancePropsFrom(Map<Object?, Object?>? map)'));
+      expect(
+        ledger,
+        contains(
+          'currency: BadgeTone.fromJson('
+          "ComponentProps.asString(map['currency'])) ?? BadgeTone.info,",
+        ),
+        reason:
+            'the generated *From sub-decoder must decode the wire value '
+            'first; the first declared member is only the fallback',
+      );
+    });
+
+    test('an unknown wire value still falls back to the first member', () {
+      // The fallback arm must survive: `?? BadgeTone.info` stays the release
+      // path for a missing or unknown wire value.
+      expect(ledger, contains('?? BadgeTone.info'));
+    });
+  });
+
+  group('number list recipes (A2UIGEN_ISSUE #3)', () {
+    late final String component;
+    late final String args;
+
+    setUpAll(() {
+      final PropsModel model = PropsModel(
+        componentName: 'Sparkline',
+        propsClassName: 'SparklineProps',
+        componentClassName: 'SparklineComponent',
+        componentBaseName: r'$SparklineComponent',
+        builderName: '',
+        fields: <PropFieldEntry>[
+          PropFieldEntry(
+            name: 'values',
+            kind: PropFieldKind.numberList,
+            required: true,
+            nullable: false,
+          ),
+          PropFieldEntry(
+            name: 'levels',
+            kind: PropFieldKind.numberList,
+            required: false,
+            nullable: true,
+            isInteger: true,
+          ),
+          PropFieldEntry(
+            name: 'series',
+            kind: PropFieldKind.numberList,
+            required: false,
+            nullable: true,
+            isDouble: true,
+          ),
+        ],
+      );
+      component = emitter.emitComponent(model);
+      args = emitter.emitFunction(
+        FunctionModel(
+          functionName: 'spark',
+          argsClassName: 'SparkArgs',
+          functionClassName: 'SparkFunction',
+          functionBaseName: r'$SparkFunction',
+          bodyName: 'call',
+          bodyReturnType: 'Object?',
+          fields: <PropFieldEntry>[
+            PropFieldEntry(
+              name: 'values',
+              kind: PropFieldKind.numberList,
+              required: true,
+              nullable: false,
+            ),
+            PropFieldEntry(
+              name: 'levels',
+              kind: PropFieldKind.numberList,
+              required: false,
+              nullable: true,
+              isInteger: true,
+            ),
+          ],
+          returnType: A2uiReturnType.any,
+        ),
+      );
+    });
+
+    test('the field type carries the declared element spelling', () {
+      expect(component, contains('List<num> get values;'));
+      expect(component, contains('List<int>? get levels;'));
+      expect(component, contains('List<double>? get series;'));
+    });
+
+    test('List<num> decodes through asNumber over the raw list', () {
+      expect(
+        component,
+        contains(
+          "values: raw.list('values')"
+          '.map(ComponentProps.asNumber).whereType<num>().toList(),',
+        ),
+      );
+    });
+
+    test('List<int> rounds each decoded element', () {
+      expect(
+        component,
+        contains(
+          "levels: raw.list('levels')"
+          '.map(ComponentProps.asNumber).whereType<num>()'
+          '.map((num n) => n.round()).toList(),',
+        ),
+      );
+    });
+
+    test('List<double> coerces each decoded element', () {
+      expect(
+        component,
+        contains(
+          "series: raw.list('series')"
+          '.map(ComponentProps.asNumber).whereType<num>()'
+          '.map((num n) => n.toDouble()).toList(),',
+        ),
+      );
+    });
+
+    test('the raw-map (args) decoder reads through raw.list', () {
+      expect(
+        args,
+        contains(
+          "values: raw.list('values')"
+          '.whereType<num>().toList(),',
+        ),
+      );
+      expect(
+        args,
+        contains(
+          "levels: raw.list('levels')"
+          '.whereType<num>().map((num n) => n.round()).toList(),',
+        ),
+      );
+    });
+  });
+
   group('requiredness and fallbacks', () {
     late final String strict;
 
@@ -1017,25 +1244,31 @@ void main() {
       // wire default through the enum's decode half.
       expect(
         strict,
-        contains("tone: raw.string('tone') ?? BadgeTone.fromJson('warn'),"),
+        contains(
+          "tone: BadgeTone.fromJson(raw.string('tone')) ?? "
+          "BadgeTone.fromJson('warn'),",
+        ),
         reason: 'default-mapped fallback: ?? <EnumType>.fromJson(<wire>)',
       );
       expect(strict, isNot(contains("tone: raw.string('tone') ?? 'warn'")));
       expect(strict, isNot(contains("tone: ''")));
     });
 
-    test(
-      'a required enum without a default falls back to the first member',
-      () {
-        expect(
-          strict,
-          contains("side: BadgeTone.info,"),
-          reason: 'no defaultValue: the fallback is the first declared member',
-        );
-        expect(strict, isNot(contains("side: raw.string('side')")));
-        expect(strict, isNot(contains("side: ''")));
-      },
-    );
+    test('a required enum without a default decodes FIRST, then falls back '
+        'to the first member', () {
+      expect(
+        strict,
+        contains(
+          "side: BadgeTone.fromJson(raw.string('side')) ?? BadgeTone.info,",
+        ),
+        reason:
+            'the wire value must drive the decode; the first declared '
+            'member is only the fallback when the wire value is missing '
+            'or unknown (A2UIGEN_ISSUE #1)',
+      );
+      expect(strict, isNot(contains("side: BadgeTone.info,\n")));
+      expect(strict, isNot(contains("side: ''")));
+    });
 
     test('required nullable fields are read without a fallback', () {
       // Null is a legal value, so the read is passed straight.
@@ -1313,6 +1546,29 @@ void main() {
       // ...and no writer closure anywhere.
       expect(card, isNot(contains('raw.writable(')));
       expect(card, isNot(contains('onWrite')));
+    });
+
+    test('a writable enum decodes through fromJson and writes the wire value '
+        'back (A2UIGEN_ISSUE #4)', () {
+      final String picker = emit(kindsLibrary, 'RangePickerComponent');
+      // The generated mixin contract: getter, setter, capability.
+      expect(picker, contains('TextAlign? get range;'));
+      expect(picker, contains('set range(TextAlign? value);'));
+      expect(picker, contains('bool get canWriteRange;'));
+      // The read decodes the bound wire string through the enum's fromJson.
+      expect(
+        picker,
+        contains("range: TextAlign.fromJson(raw.string('range')),"),
+      );
+      // The writer coerces back: the data model holds the enum's wire
+      // STRING, never the enum object, so the closure maps through toJson.
+      expect(
+        picker,
+        contains(
+          "onWriteRange: raw.writable('range') == null ? null : "
+          "(TextAlign? value) => raw.writable('range')!.set(value?.toJson()),",
+        ),
+      );
     });
   });
 
@@ -1652,7 +1908,10 @@ class BrokenCatalogDefinition {}
     test('a required enum with a default falls back through fromJson', () {
       expect(
         strict,
-        contains("tone: raw['tone'] as String? ?? BadgeTone.fromJson('warn'),"),
+        contains(
+          "tone: BadgeTone.fromJson(raw['tone'] as String?) ?? "
+          "BadgeTone.fromJson('warn'),",
+        ),
         reason:
             'default-mapped fallback: ?? <EnumType>.fromJson(<wire>) — '
             'the component decoder\'s rule transplanted onto the raw cast',
@@ -1660,13 +1919,20 @@ class BrokenCatalogDefinition {}
       expect(strict, isNot(contains("tone: raw['tone'] as String? ?? 'warn'")));
     });
 
-    test(
-      'a required enum without a default falls back to the first member',
-      () {
-        expect(strict, contains('side: BadgeTone.info,'));
-        expect(strict, isNot(contains("side: raw['side']")));
-      },
-    );
+    test('a required enum without a default decodes FIRST, then falls back '
+        'to the first member', () {
+      expect(
+        strict,
+        contains(
+          "side: BadgeTone.fromJson(raw['side'] as String?) ?? "
+          'BadgeTone.info,',
+        ),
+        reason:
+            'the wire value must drive the decode; the first declared '
+            'member is only the fallback (A2UIGEN_ISSUE #1)',
+      );
+      expect(strict, isNot(contains('side: BadgeTone.info,\n')));
+    });
 
     test(
       'required nullable and optional fields are read without a fallback',
@@ -2463,13 +2729,18 @@ class BadgeComponent extends \$BadgeComponent {
       'a required non-nullable enum asserts through the fromJson fallback',
       () {
         // The enum check on the fallback spelling
-        // (`raw.string('tone') ?? BadgeTone.fromJson('warn')`): the wire value
-        // that decodes to null trips the assert in debug.
+        // (`BadgeTone.fromJson(raw.string('tone')) ?? BadgeTone.fromJson('warn')`):
+        // the wire value that decodes to null trips the assert in debug.
         final String badge = emit(requiredEnum, 'BadgeComponent');
         expect(
           badge,
-          contains("raw.string('tone') ?? BadgeTone.fromJson('warn')"),
-          reason: 'the release fallback is unchanged',
+          contains(
+            "BadgeTone.fromJson(raw.string('tone')) ?? "
+            "BadgeTone.fromJson('warn')",
+          ),
+          reason:
+              'the raw wire read is decoded first; the wire default is '
+              'the release fallback',
         );
         expect(
           badge,

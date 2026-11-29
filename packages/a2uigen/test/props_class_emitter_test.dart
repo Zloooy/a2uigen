@@ -1367,6 +1367,172 @@ void main() {
     });
   });
 
+  group('bindable nested unions (A2UIGEN_ISSUE #2)', () {
+    /// The bindable nested-props object union the SchemaEmitter emits.
+    final Map<String, Object?> bindableObjectSchema = <String, Object?>{
+      'type': 'object',
+      'properties': <String, Object?>{
+        'component': <String, Object?>{'const': 'Chart'},
+        'header': <String, Object?>{
+          'description': 'The chart header',
+          'oneOf': <Object?>[
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'title': <String, Object?>{
+                  'description': 'The title',
+                  'oneOf': <Object?>[
+                    <String, Object?>{'type': 'string'},
+                    <String, Object?>{
+                      'commonTypesRef': r'common_types.json#/$defs/DataBinding',
+                    },
+                  ],
+                },
+              },
+              'required': <Object?>['title'],
+            },
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                '@path': <String, Object?>{'type': 'string'},
+              },
+              'required': <Object?>['@path'],
+              'commonTypesRef': r'common_types.json#/$defs/DataBinding',
+            },
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                '@call': <String, Object?>{'type': 'string'},
+              },
+              'required': <Object?>['@call'],
+              'commonTypesRef': r'common_types.json#/$defs/FunctionCall',
+            },
+          ],
+        },
+        'bids': <String, Object?>{
+          'description': 'The bid levels',
+          'oneOf': <Object?>[
+            <String, Object?>{
+              'type': 'array',
+              'items': <String, Object?>{
+                'type': 'object',
+                'properties': <String, Object?>{
+                  'price': <String, Object?>{
+                    'oneOf': <Object?>[
+                      <String, Object?>{'type': 'number'},
+                      <String, Object?>{
+                        'commonTypesRef':
+                            r'common_types.json#/$defs/DataBinding',
+                      },
+                    ],
+                  },
+                },
+                'required': <Object?>['price'],
+              },
+            },
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                '@path': <String, Object?>{'type': 'string'},
+              },
+              'required': <Object?>['@path'],
+              'commonTypesRef': r'common_types.json#/$defs/DataBinding',
+            },
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                '@call': <String, Object?>{'type': 'string'},
+              },
+              'required': <Object?>['@call'],
+              'commonTypesRef': r'common_types.json#/$defs/FunctionCall',
+            },
+          ],
+        },
+      },
+      'required': <Object?>['component', 'bids'],
+    };
+
+    test('a bindable object union round-trips as nestedProps', () async {
+      final PropsModel model = await emitAndRead('Chart', bindableObjectSchema);
+      final PropFieldEntry header = field(model, 'header');
+      expect(
+        header.kind,
+        PropFieldKind.nestedProps,
+        reason:
+            'the concrete object member of the union is the bare object '
+            'shape; the CLI must unwrap the union like SchemaIntrospector',
+      );
+      expect(header.nested, isNotNull);
+      expect(
+        header.bindable,
+        isTrue,
+        reason:
+            'bindable union must round-trip as @A2uiGenProp(bindable: true) '
+            'so schema emission stays opt-in (A2UIGEN_ISSUE #2)',
+      );
+    });
+
+    test('a bindable array union round-trips as arrayOfNestedProps', () async {
+      final PropsModel model = await emitAndRead('Chart', bindableObjectSchema);
+      final PropFieldEntry bids = field(model, 'bids');
+      expect(
+        bids.kind,
+        PropFieldKind.arrayOfNestedProps,
+        reason:
+            'the concrete array member of the union carries the typed '
+            'items object schema',
+      );
+      expect(bids.nested, isNotNull);
+      expect(bids.bindable, isTrue);
+    });
+
+    test('a writable enum union round-trips as a writable enum field '
+        '(A2UIGEN_ISSUE #4)', () async {
+      final Map<String, Object?> schema = <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'component': <String, Object?>{'const': 'RangeBar'},
+          'range': <String, Object?>{
+            'description': 'The selected range',
+            'oneOf': <Object?>[
+              <String, Object?>{
+                'type': 'string',
+                'enum': <Object?>['week', 'month', 'year'],
+              },
+              <String, Object?>{
+                'type': 'object',
+                'properties': <String, Object?>{
+                  '@path': <String, Object?>{'type': 'string'},
+                },
+                'required': <Object?>['@path'],
+                'commonTypesRef': r'common_types.json#/$defs/DataBinding',
+              },
+              <String, Object?>{
+                'type': 'object',
+                'properties': <String, Object?>{
+                  '@call': <String, Object?>{'type': 'string'},
+                },
+                'required': <Object?>['@call'],
+                'commonTypesRef': r'common_types.json#/$defs/FunctionCall',
+              },
+            ],
+          },
+        },
+        'required': <Object?>['component'],
+      };
+      final PropsModel model = await emitAndRead(
+        'RangeBar',
+        schema,
+        writable: const <String>{'range'},
+      );
+      final PropFieldEntry range = field(model, 'range');
+      expect(range.kind, PropFieldKind.writable);
+      expect(range.scalar, isNull, reason: 'an enum is not a scalar');
+      expect(range.enumTypeName, isNotNull);
+      expect(range.enumWireValues, <String>['week', 'month', 'year']);
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // (3) Child/ChildList/Action/DataBinding/FunctionCall refs map to the
   //     PropsReader kinds SchemaIntrospector classifies

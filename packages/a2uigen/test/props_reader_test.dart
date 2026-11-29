@@ -145,6 +145,7 @@ abstract class \$PanelComponent extends ComponentImplementation {}
 abstract class \$ButtonComponent extends ComponentImplementation {}
 abstract class \$MixedComponent extends ComponentImplementation {}
 abstract class \$FormComponent extends ComponentImplementation {}
+abstract class \$RangePickerComponent extends ComponentImplementation {}
 abstract class \$SectionComponent extends ComponentImplementation {}
 abstract class \$BareListComponent extends ComponentImplementation {}
 abstract class \$GroupComponent extends ComponentImplementation {}
@@ -423,6 +424,9 @@ abstract class MixedProps({
   required final double? ratio,
   required final num? offset,
   required final List<String> tags,
+  required final List<num> strikes,
+  required final List<int> levels,
+  required final List<double> series,
 }) with _\$MixedProps;
 
 mixin _\$MixedProps {
@@ -431,6 +435,9 @@ mixin _\$MixedProps {
   double? get ratio;
   num? get offset;
   List<String> get tags;
+  List<num> get strikes;
+  List<int> get levels;
+  List<double> get series;
 }
 
 @A2uiGenComponent('Mixed', allowedChildren: [])
@@ -471,6 +478,31 @@ class FormComponent extends \$FormComponent {
     BuildContext context,
     A2uiGenNode node,
     FormProps props,
+  ) => throw UnimplementedError();
+}
+
+// The writable-enum fixture (A2UIGEN_ISSUE #4): a two-way control whose bound
+// value is a hand-written enum class — the control decodes the bound wire
+// string through fromJson and writes the member's wire value back.
+@A2uiGenProps()
+abstract class RangePickerProps({
+  @A2uiGenWritable() TextAlign? range,
+}) with _\$RangePickerProps;
+
+mixin _\$RangePickerProps {
+  TextAlign? get range;
+  set range(TextAlign? value);
+  bool get canWriteRange;
+}
+
+@A2uiGenComponent('RangePicker', allowedChildren: [])
+class RangePickerComponent extends \$RangePickerComponent {
+  const RangePickerComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    RangePickerProps props,
   ) => throw UnimplementedError();
 }
 
@@ -2561,6 +2593,25 @@ void main() {
       expect(field(model, 'tags').kind, PropFieldKind.stringList);
       expect(field(model, 'tags').required, isTrue);
     });
+
+    test('classifies List<num>, List<int>, and List<double> as numberList '
+        '(A2UIGEN_ISSUE #3)', () {
+      final PropsModel model = read('MixedComponent');
+      expect(field(model, 'strikes').kind, PropFieldKind.numberList);
+      expect(field(model, 'strikes').isInteger, isFalse);
+      expect(field(model, 'levels').kind, PropFieldKind.numberList);
+      expect(
+        field(model, 'levels').isInteger,
+        isTrue,
+        reason:
+            'a List<int> field keeps its int-ness so the decoder rounds '
+            'each wire number',
+      );
+      expect(field(model, 'series').kind, PropFieldKind.numberList);
+      expect(field(model, 'series').isInteger, isFalse);
+      expect(field(model, 'strikes').required, isTrue);
+      expect(field(model, 'strikes').nullable, isFalse);
+    });
   });
 
   group('writable fields', () {
@@ -2577,6 +2628,20 @@ void main() {
         expect(model.hasWritable, isTrue);
       },
     );
+
+    test('classifies a writable enum field (A2UIGEN_ISSUE #4)', () {
+      // A two-way semantic control: the control writes the enum's wire value
+      // back through the bound path while decoding it through fromJson.
+      final PropsModel model = read('RangePickerComponent');
+      final PropFieldEntry range = field(model, 'range');
+      expect(range.kind, PropFieldKind.writable);
+      expect(range.scalar, isNull, reason: 'an enum is not a scalar');
+      expect(range.enumTypeName, 'TextAlign');
+      expect(range.enumWireValues, <String>['left', 'right']);
+      expect(range.enumMemberNames, <String>['left', 'right']);
+      expect(range.nullable, isTrue);
+      expect(model.hasWritable, isTrue);
+    });
 
     test('a component without writable fields reports hasWritable false', () {
       final PropsModel model = read('TableComponent');

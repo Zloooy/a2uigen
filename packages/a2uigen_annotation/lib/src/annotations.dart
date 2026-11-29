@@ -126,6 +126,7 @@ class A2uiGenProp {
     this.anyOf,
     this.type,
     this.validate,
+    this.bindable = false,
   });
 
   /// The property's documentation, emitted as the schema `description`.
@@ -163,6 +164,30 @@ class A2uiGenProp {
   /// `assert` checks; `null` (default) **inherits the component's**
   /// [`@A2uiGenComponent.validate`](#A2uiGenComponent).
   final bool? validate;
+
+  /// Whether a `nestedProps` / `arrayOfNestedProps` field may be bound as a
+  /// **whole value** from the DataModel (`{"@path": ...}`) or a function call
+  /// (`{"@call": ...}`), in addition to a literal object/array.
+  ///
+  /// When `true`, the emitted schema wraps the literal nested object/array in a
+  /// `oneOf [<literal>, DataBinding, FunctionCall]` union. When `false` (the
+  /// default), the schema emits only the literal object/array shape.
+  ///
+  /// **CAUTION — requires an a2ui_core GenericBinder fix (not supported by
+  /// a2ui_core 0.9.0).** With a2ui_core 0.9.0, `GenericBinder` classifies a
+  /// union that contains `DataBinding`/`FunctionCall` as opaque `dynamic` and
+  /// does **not** recurse into the literal object's `shape` / array's
+  /// `element`. Consequences at runtime (no compile-time error):
+  /// - A literal nested payload whose inner fields/items contain `@path` /
+  ///   `@call` bindings will have those inner bindings left **unresolved**
+  ///   (silent `null`/fallback values; debug asserts on required fields).
+  /// - A top-level whole-value `@path`/`@call` resolves only as an opaque
+  ///   dynamic value, not through the typed shape-aware path.
+  ///
+  /// Keep this `false` (default) until a2ui_core ships the shape-aware
+  /// dynamic+literal recursion fix. Only set to `true` when you control the
+  /// runtime and have verified the binder handles this shape end-to-end.
+  final bool bindable;
 }
 
 /// Marks a property that writes back to the data model.
