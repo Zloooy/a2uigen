@@ -74,11 +74,11 @@ folds `A2uiGenRef` (`_ref`) and the `a2ui_core` enum values off the analyzer's
 
 ```yaml
 dependencies:
-  a2uigen_annotation: ^0.1.0
+  a2uigen_annotation: ^0.3.1
   a2ui_core: ^0.9.0
 
 dev_dependencies:
-  a2uigen: ^0.1.0
+  a2uigen: ^0.3.1
   build_runner: ^2.17.1
 ```
 

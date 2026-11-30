@@ -82,12 +82,18 @@
 /// assertions pin the exact line breaks `dart format width=80` preserves.
 library;
 
+import 'dart:io' as io;
+
 import 'package:a2uigen/src/code_emitter.dart';
 import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_generator.dart';
 import 'package:a2uigen/src/props_reader.dart';
 import 'package:a2uigen/src/schema_emitter.dart';
+import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
+import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/diagnostic/diagnostic.dart';
+import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'synthetic_library.dart';
@@ -960,8 +966,9 @@ void main() {
       // return type is nullable.
       final String tabsRead = _readOf(table, 'tabs');
       final bool guardedRead = tabsRead.contains("raw.value('tabs')");
-      final bool nullableSubDecoder =
-          table.contains('List<TableTab>? tableTabListFrom(');
+      final bool nullableSubDecoder = table.contains(
+        'List<TableTab>? tableTabListFrom(',
+      );
       expect(
         guardedRead || nullableSubDecoder,
         isTrue,
@@ -972,7 +979,8 @@ void main() {
       expect(
         tabsRead,
         contains('tableTabListFrom('),
-        reason: 'a present list still decodes row by row through the '
+        reason:
+            'a present list still decodes row by row through the '
             'generated sub-decoder',
       );
       expect(
@@ -981,6 +989,13 @@ void main() {
         reason:
             'the sub-decoder signature: raw.list items in, nested props '
             'instances out',
+      );
+      expect(
+        table,
+        isNot(contains('tableTabListFrom(Object? ')),
+        reason:
+            'Defect 2 widens only the SINGLE-nested sub-decoder: the list '
+            'half reads raw.list(...), which is already List<Object?>',
       );
       expect(
         table,
@@ -999,15 +1014,43 @@ void main() {
     test(
       'nestedProps decodes one object map through a generated sub-decoder',
       () {
-        // Read `raw.value('header')` as a map, decode each field literally,
-        // build the nested props instance; null map → null.
+        // Read `raw.value('header')` — `ComponentProps.value` returns
+        // `Object?` — and decode each field literally into the nested props
+        // instance; a null / non-map value → null (A2UIGEN_ISSUE Defect 2).
         expect(
           allKinds,
           contains("header: headerPropsFrom(raw.value('header'))"),
         );
+        // The sub-decoder takes the runtime value `raw.value(...)` hands it,
+        // NOT a `Map<Object?, Object?>?`: passing an `Object?` into a
+        // `Map<Object?, Object?>?` parameter is a compile error in real usage.
         expect(
           allKinds,
-          contains('HeaderProps? headerPropsFrom(Map<Object?, Object?>? map)'),
+          contains('HeaderProps? headerPropsFrom(Object? value)'),
+        );
+        expect(
+          allKinds,
+          isNot(
+            contains(
+              'HeaderProps? headerPropsFrom(Map<Object?, Object?>? map)',
+            ),
+          ),
+          reason:
+              'the single-nested sub-decoder must not keep the map-typed '
+              'parameter: raw.value returns Object?, so the call site cannot '
+              'compile against it',
+        );
+        // Runtime-safe: unwrap (a resolved binding may wrap the object), and
+        // return null unless the unwrapped value IS a map.
+        expect(
+          allKinds,
+          contains(
+            'if (ComponentProps.unwrap(value) case final '
+            'Map<Object?, Object?> map)',
+          ),
+          reason:
+              'the sub-decoder must unwrap the value and null out anything '
+              'that is not a Map<Object?, Object?> before reading fields',
         );
         expect(allKinds, contains("ComponentProps.asString(map['title'])"));
         expect(allKinds, contains("ComponentProps.asNumber(map['span'])"));
@@ -1103,7 +1146,15 @@ void main() {
 
     test('the nestedProps sub-decoder decodes the wire value first '
         '(A2UIGEN_ISSUE #1)', () {
-      expect(ledger, contains('balancePropsFrom(Map<Object?, Object?>? map)'));
+      // The Defect 2 shape: the sub-decoder takes the `Object?` value
+      // `raw.value('balance')` returns, so the recipe below reads its fields
+      // from the validated map binding.
+      expect(ledger, contains('balancePropsFrom(Object? value)'));
+      expect(
+        ledger,
+        isNot(contains('balancePropsFrom(Map<Object?, Object?>? ')),
+        reason: 'the single-nested sub-decoder takes the raw value, not a map',
+      );
       expect(
         ledger,
         contains(
@@ -1906,14 +1957,45 @@ class BrokenCatalogDefinition {}
     test('nestedProps decodes one object map through a generated sub-decoder', () {
       // The sub-decoder reuses the component nested recipe verbatim — the same
       // helper the component decoder generates, deduped across the part file.
+      // The args route reads the raw map entry (`raw['header']`, an `Object?`),
+      // so the same Defect 2 signature applies: the parameter is `Object?`.
       expect(allKinds, contains("header: headerPropsFrom(raw['header']),"));
+      expect(allKinds, contains('HeaderProps? headerPropsFrom(Object? value)'));
       expect(
         allKinds,
-        contains('HeaderProps? headerPropsFrom(Map<Object?, Object?>? map)'),
+        isNot(
+          contains('HeaderProps? headerPropsFrom(Map<Object?, Object?>? map)'),
+        ),
+        reason:
+            'the args route passes raw["header"] (Object?) straight in, so '
+            'a map-typed parameter would not compile',
+      );
+      expect(
+        allKinds,
+        contains(
+          'if (ComponentProps.unwrap(value) case final '
+          'Map<Object?, Object?> map)',
+        ),
       );
       expect(allKinds, contains("ComponentProps.asString(map['title'])"));
       expect(allKinds, contains("ComponentProps.asNumber(map['span'])"));
       expect(allKinds, contains('HeaderProps('));
+    });
+
+    test('the array-of-nested-props decoder contract is unchanged by the '
+        'Object? signature (Defect 2 scope)', () {
+      // The list route reads through `raw.list(...)` / the generated list
+      // helper, whose `List<Object?> items` parameter is already correct:
+      // Defect 2 must not widen it to `Object?`.
+      expect(
+        allKinds,
+        contains('List<HeaderProps> headerPropsListFrom(List<Object?> items)'),
+      );
+      expect(
+        allKinds,
+        isNot(contains('headerPropsListFrom(Object? ')),
+        reason: 'the list sub-decoder keeps its List<Object?> contract',
+      );
     });
 
     test('arrayOfNestedProps reads via the generated list sub-decoder over '
@@ -3222,8 +3304,13 @@ class QueryComponent extends \$QueryComponent {
     test('the sub-decoders are emitted for both host kinds', () {
       expect(
         nested,
-        contains('ChartProps? chartPropsFrom(Map<Object?, Object?>? map)'),
+        contains('ChartProps? chartPropsFrom(Object? value)'),
+        reason:
+            'Defect 2: the single-nested sub-decoder takes the value '
+            'raw.value(...) returns, so the read the recipes below pin sits '
+            'inside the validated-map arm',
       );
+      expect(nested, isNot(contains('chartPropsFrom(Map<Object?, Object?>? ')));
       expect(
         listOfNested,
         contains('List<ChartProps> chartPropsListFrom(List<Object?> items)'),
@@ -3299,8 +3386,7 @@ class QueryComponent extends \$QueryComponent {
       _expectNoNullArm(read);
     });
 
-    test('the required non-nullable stringList recipe is unchanged (control)',
-        () {
+    test('the required non-nullable stringList recipe is unchanged (control)', () {
       // The nested stringList already ends non-null; the numberList fix must
       // not disturb it.
       expect(
@@ -3314,10 +3400,7 @@ class QueryComponent extends \$QueryComponent {
       // Positive pin on the bug: `map['values']` alone hands the constructor an
       // unwrapped `Object?` list whose rows may be resolved bindings.
       expect(_readOf(nested, 'values'), isNot("map['values']"));
-      expect(
-        _readOf(nested, 'values'),
-        contains('ComponentProps.asNumber'),
-      );
+      expect(_readOf(nested, 'values'), contains('ComponentProps.asNumber'));
     });
   });
 
@@ -3535,8 +3618,7 @@ class QueryComponent extends \$QueryComponent {
           '.whereType<String>()',
           '.toList()',
         ],
-        reason:
-            'absent / explicit null => null; a present empty list => []',
+        reason: 'absent / explicit null => null; a present empty list => []',
       );
     });
 
@@ -3594,26 +3676,30 @@ class QueryComponent extends \$QueryComponent {
 
     // --- nested route --------------------------------------------------------
 
-    test('a nested optional stringList is presence-aware over the item map',
-        () {
-      _expectPresenceAwareList(
-        _readOf(nested, 'tags'),
-        probe: "ComponentProps.unwrap(map['tags'])",
-        decode: <String>['.whereType<String>()', '.toList()'],
-        reason:
-            'the nested route reads the item-map entry: an absent key and an '
-            'explicit null both unwrap to null and must decode to null',
-      );
-    });
+    test(
+      'a nested optional stringList is presence-aware over the item map',
+      () {
+        _expectPresenceAwareList(
+          _readOf(nested, 'tags'),
+          probe: "ComponentProps.unwrap(map['tags'])",
+          decode: <String>['.whereType<String>()', '.toList()'],
+          reason:
+              'the nested route reads the item-map entry: an absent key and an '
+              'explicit null both unwrap to null and must decode to null',
+        );
+      },
+    );
 
-    test('a nested optional numberList is presence-aware over the item map',
-        () {
-      _expectPresenceAwareList(
-        _readOf(nested, 'values'),
-        probe: "ComponentProps.unwrap(map['values'])",
-        decode: _numberListFilters(null),
-      );
-    });
+    test(
+      'a nested optional numberList is presence-aware over the item map',
+      () {
+        _expectPresenceAwareList(
+          _readOf(nested, 'values'),
+          probe: "ComponentProps.unwrap(map['values'])",
+          decode: _numberListFilters(null),
+        );
+      },
+    );
 
     test('the arrayOfNestedProps sub-decoder is presence-aware too', () {
       _expectPresenceAwareList(
@@ -3640,18 +3726,20 @@ class QueryComponent extends \$QueryComponent {
       }
     });
 
-    test('a required non-nullable nested numberList still decodes to a list',
-        () {
-      for (final String read in <String>[
-        _readOf(nested, 'requiredValues'),
-        _readOf(listOfNested, 'requiredValues'),
-      ]) {
-        // Same filter chain as the optional route (finite filter included):
-        // what differs is the ABSENCE of a presence guard, pinned below.
-        _expectStages(read, _numberListFilters(null));
-        _expectNoNullArm(read);
-      }
-    });
+    test(
+      'a required non-nullable nested numberList still decodes to a list',
+      () {
+        for (final String read in <String>[
+          _readOf(nested, 'requiredValues'),
+          _readOf(listOfNested, 'requiredValues'),
+        ]) {
+          // Same filter chain as the optional route (finite filter included):
+          // what differs is the ABSENCE of a presence guard, pinned below.
+          _expectStages(read, _numberListFilters(null));
+          _expectNoNullArm(read);
+        }
+      },
+    );
 
     // --- args route ----------------------------------------------------------
 
@@ -3730,7 +3818,716 @@ class QueryComponent extends \$QueryComponent {
       }
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Single-nested props decoder accepts the runtime value (A2UIGEN_ISSUE
+  // Defect 2). `ComponentProps.value(key)` returns `Object?`, so a
+  // `nestedProps` sub-decoder declared as `…From(Map<Object?, Object?>? map)`
+  // cannot be called from the component decoder at all: the emitted part file
+  // does not compile. The contract these tests pin:
+  //
+  // * the sub-decoder's parameter is `Object?` (the value `raw.value(k)`
+  //   hands it) — not a map type;
+  // * the body unwraps the value (a resolved binding may wrap the object) and
+  //   decodes `null` unless the unwrapped value is a `Map<Object?, Object?>`;
+  // * inside that validated-map arm the field recipes are unchanged;
+  // * the call site stays `<camel>From(raw.value('k'))`;
+  // * the array half (`…ListFrom(List<Object?> items)`) is untouched.
+  // ---------------------------------------------------------------------------
+
+  group('single nestedProps decoder accepts the raw value (A2UIGEN_ISSUE '
+      'Defect 2)', () {
+    late final String component;
+    late final String listOfNested;
+    late final String args;
+
+    /// The nested props class the host fields point at: one field per recipe the
+    /// sub-decoder must keep applying (scalars, an enum, the list kinds).
+    PropsModel headerModel() => PropsModel(
+      componentName: 'Header',
+      propsClassName: 'HeaderProps',
+      componentClassName: 'HeaderComponent',
+      componentBaseName: r'$HeaderComponent',
+      builderName: '',
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'title',
+          kind: PropFieldKind.string,
+          required: true,
+          nullable: false,
+        ),
+        PropFieldEntry(
+          name: 'flag',
+          kind: PropFieldKind.boolean,
+          required: false,
+          nullable: true,
+        ),
+        PropFieldEntry(
+          name: 'align',
+          kind: PropFieldKind.enumerated,
+          required: false,
+          nullable: true,
+          enumTypeName: 'TextAlign',
+          enumWireValues: const <String>['left', 'right'],
+          enumMemberNames: const <String>['left', 'right'],
+        ),
+        PropFieldEntry(
+          name: 'labels',
+          kind: PropFieldKind.stringList,
+          required: false,
+          nullable: true,
+        ),
+        PropFieldEntry(
+          name: 'values',
+          kind: PropFieldKind.numberList,
+          required: false,
+          nullable: true,
+        ),
+      ],
+    );
+
+    PropFieldEntry hostField(PropFieldKind kind) => PropFieldEntry(
+      name: kind == PropFieldKind.nestedProps ? 'header' : 'headers',
+      kind: kind,
+      required: false,
+      nullable: true,
+      nested: headerModel(),
+    );
+
+    PropsModel host(PropFieldEntry field) => PropsModel(
+      componentName: 'Panel',
+      propsClassName: 'PanelProps',
+      componentClassName: 'PanelComponent',
+      componentBaseName: r'$PanelComponent',
+      builderName: '',
+      fields: <PropFieldEntry>[field],
+    );
+
+    /// The args route: the same nested sub-decoder, called with the raw map's
+    /// `Object?` entry (`raw['header']`) instead of `raw.value(...)`.
+    FunctionModel argsModel() => FunctionModel(
+      functionName: 'panel',
+      argsClassName: 'PanelArgs',
+      functionClassName: 'PanelFunction',
+      functionBaseName: r'$PanelFunction',
+      bodyName: 'call',
+      bodyReturnType: 'Object?',
+      returnType: A2uiReturnType.any,
+      fields: <PropFieldEntry>[hostField(PropFieldKind.nestedProps)],
+    );
+
+    setUpAll(() {
+      component = emitter.emitComponent(
+        host(hostField(PropFieldKind.nestedProps)),
+      );
+      listOfNested = emitter.emitComponent(
+        host(hostField(PropFieldKind.arrayOfNestedProps)),
+      );
+      args = emitter.emitFunction(argsModel());
+    });
+
+    test('the single-nested sub-decoder takes the Object? raw value', () {
+      final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
+      expect(
+        _parameterType(nested.params),
+        'Object?',
+        reason:
+            'the parameter must be Object?: ComponentProps.value(k) returns '
+            'Object?, and that is exactly what the call site passes '
+            '("${nested.signature}")',
+      );
+      expect(
+        nested.params,
+        isNot(contains('Map<Object?, Object?>?')),
+        reason:
+            'the map-typed parameter is the defect: it cannot accept what '
+            'raw.value(k) hands it ("${nested.signature}")',
+      );
+      expect(nested.returnType, 'HeaderProps?');
+    });
+
+    test('the call site stays a raw.value read', () {
+      expect(
+        _readOf(component, 'header'),
+        "headerPropsFrom(raw.value('header'))",
+        reason:
+            'the read must keep passing the resolved value in: wrapping it '
+            'in a cast would paper over the decoder instead of fixing it',
+      );
+    });
+
+    test('the sub-decoder unwraps the value and decodes null unless it is a '
+        'map', () {
+      final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
+      final String parameter = _parameterName(nested.params);
+      expect(
+        RegExp(r'(?:is|case\s+final)\s+Map<Object\?,\s+Object\?>')
+            .hasMatch(nested.body),
+        isTrue,
+        reason:
+            'the decoder must only read fields once the value is known to be '
+            'a Map<Object?, Object?>: ${nested.body}',
+      );
+      expect(
+        RegExp(r'ComponentProps\.unwrap\(' + RegExp.escape(parameter) + r'\)')
+            .hasMatch(nested.body),
+        isTrue,
+        reason:
+            'the value may be a resolved binding wrapping the object map, so '
+            'the decoder unwraps the parameter before matching it: '
+            '${nested.body}',
+      );
+      expect(
+        RegExp(r'\?\s*null\s*:|:\s*null(?![\w.])|return null;')
+            .hasMatch(nested.body),
+        isTrue,
+        reason:
+            'a null or non-map value must decode to null (the existing '
+            'null/absent semantics for a nested object): ${nested.body}',
+      );
+      expect(
+        nested.body,
+        contains('HeaderProps('),
+        reason: 'the valid-map arm still builds the nested props instance',
+      );
+    });
+
+    test('the field recipes still read the validated map, per kind', () {
+      // Nothing about Defect 2 changes the per-field recipe: the reads move
+      // INTO the validated-map arm, keyed off the map binding the decoder
+      // introduces (whichever name the implementation gives it).
+      final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
+      final String mapVar = _mapBindingName(nested.body);
+      expect(
+        _readOf(component, 'title'),
+        contains("ComponentProps.asString($mapVar['title'])"),
+      );
+      expect(
+        _readOf(component, 'flag'),
+        contains("ComponentProps.asBoolean($mapVar['flag'])"),
+      );
+      expect(
+        _readOf(component, 'align'),
+        contains(
+          "TextAlign.fromJson(ComponentProps.asString($mapVar['align']))",
+        ),
+      );
+      expect(
+        _readOf(component, 'labels'),
+        contains("ComponentProps.unwrap($mapVar['labels'])"),
+      );
+      expect(_readOf(component, 'values'), contains("ComponentProps.asNumber"));
+      expect(_readOf(component, 'values'), contains("$mapVar['values']"));
+    });
+
+    test('the array-of-nested-props contract is unchanged', () {
+      final _Decoder list = _decoderNamed(listOfNested, 'headerPropsListFrom');
+      expect(
+        list.params,
+        'List<Object?> items',
+        reason:
+            'the list half reads raw.list(k), which is already a '
+            'List<Object?>; widening it to Object? would change a contract '
+            'this defect does not touch',
+      );
+      expect(_readOf(listOfNested, 'headers'), contains("raw.list('headers')"));
+      expect(
+        list.body,
+        contains(
+          'if (ComponentProps.unwrap(item) case final Map<Object?, Object?> '
+          'map)',
+        ),
+      );
+    });
+
+    test('the args route shares the Object? sub-decoder', () {
+      final _Decoder nested = _decoderNamed(args, 'headerPropsFrom');
+      expect(
+        _parameterType(nested.params),
+        'Object?',
+        reason:
+            'the args decoder passes raw[\'header\'] — also an Object? — to '
+            'the SAME sub-decoder ("${nested.signature}")',
+      );
+      expect(_readOf(args, 'header'), "headerPropsFrom(raw['header'])");
+    });
+
+    test('the emitted declaration resolves its parameter as Object?', () async {
+      // Observed through the analyzer rather than read off the text: the
+      // resolved parameter type is exactly what a caller can pass, so this is
+      // the type mismatch the defect is, stated as the compiler sees it.
+      final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
+      final LibraryElement library = await resolveSyntheticLibrary(
+        '$_kDecoderHarnessSource\n${nested.declaration}',
+      );
+      final ExecutableElement function = functionNamed(
+        library,
+        'headerPropsFrom',
+      );
+      expect(function.formalParameters, hasLength(1));
+      expect(
+        function.formalParameters.single.type.getDisplayString(),
+        'Object?',
+        reason:
+            'the emitted sub-decoder declares a '
+            '"${function.formalParameters.single.type.getDisplayString()}" '
+            'parameter; ComponentProps.value returns Object?',
+      );
+      expect(
+        function.returnType.getDisplayString(),
+        'HeaderProps?',
+        reason: 'the null/absent semantics for a nested object survive the fix',
+      );
+    });
+
+    test('the emitted decoder type-checks against ComponentProps.value', () async {
+      // The strongest form of the contract, and the user-visible symptom: the
+      // call site and the sub-decoder, spliced into a library that mirrors the
+      // SDK's ComponentProps, must compile. Against today's emission this
+      // fails with `argument_type_not_assignable` — an `Object?` handed to a
+      // `Map<Object?, Object?>?` parameter.
+      final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
+      await _expectDecoderTypeChecks(
+        decoder: nested.declaration,
+        call: _readOf(component, 'header'),
+        receiver:
+            "const ComponentProps raw = ComponentProps(<String, Object?>{});",
+      );
+    });
+
+    test(
+      'the emitted args decoder type-checks against the raw map entry',
+      () async {
+        final _Decoder nested = _decoderNamed(args, 'headerPropsFrom');
+        await _expectDecoderTypeChecks(
+          decoder: nested.declaration,
+          call: _readOf(args, 'header'),
+          receiver: "final Map<String, Object?> raw = <String, Object?>{};",
+        );
+      },
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // A2UIGEN_ISSUE Defect 1: `Object.hash` overflow for >20 fields.
+  //
+  // `Object.hash` takes at most 20 positional arguments, so a props/args class
+  // with 21+ fields cannot compile when the emitter passes the field names
+  // straight through. The count-based contract these tests pin, applied to
+  // BOTH the props mixin (`_emitPropsMixin`) and the args mixin
+  // (`_emitArgsPair`):
+  //
+  //   0 fields          => `int get hashCode => runtimeType.hashCode;`
+  //                        (user override: the empty case keeps the original,
+  //                        safer `runtimeType` spelling rather than the
+  //                        constant `0` this suite pinned earlier)
+  //   1 field           => `Object.hashAll(<Object?>[<field>,]);`
+  //   2..=20 fields     => `Object.hash(<f1>, ..., <fn>);`
+  //   21+ fields        => `Object.hashAll(<Object?>[<f1>, ..., <fn>,]);`
+  //
+  // `==` stays structural and field-wise in every case (the empty case keeps
+  // the type-test form), so `hashCode` remains consistent with it.
+  // ---------------------------------------------------------------------------
+
+  group('hashCode emission by field count (A2UIGEN_ISSUE Defect 1)', () {
+    /// A props model with [count] plain optional `String?` fields named
+    /// `f0 … f<count-1>`, so the boundary cases are generated, not hand-listed.
+    PropsModel wideProps(int count) => PropsModel(
+      componentName: 'Wide',
+      propsClassName: 'WideProps',
+      componentClassName: 'WideComponent',
+      componentBaseName: r'$WideComponent',
+      builderName: '',
+      fields: <PropFieldEntry>[
+        for (int i = 0; i < count; i++)
+          PropFieldEntry(
+            name: 'f$i',
+            kind: PropFieldKind.string,
+            required: false,
+            nullable: true,
+          ),
+      ],
+    );
+
+    /// The args-class twin of [wideProps] for the function route.
+    FunctionModel wideArgs(int count) => FunctionModel(
+      functionName: 'wide',
+      argsClassName: 'WideArgs',
+      functionClassName: 'WideFunction',
+      functionBaseName: r'$WideFunction',
+      bodyName: 'call',
+      bodyReturnType: 'Object?',
+      returnType: A2uiReturnType.any,
+      fields: <PropFieldEntry>[
+        for (int i = 0; i < count; i++)
+          PropFieldEntry(
+            name: 'f$i',
+            kind: PropFieldKind.string,
+            required: false,
+            nullable: true,
+          ),
+      ],
+    );
+
+    late final String props20;
+    late final String props21;
+    late final String props25;
+    late final String args20;
+    late final String args21;
+
+    setUpAll(() {
+      props20 = emitter.emitComponent(wideProps(20));
+      props21 = emitter.emitComponent(wideProps(21));
+      props25 = emitter.emitComponent(wideProps(25));
+      args20 = emitter.emitFunction(wideArgs(20));
+      args21 = emitter.emitFunction(wideArgs(21));
+    });
+
+    // --- the 20/21 boundary --------------------------------------------------
+
+    test('20 props fields still hash through Object.hash', () {
+      expect(props20, contains('int get hashCode => Object.hash('));
+      expect(props20, isNot(contains('Object.hashAll')));
+      // Every field is passed bare, in declaration order.
+      for (int i = 0; i < 20; i++) {
+        expect(props20, contains('f$i,'));
+      }
+    });
+
+    test('21 props fields hash through Object.hashAll, not Object.hash', () {
+      // The defect: 21 positional arguments to Object.hash is a compile error.
+      expect(props21, isNot(contains('Object.hash(')));
+      expect(props21, contains('int get hashCode => Object.hashAll('));
+      // The list spelling: a typed `<Object?>[` literal, not a bare `[`.
+      expect(props21, contains('Object.hashAll(<Object?>['));
+      // Every field sits inside the hashAll list.
+      final _Hash hash = _hashOf(props21, r'$WideProps');
+      expect(hash.form, 'hashAll');
+      expect(hash.args, List<String>.generate(21, (int i) => 'f$i'));
+    });
+
+    test('25 props fields hash through Object.hashAll too', () {
+      expect(props25, isNot(contains('Object.hash(')));
+      final _Hash hash = _hashOf(props25, r'$WideProps');
+      expect(hash.form, 'hashAll');
+      expect(hash.args, List<String>.generate(25, (int i) => 'f$i'));
+    });
+
+    test('20 args fields still hash through Object.hash', () {
+      expect(args20, contains('int get hashCode => Object.hash('));
+      expect(args20, isNot(contains('Object.hashAll')));
+      final _Hash hash = _hashOf(args20, r'$WideArgs');
+      expect(hash.form, 'hash');
+      expect(hash.args, List<String>.generate(20, (int i) => 'f$i'));
+    });
+
+    test('21 args fields hash through Object.hashAll, not Object.hash', () {
+      // The args mixin is the function route's twin of the props mixin: the
+      // same count-based rule must apply there.
+      expect(args21, isNot(contains('Object.hash(')));
+      expect(args21, contains('int get hashCode => Object.hashAll('));
+      expect(args21, contains('Object.hashAll(<Object?>['));
+      final _Hash hash = _hashOf(args21, r'$WideArgs');
+      expect(hash.form, 'hashAll');
+      expect(hash.args, List<String>.generate(21, (int i) => 'f$i'));
+    });
+
+    // --- single field (unchanged behaviour, pinned against the new rule) -----
+
+    test(
+      'a single-field props mixin keeps the Object.hashAll([field]) form',
+      () {
+        final String chunk = emitter.emitComponent(wideProps(1));
+        expect(
+          chunk,
+          contains('int get hashCode => Object.hashAll(<Object?>['),
+        );
+        expect(chunk, isNot(contains('Object.hash(')));
+        final _Hash hash = _hashOf(chunk, r'$WideProps');
+        expect(hash.form, 'hashAll');
+        expect(hash.args, <String>['f0']);
+      },
+    );
+
+    test(
+      'a single-field args mixin keeps the Object.hashAll([field]) form',
+      () {
+        final String chunk = emitter.emitFunction(wideArgs(1));
+        expect(
+          chunk,
+          contains('int get hashCode => Object.hashAll(<Object?>['),
+        );
+        expect(chunk, isNot(contains('Object.hash(')));
+        final _Hash hash = _hashOf(chunk, r'$WideArgs');
+        expect(hash.form, 'hashAll');
+        expect(hash.args, <String>['f0']);
+      },
+    );
+
+    // --- zero fields: the runtimeType spelling (user override) ---------------
+
+    test('an empty props mixin hashes to runtimeType.hashCode', () {
+      final String chunk = emitter.emitComponent(wideProps(0));
+      expect(chunk, contains('int get hashCode => runtimeType.hashCode;'));
+      expect(
+        chunk,
+        isNot(contains('int get hashCode => 0;')),
+        reason:
+            'the empty case hashes through runtimeType, not the constant 0: '
+            'the user keeps the original, safer spelling',
+      );
+      expect(chunk, isNot(contains('Object.hash')));
+      final _Hash hash = _hashOf(chunk, r'$WideProps');
+      expect(hash.form, 'runtimeType');
+      expect(hash.args, isEmpty);
+      // Consistent with the emitted ==: the empty case stays the type-test
+      // form, so every instance of the type is equal and must hash alike —
+      // which runtimeType.hashCode gives them (one hash per concrete type).
+      expect(chunk, contains('bool operator ==(Object other) =>'));
+      expect(chunk, contains('other is _WideProps'));
+    });
+
+    test('an empty args mixin hashes to runtimeType.hashCode', () {
+      final String chunk = emitter.emitFunction(wideArgs(0));
+      expect(chunk, contains('int get hashCode => runtimeType.hashCode;'));
+      expect(
+        chunk,
+        isNot(contains('int get hashCode => 0;')),
+        reason: 'the args route shares the props route\'s empty-case form',
+      );
+      expect(chunk, isNot(contains('Object.hash')));
+      final _Hash hash = _hashOf(chunk, r'$WideArgs');
+      expect(hash.form, 'runtimeType');
+      expect(hash.args, isEmpty);
+      expect(chunk, contains('bool operator ==(Object other) =>'));
+      expect(chunk, contains('other is _WideArgs'));
+    });
+
+    // --- == stays structural (the fix is hashCode-only) ----------------------
+
+    test('the 21-field props mixin keeps field-wise == for every field', () {
+      // The count-based hash switch must not disturb ==: the runtime-type
+      // guard plus one comparison per field.
+      expect(props21, contains('bool operator ==(Object other) =>'));
+      expect(props21, contains('other is _WideProps'));
+      for (int i = 0; i < 21; i++) {
+        expect(props21, contains('other.f$i == f$i'));
+      }
+    });
+
+    test('the 21-field args mixin keeps field-wise == for every field', () {
+      expect(args21, contains('bool operator ==(Object other) =>'));
+      expect(args21, contains('other is _WideArgs'));
+      for (int i = 0; i < 21; i++) {
+        expect(args21, contains('other.f$i == f$i'));
+      }
+    });
+
+    // --- global invariant: no generated mixin overflows Object.hash ----------
+
+    test('no generated props or args mixin calls Object.hash with more than '
+        '20 positional arguments', () {
+      // The whole-suite invariant: Object.hash caps at 20 positional
+      // arguments, so any emitted call above that is a compile error in the
+      // generated part file. Scans every chunk the suite emits.
+      final List<String> chunks = <String>[
+        emit(happyLibrary, 'TableComponent'),
+        emit(happyLibrary, 'CardComponent'),
+        emit(kindsLibrary, 'AllKindsComponent'),
+        emit(kindsLibrary, 'StrictComponent'),
+        emit(kindsLibrary, 'LedgerComponent'),
+        emit(kindsLibrary, 'RangePickerComponent'),
+        emitFn(functionLibrary, 'AllKindsFunction'),
+        emitFn(functionLibrary, 'StrictFunction'),
+        emitFn(functionLibrary, 'OpenUrlFunction'),
+        emitFn(functionLibrary, 'BareFunction'),
+        emitFn(functionLibrary, 'FormatPriceFunction'),
+        props20,
+        props21,
+        props25,
+        args20,
+        args21,
+        emitter.emitComponent(wideProps(0)),
+        emitter.emitComponent(wideProps(1)),
+        emitter.emitFunction(wideArgs(0)),
+        emitter.emitFunction(wideArgs(1)),
+      ];
+      for (final String chunk in chunks) {
+        for (final RegExpMatch match in _objectHashCalls(chunk)) {
+          final int argCount = _positionalArgs(match.group(1)!).length;
+          expect(
+            argCount,
+            lessThanOrEqualTo(20),
+            reason:
+                'Object.hash accepts at most 20 positional arguments; a '
+                'generated mixin calls it with $argCount, which cannot '
+                'compile: ${match.group(0)}',
+          );
+        }
+      }
+    });
+  });
 }
+
+// -----------------------------------------------------------------------------
+// Defect 1 helpers: hashCode emission form + positional-argument counting
+// -----------------------------------------------------------------------------
+
+/// The `hashCode` getter a generated mixin emits, as parsed out of a chunk.
+class _Hash {
+  _Hash({required this.form, required this.args});
+
+  /// Which shape the getter uses: `'hash'` for `Object.hash(...)`, `'hashAll'`
+  /// for `Object.hashAll([...])`, `'runtimeType'` for the empty-field case
+  /// (`int get hashCode => runtimeType.hashCode;`).
+  final String form;
+
+  /// The positional arguments (or list elements) the hash call passes, in
+  /// declaration order; empty for the `'runtimeType'` form.
+  final List<String> args;
+}
+
+/// Extracts the `hashCode` getter of the mixin `mixin _$<mixinName> {` in
+/// [chunk] and reports which hash form it uses and the arguments it passes.
+///
+/// [mixinName] is the generated mixin's name as the emitter spells it, the
+/// `$`-prefixed form the props class mixes in (`$WideProps` for
+/// `mixin _$WideProps {`); the emitted declaration carries the `_$` prefix, so
+/// the lookup accepts the name with or without it.
+///
+/// The getter is the text from `int get hashCode =>` up to the `;` that closes
+/// it at depth 0, whitespace-collapsed so a call the emitter wraps across
+/// lines parses like a single-line one. The emitter writes exactly one such
+/// getter per mixin, so the mixin name scopes the lookup when a chunk carries
+/// several (a nested props class emits its own mixin).
+_Hash _hashOf(String chunk, String mixinName) {
+  final String declaration = mixinName.startsWith(r'_$')
+      ? 'mixin $mixinName {'
+      : 'mixin _$mixinName {';
+  final int mixinStart = chunk.indexOf(declaration);
+  expect(
+    mixinStart,
+    greaterThanOrEqualTo(0),
+    reason: 'the chunk emits no "$declaration":\n$chunk',
+  );
+  final int getterStart = chunk.indexOf('int get hashCode =>', mixinStart);
+  expect(
+    getterStart,
+    greaterThanOrEqualTo(0),
+    reason:
+        'the mixin $mixinName emits no "int get hashCode =>" getter:\n'
+        '${_mixinRegion(chunk, mixinStart)}',
+  );
+  final String body = _upToStatementEnd(
+    chunk,
+    getterStart + 'int get hashCode =>'.length,
+  ).replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (body.startsWith('Object.hashAll(')) {
+    final int open = body.indexOf('[');
+    final int close = body.lastIndexOf(']');
+    expect(
+      open,
+      greaterThan(-1),
+      reason:
+          'Object.hashAll must be called with a list literal: "$body" (the '
+          'typed <Object?>[ ... ] spelling, like the single-field case)',
+    );
+    expect(
+      close,
+      greaterThan(open),
+      reason: 'the Object.hashAll list literal is unclosed: "$body"',
+    );
+    return _Hash(
+      form: 'hashAll',
+      args: _positionalArgs(body.substring(open + 1, close)),
+    );
+  }
+  if (body.startsWith('Object.hash(')) {
+    final int close = body.lastIndexOf(')');
+    expect(
+      close,
+      greaterThan('Object.hash('.length - 1),
+      reason: 'the Object.hash call is unclosed: "$body"',
+    );
+    return _Hash(
+      form: 'hash',
+      args: _positionalArgs(body.substring('Object.hash('.length, close)),
+    );
+  }
+  if (body == 'runtimeType.hashCode') {
+    return _Hash(form: 'runtimeType', args: const <String>[]);
+  }
+  if (body == '0') {
+    fail(
+      'the hashCode getter of $mixinName hashes to the constant 0; the '
+      'empty-field case must keep the runtimeType.hashCode spelling',
+    );
+  }
+  fail(
+    'the hashCode getter of $mixinName is neither Object.hash(...), '
+    'Object.hashAll([...]), nor runtimeType.hashCode: "$body"',
+  );
+}
+
+/// The mixin body from [mixinStart] through its closing brace, for failure
+/// messages. Returns the remainder of [chunk] when no brace follows, so a
+/// malformed chunk reports text rather than tripping the bracket scanner.
+String _mixinRegion(String chunk, int mixinStart) {
+  final int open = chunk.indexOf('{', mixinStart);
+  if (open == -1) return chunk.substring(mixinStart.clamp(0, chunk.length));
+  return _bracedBlock(chunk, open);
+}
+
+/// The text from [start] up to the depth-0 `;` that closes the statement.
+String _upToStatementEnd(String chunk, int start) {
+  final StringBuffer out = StringBuffer();
+  int depth = 0;
+  for (int i = start; i < chunk.length; i++) {
+    final String ch = chunk[i];
+    if (ch == '(' || ch == '[' || ch == '{') {
+      depth++;
+    } else if (ch == ')' || ch == ']' || ch == '}') {
+      depth--;
+    } else if (ch == ';' && depth == 0) {
+      break;
+    }
+    out.write(ch);
+  }
+  return out.toString();
+}
+
+/// Splits a call's argument text into its positional arguments: commas at
+/// nesting depth 0 separate them, trailing commas and whitespace runs are
+/// dropped, and inner whitespace is collapsed so a call the emitter wraps
+/// across lines compares like a single-line one.
+List<String> _positionalArgs(String arguments) {
+  final String flat = arguments.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (flat.isEmpty) return <String>[];
+  final List<String> parts = <String>[];
+  final StringBuffer current = StringBuffer();
+  int depth = 0;
+  for (int i = 0; i < flat.length; i++) {
+    final String ch = flat[i];
+    if (ch == '(' || ch == '[' || ch == '{') {
+      depth++;
+    } else if (ch == ')' || ch == ']' || ch == '}') {
+      depth--;
+    }
+    if (ch == ',' && depth == 0) {
+      parts.add(current.toString().trim());
+      current.clear();
+      continue;
+    }
+    current.write(ch);
+  }
+  parts.add(current.toString().trim());
+  return parts.where((String part) => part.isNotEmpty).toList();
+}
+
+/// The `Object.hash(...)` calls in [chunk] (the `Object.hashAll` spelling is
+/// excluded: it takes a single iterable argument and cannot overflow).
+Iterable<RegExpMatch> _objectHashCalls(String chunk) =>
+    RegExp(r'Object\.hash\(([^;]*?)\s*\)', dotAll: true).allMatches(chunk);
 
 // -----------------------------------------------------------------------------
 // Read-pinning helpers (A2UIGEN_ISSUE nested numberList / any / optional lists)
@@ -3907,3 +4704,282 @@ void _expectPresenceAwareList(
   );
   _expectStages(read, decode);
 }
+
+// -----------------------------------------------------------------------------
+// Defect 2 helpers: single-nested sub-decoder shape + type check
+// -----------------------------------------------------------------------------
+
+/// The single top-level function [name] emitted in [chunk], split into its
+/// declared return type, its parameter list, its body, and a signature string
+/// for failure messages.
+///
+/// Pinning the *parameter list* rather than one exact line keeps the Defect 2
+/// assertions about the declared type (`Object?`) formatting-insensitive while
+/// still failing the map-typed spelling: the emitter writes exactly one line
+/// `<Type> <name>(<params>) {` per function, and the body is everything between
+/// the brace that opens it and the brace that closes it.
+_Decoder _decoderNamed(String chunk, String name) {
+  final RegExp pattern = RegExp(
+    r'[ \t]*([^\n(]*?)\b' + RegExp.escape(name) + r'\(([^)\n]*)\)\s*\{',
+  );
+  final Match? match = pattern.firstMatch(chunk);
+  expect(
+    match,
+    isNotNull,
+    reason: 'the chunk emits no "$name" function with a braced body:\n$chunk',
+  );
+  final Match found = match!;
+  // The `{` the pattern matched is the match's last character.
+  final int open = found.end - 1;
+  return _Decoder(
+    name: name,
+    returnType: found.group(1)!.trim(),
+    params: found.group(2)!.trim(),
+    body: _bracedBlock(chunk, open),
+  );
+}
+
+/// The text from the brace at [open] through the brace that closes it.
+String _bracedBlock(String source, int open) {
+  expect(source[open], '{', reason: 'the block must start at an opening brace');
+  int depth = 0;
+  for (int i = open; i < source.length; i++) {
+    switch (source[i]) {
+      case '{':
+      case '[':
+      case '(':
+        depth++;
+      case '}':
+      case ']':
+      case ')':
+        depth--;
+        if (depth == 0) return source.substring(open, i + 1);
+    }
+  }
+  throw StateError('unbalanced braces after offset $open');
+}
+
+/// The declared type of the sole parameter in a one-parameter sub-decoder
+/// parameter list such as `Object? value` or `List<Object?> items` (the whole
+/// list, unsplit, when the spelling cannot be read as `<type> <name>`).
+String _parameterType(String params) => _parameterParts(params).$1;
+
+/// The declared name of the sole parameter in a one-parameter sub-decoder
+/// parameter list: the variable the sub-decoder's body must unwrap.
+String _parameterName(String params) => _parameterParts(params).$2;
+
+/// Splits `<type> <name>` into its two halves.
+(String, String) _parameterParts(String params) {
+  final RegExpMatch? match = RegExp(r'^(.*?)\s+([A-Za-z_$][\w$]*)$')
+      .firstMatch(params);
+  return match == null ? (params, params) : (match.group(1)!, match.group(2)!);
+}
+
+/// The name of the map binding the sub-decoder's validated-map arm introduces —
+/// `map` in `case final Map<Object?, Object?> map)`, or the pattern variable of
+/// an `is Map<Object?, Object?> map` test. Fails the test when the body binds no
+/// such map, which is itself the Defect 2 failure.
+String _mapBindingName(String body) {
+  final RegExpMatch? match = RegExp(
+    r'Map<Object\?, Object\?> ([A-Za-z_$][\w$]*)',
+  ).firstMatch(body);
+  expect(
+    match,
+    isNotNull,
+    reason:
+        'the single-nested sub-decoder never binds a Map<Object?, Object?>, '
+        'so it cannot read the fields through a validated map: $body',
+  );
+  return match!.group(1)!;
+}
+
+/// A generated sub-decoder, as emitted into the part file.
+class _Decoder {
+  _Decoder({
+    required this.name,
+    required this.returnType,
+    required this.params,
+    required this.body,
+  });
+
+  /// The function's name (`headerPropsFrom`).
+  final String name;
+
+  /// The declared return type (`HeaderProps?` for a single nested object).
+  final String returnType;
+
+  /// The parameter list as emitted.
+  final String params;
+
+  /// Everything between the braces that open and close the function.
+  final String body;
+
+  /// The signature, for failure messages.
+  String get signature => '$returnType $name($params)';
+
+  /// The signature and body joined: a top-level function declaration, ready to
+  /// splice into a library for the analyzer.
+  String get declaration => '$signature $body';
+}
+
+/// Asserts the generated single-nested sub-decoder and its call site
+/// type-check against the SDK's real accessor signatures — the strongest form
+/// of the Defect 2 contract, and the shape of the user-visible bug: a part file
+/// whose sub-decoder takes `Map<Object?, Object?>?` cannot be called with what
+/// `ComponentProps.value(k)` returns (`Object?`), so the generated code does not
+/// compile.
+///
+/// [decoder] is the extracted sub-decoder (signature plus body, straight out of
+/// the emitted chunk); [call] is the read expression the host decoder emits
+/// (`headerPropsFrom(raw.value('header'))`); [receiver] declares the `raw` the
+/// call reads from — a `ComponentProps` on the component route, a raw
+/// `Map<String, Object?>` on the args route. The generated text is spliced into
+/// [_kDecoderHarnessSource], which mirrors the SDK's `ComponentProps` closely
+/// enough to type the reads (`value(k) -> Object?`, the
+/// `asString`/`asNumber`/`asBoolean`/`unwrap` statics) and declares the props
+/// classes the generated code constructs.
+///
+/// The call sits in `main` rather than a private helper: an unreferenced private
+/// top-level function is itself an `unused_element` WARNING, which would make
+/// this test report a harness artifact as a contract violation. `main` is a
+/// library entry point, so it is never reported unused, and the call is still
+/// type-checked.
+///
+/// The diagnostic filter is deliberately narrow: only the `part_of` directive
+/// family is dropped (a part file's directive is meaningless outside its host
+/// library). Every other error- and warning-severity diagnostic — including
+/// `unused_element`, `unused_local_variable` and the whole type-error family —
+/// still fails the test, so the contract stays "the generated code type-checks".
+Future<void> _expectDecoderTypeChecks({
+  required String decoder,
+  required String call,
+  required String receiver,
+}) async {
+  final String source =
+      '''
+$_kDecoderHarnessSource
+
+$decoder
+
+void main() {
+  $receiver
+  if ($call == null) throw StateError('decoded to null');
+}
+''';
+  final io.Directory temp = io.Directory.systemTemp.createTempSync(
+    'a2ui_emitter_types_',
+  );
+  addTearDown(() => temp.deleteSync(recursive: true));
+  final io.File file = io.File('${temp.path}/synthetic.dart')
+    ..writeAsStringSync(source);
+  final AnalysisContextCollection collection = AnalysisContextCollection(
+    includedPaths: <String>[file.path],
+    resourceProvider: PhysicalResourceProvider.INSTANCE,
+    sdkPath: dartSdkPath(),
+  );
+  final SomeErrorsResult result = await collection
+      .contexts
+      .single
+      .currentSession
+      .getErrors(file.path);
+  final List<Diagnostic> all = (result as ErrorsResult).diagnostics;
+  final List<Diagnostic> blocking = all
+      .where(
+        (Diagnostic d) =>
+            d.severity == Severity.error || d.severity == Severity.warning,
+      )
+      // A `part of` directive is meaningless outside its host library, so the
+      // directive diagnostics it trips are not what this test pins. Nothing
+      // else is dropped: every other error/warning — type errors included —
+      // must be absent.
+      .where(
+        (Diagnostic d) => !d.diagnosticCode.lowerCaseName.contains('part_of'),
+      )
+      .toList();
+  final String report = blocking
+      .map(
+        (Diagnostic d) =>
+            '${d.severity.name} ${d.diagnosticCode.lowerCaseName}: '
+            '${d.message}',
+      )
+      .join('\n');
+  expect(
+    blocking,
+    isEmpty,
+    reason:
+        'the generated nested sub-decoder and its call site must compile '
+        'against ComponentProps.value -> Object? (A2UIGEN_ISSUE Defect 2). '
+        'Diagnostics:\n$report\nSpliced source:\n$source',
+  );
+}
+
+/// The harness [_expectDecoderTypeChecks] analyzes: the SDK surface a generated
+/// decoder reads, plus the props classes it constructs.
+///
+/// The props classes take `Object?` parameters on purpose: which static read a
+/// scalar uses (and whether a `?? <zero>` fallback trails it) is a different
+/// contract, pinned by the per-kind groups above. Declaring the constructor
+/// loosely keeps this test about the one thing Defect 2 is about — the
+/// sub-decoder's parameter type against the value the caller passes in.
+const String _kDecoderHarnessSource = r'''
+class ResolvedValue {
+  const ResolvedValue(this.value);
+
+  final Object? value;
+}
+
+class ComponentProps {
+  const ComponentProps(this._values);
+
+  final Map<String, Object?> _values;
+
+  Object? value(String key) => _values[key];
+
+  List<Object?> list(String key) {
+    final Object? items = _values[key];
+    return items is List<Object?> ? items : const <Object?>[];
+  }
+
+  static String? asString(Object? value) => value is String ? value : null;
+
+  static num? asNumber(Object? value) =>
+      value is num ? value : asNumber(unwrap(value));
+
+  static bool? asBoolean(Object? value) =>
+      value is bool ? value : asBoolean(unwrap(value));
+
+  static Object? unwrap(Object? value) =>
+      value is ResolvedValue ? unwrap(value.value) : value;
+}
+
+enum TextAlign {
+  left('left'),
+  right('right');
+
+  const TextAlign(this.wire);
+
+  final String wire;
+
+  String toJson() => wire;
+
+  static TextAlign? fromJson(String? value) => switch (value) {
+    'left' => TextAlign.left,
+    'right' => TextAlign.right,
+    _ => null,
+  };
+}
+
+abstract class HeaderProps {
+  const HeaderProps();
+}
+
+class _HeaderProps implements HeaderProps {
+  const _HeaderProps({
+    Object? title,
+    Object? flag,
+    Object? align,
+    Object? labels,
+    Object? values,
+  });
+}
+''';

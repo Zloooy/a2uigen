@@ -315,12 +315,18 @@ class CodeEmitter {
         lines.add('  int get hashCode => Object.hashAll(<Object?>[');
         lines.add('      ${fields.single.name},');
         lines.add('    ]);');
-      } else {
+      } else if (fields.length <= 20) {
         lines.add('  int get hashCode => Object.hash(');
         lines.add(
           '${fields.map((PropFieldEntry f) => f.name).join(',\n      ')},',
         );
         lines.add('    );');
+      } else {
+        lines.add('  int get hashCode => Object.hashAll(<Object?>[');
+        lines.add(
+          fields.map((PropFieldEntry f) => '      ${f.name},').join('\n'),
+        );
+        lines.add('    ]);');
       }
     }
     lines.add('');
@@ -438,12 +444,18 @@ class CodeEmitter {
         lines.add('  int get hashCode => Object.hashAll(<Object?>[');
         lines.add('      ${fields.single.name},');
         lines.add('    ]);');
-      } else {
+      } else if (fields.length <= 20) {
         lines.add('  int get hashCode => Object.hash(');
         lines.add(
           '${fields.map((PropFieldEntry f) => f.name).join(',\n      ')},',
         );
         lines.add('    );');
+      } else {
+        lines.add('  int get hashCode => Object.hashAll(<Object?>[');
+        lines.add(
+          fields.map((PropFieldEntry f) => '      ${f.name},').join('\n'),
+        );
+        lines.add('    ]);');
       }
     }
     lines.add('');
@@ -1269,8 +1281,9 @@ class CodeEmitter {
   /// gets `<camelOfNested>ListFrom(List<Object?> items)`, mapping each item map to
   /// a nested props *instance* through the generated concrete class `_<Nested>`'s
   /// constructor; a `nestedProps` field gets
-  /// `&lt;camelOfNested&gt;From(Map&lt;Object?, Object?&gt;? map)` with the same
-  /// literal field recipes (null map → null).
+  /// `<camelOfNested>From(Object? value)`: unwraps the runtime value
+  /// `raw.value(...)` returns, then decodes only when the unwrapped value is a
+  /// `Map<Object?, Object?>` (null / non-map → null).
   String _emitNestedDecoder(PropFieldEntry field) {
     final PropsModel nested = field.nested!;
     final String camel = _lowerFirst(nested.propsClassName);
@@ -1289,14 +1302,15 @@ class CodeEmitter {
       ]);
     } else {
       lines.addAll(<String>[
-        '${nested.propsClassName}? ${camel}From(Map<Object?, Object?>? map) {',
-        '  if (map == null) return null;',
-        '  return $concrete(',
+        '${nested.propsClassName}? ${camel}From(Object? value) {',
+        '  if (ComponentProps.unwrap(value) case final '
+            'Map<Object?, Object?> map) {',
+        '    return $concrete(',
       ]);
     }
     final String indent = field.kind == PropFieldKind.arrayOfNestedProps
         ? '          '
-        : '    ';
+        : '      ';
     for (final PropFieldEntry inner in nested.fields) {
       lines.add(
         '$indent${inner.name}: ${_nestedReadExpression(nested, inner)},',
@@ -1305,7 +1319,7 @@ class CodeEmitter {
     if (field.kind == PropFieldKind.arrayOfNestedProps) {
       lines.addAll(<String>['      ),', '  ];', '}']);
     } else {
-      lines.addAll(<String>['  );', '}']);
+      lines.addAll(<String>['    );', '  }', '  return null;', '}']);
     }
     return lines.join('\n');
   }

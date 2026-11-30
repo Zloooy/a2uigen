@@ -2,6 +2,22 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.3.1
+
+### Fixed
+- Single `nestedProps` field decoders now accept `Object?` (the value returned
+  by `ComponentProps.value(...)`), unwrap bindings via `ComponentProps.unwrap`,
+  and return `null` unless the unwrapped value is a `Map<Object?, Object?>`
+  before decoding fields from the validated map. This fixes the
+  `Object?`-to-`Map<Object?, Object?>?` compile error for single nested props
+  objects; call sites remain `...From(raw.value('field'))` and array-of-nested
+  props decoding is unchanged.
+- Generated props/args mixin `hashCode` emission is now count-based: 0 fields
+  => `runtimeType.hashCode`, 1 field => `Object.hashAll([f])`, 2-20 fields =>
+  `Object.hash(...)`, and more than 20 fields => `Object.hashAll([...])`. This
+  fixes the `Object.hash` positional-argument overflow compile error for models
+  with 21+ fields. Structural `==` semantics are unchanged.
+
 ## 0.2.0
 
 ### Fixed

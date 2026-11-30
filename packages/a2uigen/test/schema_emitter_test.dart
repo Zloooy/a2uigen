@@ -1760,72 +1760,61 @@ void main() {
       });
     });
 
-    test(
-      'a nested props class emits a bindable object union when opted in '
-      '(A2UIGEN_ISSUE #2)',
-      () {
-        final Map<String, Object?> schema = emit(
-          fieldKindLibrary,
-          'BindableNestedComponent',
-        );
-        final Map<String, Object?> header = property(schema, 'header');
-        final List<Object?> members = header['oneOf']! as List<Object?>;
-        expect(members, hasLength(3));
-        expectSchema(members[0]! as Map<String, Object?>, <String, Object?>{
-          'type': 'object',
-          'properties': <String, Object?>{
-            'title': <String, Object?>{
-              ...dynamicString(),
-              'description': 'The title',
-            },
-            'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+    test('a nested props class emits a bindable object union when opted in '
+        '(A2UIGEN_ISSUE #2)', () {
+      final Map<String, Object?> schema = emit(
+        fieldKindLibrary,
+        'BindableNestedComponent',
+      );
+      final Map<String, Object?> header = property(schema, 'header');
+      final List<Object?> members = header['oneOf']! as List<Object?>;
+      expect(members, hasLength(3));
+      expectSchema(members[0]! as Map<String, Object?>, <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'title': <String, Object?>{
+            ...dynamicString(),
+            'description': 'The title',
           },
-          'required': <Object?>['title'],
-        });
-        expectSchema(members[1]! as Map<String, Object?>, binding());
-        expectSchema(members[2]! as Map<String, Object?>, call());
-        expect(header['description'], 'The header row');
-      },
-    );
+          'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+        },
+        'required': <Object?>['title'],
+      });
+      expectSchema(members[1]! as Map<String, Object?>, binding());
+      expectSchema(members[2]! as Map<String, Object?>, call());
+      expect(header['description'], 'The header row');
+    });
 
-    test(
-      'List<NestedProps> emits a bindable array union when opted in '
-      '(A2UIGEN_ISSUE #2)',
-      () {
-        final Map<String, Object?> schema = emit(
-          fieldKindLibrary,
-          'BindableNestedComponent',
-        );
-        final Map<String, Object?> tabs = property(schema, 'tabs');
-        final List<Object?> members = tabs['oneOf']! as List<Object?>;
-        expect(members, hasLength(3));
-        final Map<String, Object?> array =
-            members[0]! as Map<String, Object?>;
-        expect(array['type'], 'array');
-        expectSchema(members[1]! as Map<String, Object?>, binding());
-        expectSchema(members[2]! as Map<String, Object?>, call());
-        final List<Object?> itemMembers =
-            (array['items']! as Map<String, Object?>)['oneOf']!
-                as List<Object?>;
-        expect(itemMembers, hasLength(3));
-        expectSchema(
-          itemMembers[0]! as Map<String, Object?>,
-          <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              'title': <String, Object?>{
-                ...dynamicString(),
-                'description': 'The title',
-              },
-              'span': <String, Object?>{...dynamicNumber(), 'default': 1},
-            },
-            'required': <Object?>['title'],
+    test('List<NestedProps> emits a bindable array union when opted in '
+        '(A2UIGEN_ISSUE #2)', () {
+      final Map<String, Object?> schema = emit(
+        fieldKindLibrary,
+        'BindableNestedComponent',
+      );
+      final Map<String, Object?> tabs = property(schema, 'tabs');
+      final List<Object?> members = tabs['oneOf']! as List<Object?>;
+      expect(members, hasLength(3));
+      final Map<String, Object?> array = members[0]! as Map<String, Object?>;
+      expect(array['type'], 'array');
+      expectSchema(members[1]! as Map<String, Object?>, binding());
+      expectSchema(members[2]! as Map<String, Object?>, call());
+      final List<Object?> itemMembers =
+          (array['items']! as Map<String, Object?>)['oneOf']! as List<Object?>;
+      expect(itemMembers, hasLength(3));
+      expectSchema(itemMembers[0]! as Map<String, Object?>, <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'title': <String, Object?>{
+            ...dynamicString(),
+            'description': 'The title',
           },
-        );
-        expectSchema(itemMembers[1]! as Map<String, Object?>, binding());
-        expectSchema(itemMembers[2]! as Map<String, Object?>, call());
-      },
-    );
+          'span': <String, Object?>{...dynamicNumber(), 'default': 1},
+        },
+        'required': <Object?>['title'],
+      });
+      expectSchema(itemMembers[1]! as Map<String, Object?>, binding());
+      expectSchema(itemMembers[2]! as Map<String, Object?>, call());
+    });
   });
 
   group('description and default passthrough', () {
@@ -2055,29 +2044,40 @@ void main() {
         PropFieldKind.arrayOfNestedProps,
       ]) {
         final Map<String, Object?> schema = SchemaEmitter().emit(host(kind));
-        final String hostName =
-            kind == PropFieldKind.nestedProps ? 'chart' : 'charts';
+        final String hostName = kind == PropFieldKind.nestedProps
+            ? 'chart'
+            : 'charts';
         Map<String, Object?> nestedObject = property(schema, hostName);
         if (kind == PropFieldKind.arrayOfNestedProps) {
           expect(nestedObject['type'], 'array');
           nestedObject = nestedObject['items']! as Map<String, Object?>;
         }
-        expectSchema(nestedObject, <String, Object?>{
-          'type': 'object',
-          'properties': <String, Object?>{
-            'values': property(topLevel, 'values'),
-            'levels': property(topLevel, 'levels'),
+        expectSchema(
+          nestedObject,
+          <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'values': property(topLevel, 'values'),
+              'levels': property(topLevel, 'levels'),
+            },
+            'required': <Object?>['values'],
           },
-          'required': <Object?>['values'],
-        }, reason:
-            'the nested object carries the nested model\'s fields, with no '
-            'component discriminator and no weight');
-        final Map<String, Object?> nestedValues =
-            property(nestedObject, 'values');
-        expectSchema(nestedValues, property(topLevel, 'values'), reason:
-            'a numberList nested inside props emits the SAME bindable array '
-            'union as the same field at the top level: oneOf of an array of '
-            'bare DynamicNumber items, a DataBinding and a FunctionCall');
+          reason:
+              'the nested object carries the nested model\'s fields, with no '
+              'component discriminator and no weight',
+        );
+        final Map<String, Object?> nestedValues = property(
+          nestedObject,
+          'values',
+        );
+        expectSchema(
+          nestedValues,
+          property(topLevel, 'values'),
+          reason:
+              'a numberList nested inside props emits the SAME bindable array '
+              'union as the same field at the top level: oneOf of an array of '
+              'bare DynamicNumber items, a DataBinding and a FunctionCall',
+        );
         expect(
           nestedValues['oneOf']! as List<Object?>,
           topMembers,
