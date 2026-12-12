@@ -357,6 +357,36 @@ String _externalRef(String ref) {
   return hash == -1 ? ref : 'common_types.json${ref.substring(hash)}';
 }
 
+/// The message expression one enum field's unknown-wire check carries: the raw
+/// wire local is concatenated into the message, never the decoded enum. Step 5
+/// (П11) changes how the check fails, not what it says.
+String _enumWireMessage(String label, String wireLocal, String enumType) =>
+    "'$label: ' + $wireLocal + ' is not a $enumType value'";
+
+/// The release-safe hard fail Step 5 (П11) pins: `throw FormatException(<message>)`
+/// (FormatException is this package's bad data exception). Whitespace-tolerant
+/// around the parentheses, the trailing comma, and the `+` operands, so dart
+/// format may wrap the statement either way. Mirrors the helper of the same shape
+/// in `code_emitter_test.dart`.
+RegExp _enumHardFail(
+  String label,
+  String wireLocal,
+  String enumType,
+) => RegExp(
+      'throw\\s+FormatException\\(\\s*'
+      "'${RegExp.escape('$label: ')}'\\s*\\+\\s*"
+      '$wireLocal\\s*\\+\\s*'
+      "' ${RegExp.escape('is not a $enumType value')}'"
+      '\\s*,?\\s*\\)\\s*;',
+    );
+
+/// The shape Step 5 (П11) REMOVES: an `assert(...)` statement carrying the enum
+/// unknown-wire message. `[^;]*` cannot cross a statement boundary, so this never
+/// matches a `throw`. An assert is stripped in a release build — the defect.
+RegExp _enumAssertCheck(String enumType) => RegExp(
+      "assert\\([^;]*is not a ${RegExp.escape(enumType)} value'",
+    );
+
 Map<String, Object?>? _lookupDef(String ref, Map<String, Object?> defs) {
   if (!ref.startsWith(r'#/$defs/')) return null;
   final String tail = ref.substring(8);
@@ -652,16 +682,20 @@ mixin _\$AlignArgs {
     });
   });
 
-  // The unknown-wire-value assert in the generated decoder.
+  // The unknown-wire-value check in the generated decoder.
   //
   // These pins are text-level, not executable: this file never runs generated
   // decoder code — every decoder assertion here (and in
   // `code_emitter_test.dart`) is a string from `CodeEmitter.emitFunction` /
-  // `emitComponent`. The executable `throwsA(isA<AssertionError>())` form is
+  // `emitComponent`. The executable `throwsA(isA<FormatException>())` form is
   // the app-side widget test's job; a generator-side executable pin would need
   // a build_runner-generated decoder artifact.
+  //
+  // Step 5 (П11): the check is a release-safe `throw FormatException`, not an
+  // `assert` — an assert is stripped in release, where an unknown present wire
+  // value would silently decode to null.
 
-  group('the unknown-wire-value assert in the generated decoder', () {
+  group('the unknown-wire-value hard fail in the generated decoder', () {
     // The alignText fixture plus a field-level opt-out sibling. The
     // `validate: false` shapes are not in the published canonical stand-ins, so
     // this fixture registers its own canonical-URI file (same shapes
@@ -714,8 +748,8 @@ mixin _\$AlignArgs {
 }
 ''';
 
-    test('a validated enum field carries the unknown-wire assert; an opted-out '
-        'field carries none', () async {
+    test('a validated enum field hard-fails an unknown wire value; an '
+        'opted-out field carries none', () async {
       final LibraryElement library = await resolveSyntheticLibraryWith(
         <SyntheticFile>[
           const SyntheticFile(
@@ -744,22 +778,39 @@ mixin _\$AlignArgs {
       );
       final String decoder = CodeEmitter().emitFunction(model);
 
-      // The validated field: decode through fromJson, then assert non-null
-      // with the pinned message. Executing it needs the compiled decoder.
+      // The validated field: decode through fromJson, then hard-fail an unknown
+      // wire value with the pinned message. Executing it needs the compiled
+      // decoder.
       expect(
         decoder,
         contains("TextAlign.fromJson(raw['align'] as String?)"),
         reason: 'the enum decodes through the hand-written fromJson',
       );
-      expect(decoder, contains('assert('));
+      expect(
+        decoder,
+        contains(_enumHardFail('alignText.align', 'alignWire', 'TextAlign')),
+        reason: 'the unknown-wire check throws — it must survive a release '
+            'build, where an assert is stripped',
+      );
+      expect(
+        decoder,
+        isNot(contains(_enumAssertCheck('TextAlign'))),
+        reason: 'the enum unknown-value check must not ride an assert',
+      );
+      expect(
+        decoder,
+        contains("alignWire != 'null'"),
+        reason: 'the check still fires only on a PRESENT-but-unknown wire '
+            'value; an absent one stays null',
+      );
       expect(
         decoder,
         contains(
-          r"'alignText.align: ' + alignWire + ' is not a TextAlign value'",
+          _enumWireMessage('alignText.align', 'alignWire', 'TextAlign'),
         ),
         reason:
-            'the message is \'<function>.<field>: "<wire>" is not a '
-            '<Enum> value\' — the wire value is the raw string read',
+            'the message is \'<function>.<field>: \' + <wire local> + '
+            '\' is not a <Enum> value\' — the wire value is the raw string read',
       );
 
       // The opted-out field: no check at all — today's fallback is kept.
@@ -770,11 +821,11 @@ mixin _\$AlignArgs {
         ),
         reason: 'the plain recipe survives untouched',
       );
-      // Exactly one enum assert: the validated field's.
+      // Exactly one enum check: the validated field's.
       expect(
         'alignText.align: '.allMatches(decoder).length,
         1,
-        reason: 'exactly one enum assert: the validated field\'s',
+        reason: 'exactly one enum check: the validated field\'s',
       );
     });
   });

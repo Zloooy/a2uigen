@@ -531,6 +531,106 @@ class A2uiGenProp {
 }
 ''';
 
+/// The `CallContract` stand-in, declared in the canonical annotation library the
+/// way `lib/src/annotations.dart` ships it (Step 1 of the `@call` whitelist
+/// contract): the **closed const set** carrying one prop's value-form axis —
+/// literal / `@path` binding / `@call` — plus whether a call shape stays closed.
+///
+/// Splice into a canonical-URI stand-in file beside an `A2uiGenProp` that carries
+/// the `calls:` / `contract:` keys, and export it from that file's barrel so a
+/// fixture host can spell `contract: CallContract.callOnly`.
+const String a2uiCallContractStandIn = '''
+abstract final class CallContract {
+  const CallContract({
+    required this.allowLiteral,
+    required this.allowBinding,
+    required this.allowCall,
+    this.additionalProperties = true,
+  });
+
+  final bool allowLiteral;
+  final bool allowBinding;
+  final bool allowCall;
+  final bool additionalProperties;
+
+  static const CallContract callOnly = CallContract(
+    allowLiteral: false,
+    allowBinding: false,
+    allowCall: true,
+    additionalProperties: false,
+  );
+  static const CallContract literalOrCall = CallContract(
+    allowLiteral: true,
+    allowBinding: false,
+    allowCall: true,
+  );
+  static const CallContract dynamicValue = CallContract(
+    allowLiteral: true,
+    allowBinding: true,
+    allowCall: true,
+  );
+  static const CallContract literalOnly = CallContract(
+    allowLiteral: true,
+    allowBinding: false,
+    allowCall: false,
+  );
+}
+''';
+
+/// The `ActionContract` stand-in, declared in the canonical annotation library
+/// the way `lib/src/annotations.dart` ships it (Step 2 of the `@call` whitelist
+/// contract): the **closed const set** for the separate **action axis** — which
+/// branches an `@A2uiGenAction` prop's Action schema may carry.
+///
+/// It is deliberately NOT folded into [a2uiCallContractStandIn]: `CallContract`
+/// is a prop's value-form axis (literal / `@path` binding / `@call`), this is the
+/// action's payload-branch axis (event / functionCall). The two stay orthogonal,
+/// as does `@A2uiGenWritable`.
+///
+/// Splice into every canonical-URI stand-in file that carries
+/// [a2uiGenActionContractStandIn] (the widened `A2uiGenAction` below refers to it)
+/// and export it from that file's barrel.
+const String a2uiActionContractStandIn = '''
+abstract final class ActionContract {
+  const ActionContract({
+    required this.allowEvent,
+    required this.allowFunctionCall,
+  });
+
+  final bool allowEvent;
+  final bool allowFunctionCall;
+
+  /// The current behaviour: the published Action union, both branches.
+  static const ActionContract any = ActionContract(
+    allowEvent: true,
+    allowFunctionCall: true,
+  );
+
+  /// An action that fires an event and cannot carry a function call.
+  static const ActionContract eventOnly = ActionContract(
+    allowEvent: true,
+    allowFunctionCall: false,
+  );
+}
+''';
+
+/// The `A2uiGenAction` marker stand-in **widened** to carry the action-contract
+/// axis (Step 2): `@A2uiGenAction(contract: ActionContract.eventOnly)`.
+///
+/// `contract` defaults to null — "no explicit contract", which keeps the
+/// published two-branch Action union. The widening is purely additive, so every
+/// existing bare `@A2uiGenAction()` spelling is unaffected.
+///
+/// Placing `contract` on the action marker (rather than on `A2uiGenProp`) makes
+/// the "eventOnly on a non-action prop" misuse **structurally impossible**: there
+/// is nowhere to spell it.
+const String a2uiGenActionContractStandIn = '''
+class A2uiGenAction {
+  final ActionContract? contract;
+  const A2uiGenAction({this.contract});
+}
+''';
+
 // -----------------------------------------------------------------------------
 // Canonical-URI annotation stand-ins
 // -----------------------------------------------------------------------------
@@ -543,6 +643,7 @@ class A2uiGenProp {
 /// Use with [resolveSyntheticLibraryWith] as
 /// `SyntheticFile(kA2uiAnnotationCanonicalUri, kCanonicalAnnotationStandIns)`.
 const String kCanonicalAnnotationStandIns = '''
+$a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -639,9 +740,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;
@@ -714,6 +813,7 @@ enum AllowedCallers {
 ///
 /// Use with [resolveConstEvalHostWithCanonicalAnnotations].
 const String kCanonicalAnnotationStandInsConstEvalWidened = '''
+$a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -810,9 +910,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;
@@ -883,6 +981,7 @@ enum AllowedCallers {
 /// `A2uiGenComponent` and `A2uiGenFunction` stay const-constructible: their constant
 /// route has no AST fallback for a null constant.
 const String kCanonicalAnnotationStandInsConstEvalAstRoute = '''
+$a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -983,9 +1082,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;
@@ -1475,6 +1572,8 @@ resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefsAndObjectCarrier(
 /// omits those two enums, so the host's declarations are the only ones in
 /// scope. Every other marker keeps the published shape.
 const String kCanonicalAnnotationStandInsWithoutCoreEnums = '''
+$a2uiActionContractStandIn
+$a2uiCallContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -1491,6 +1590,11 @@ class A2uiGenProp {
   final String? type;
   final bool? validate;
   final bool bindable;
+  // Step 1 (mirrors the published package:a2uigen_annotation A2uiGenProp): the
+  // `@call` whitelist (`calls:`) plus the value-form axis (`contract:`). Both
+  // null (the default) keep the kind's own shape.
+  final List<FunctionSpec>? calls;
+  final CallContract? contract;
   const A2uiGenProp({
     this.description,
     this.defaultValue,
@@ -1503,6 +1607,8 @@ class A2uiGenProp {
     this.type,
     this.validate,
     this.bindable = false,
+    this.calls,
+    this.contract,
   });
 }
 
@@ -1571,9 +1677,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;
@@ -1625,6 +1729,7 @@ const String kCanonicalAnnotationBarrelWithoutCoreEnums = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
     show
+        ActionContract,
         A2uiGenAction,
         A2uiGenCatalog,
         A2uiGenChild,
@@ -1635,6 +1740,7 @@ export 'src/annotations.dart'
         A2uiGenProps,
         A2uiGenRef,
         A2uiGenWritable,
+        CallContract,
         ComponentSpec,
         FunctionSpec;
 ''';
@@ -1673,6 +1779,7 @@ Future<LibraryElement> resolveHostWithCanonicalAnnotationsWithoutCoreEnums(
 /// from those two classes.
 const String kValidateCarryingAnnotationStandIns =
     '''
+$a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -1730,9 +1837,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;
@@ -1831,6 +1936,7 @@ Future<LibraryElement> resolveValidateHostWithCanonicalAnnotations(
 /// [kCanonicalAnnotationStandInsWithoutCoreEnums]).
 const String kValidateCarryingAnnotationStandInsWithoutCoreEnums =
     '''
+$a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -1888,9 +1994,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;
@@ -1958,6 +2062,67 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
+/// The Step 3 AST-fold-trigger annotation stand-ins:
+/// [kCanonicalAnnotationStandInsWithoutCoreEnums] with the **`A2uiGenProp`
+/// constructor made non-`const`** — the same trick
+/// `kCanonicalAnnotationStandInsUnresolvableConsts` plays on
+/// `A2uiGenComponent` / `A2uiGenFunction`.
+///
+/// It is the only way this harness reaches `annotation_reader.dart`'s AST
+/// fallback `PropAnnotation` (the `else if (propArgsFor() case ...)` branch):
+/// that branch requires `computeConstantValue()` to be null on the marker while
+/// the canonical URI checker still matches. Under the fully-resolved
+/// canonical-URI harness every `@A2uiGenProp` folds, so the constant route is
+/// always taken and the fallback `PropAnnotation` — which sets neither
+/// `calls:` nor `contract:` — is built by no other test.
+///
+/// Only the constructor's `const` keyword changes; every field (including
+/// `calls`/`contract`) keeps the published shape, so an AST-route fixture spells
+/// its arguments exactly as the constant-route fixtures do.
+final String kCanonicalAnnotationStandInsUnresolvablePropConst =
+    kCanonicalAnnotationStandInsWithoutCoreEnums.replaceFirst(
+      '  const A2uiGenProp({',
+      '  A2uiGenProp({',
+    );
+
+/// Resolves an **AST-route** host: the canonical stand-ins that carry the
+/// `@call` whitelist surface, with `A2uiGenProp`'s constructor made non-`const`
+/// ([kCanonicalAnnotationStandInsUnresolvablePropConst]) so every
+/// `@A2uiGenProp(...)` application is an unresolvable constant and the reader
+/// must fold its arguments off the declaration AST. The host declares the two
+/// `a2ui_core` enums itself and the trusted core file supplies the refs, the
+/// `NodeAction` typedef and the `$`-bases.
+Future<LibraryElement> resolveAstFoldPropsHost(
+  String hostSource, {
+  required String hostUri,
+  List<SyntheticFile> extraFiles = const <SyntheticFile>[],
+}) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        kCanonicalAnnotationStandInsUnresolvablePropConst,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        kCanonicalAnnotationBarrelWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiCoreUri,
+        '$kA2uiCoreRefStandIns\n$a2uiBaseStandIns\n$kA2uiCoreObjectCarrierStandIn',
+      ),
+      ...extraFiles,
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
+  );
+}
+
 /// The twelve same-named stand-ins declared under a FOREIGN URI
 /// ([kForeignAnnotationUri]) — the negative-test fixture. A same-named
 /// annotation declared here must NOT match the canonical URL checkers.
@@ -1972,6 +2137,7 @@ const String kForeignAnnotationStandIns = kCanonicalAnnotationStandIns;
 /// resolves and the URL checker still matches — the only legitimate AST-fold
 /// trigger.
 const String kCanonicalAnnotationStandInsUnresolvableConsts = '''
+$a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
 }
@@ -2071,9 +2237,7 @@ class A2uiGenChildList {
   const A2uiGenChildList();
 }
 
-class A2uiGenAction {
-  const A2uiGenAction();
-}
+$a2uiGenActionContractStandIn
 
 class A2uiGenRef {
   final String _ref;

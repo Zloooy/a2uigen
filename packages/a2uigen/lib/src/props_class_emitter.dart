@@ -1328,9 +1328,11 @@ Object? _plainDartObject(DartObject object) {
   if (object.toIntValue() case final int value) return value;
   if (object.toDoubleValue() case final double value) return value;
   if (object.toStringValue() case final String value) return value;
-  if (object.toListValue() case final List<DartObject> list) {
+  final List<DartObject>? listValue = object.toListValue();
+  if (listValue != null) {
     final List<Object?> result = <Object?>[];
-    for (final DartObject element in list) {
+    for (final DartObject? element in listValue) {
+      if (element == null) return _notPlain;
       final Object? plain = _plainDartObject(element);
       if (plain == _notPlain) return _notPlain;
       result.add(plain);

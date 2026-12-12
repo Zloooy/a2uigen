@@ -137,10 +137,11 @@ BadgeProps badgePropsFrom(ComponentProps raw) {
   final BadgeTone? tone = BadgeTone.fromJson(raw.string('tone'));
   assert(tags.length >= 1, 'Badge.tags: expected at least 1 item');
   if (toneWire != 'null') {
-    assert(
-      tone != null,
-      'Badge.tone: ' + toneWire + ' is not a BadgeTone value',
-    );
+    if (tone == null) {
+      throw FormatException(
+        'Badge.tone: ' + toneWire + ' is not a BadgeTone value',
+      );
+    }
   }
   return _BadgeProps(
     tags: raw.list('tags').whereType<String>().toList(),
@@ -601,10 +602,11 @@ LoudBadgeProps loudBadgePropsFrom(ComponentProps raw) {
   final String toneWire = raw.string('tone') ?? 'null';
   final BadgeTone? tone = BadgeTone.fromJson(raw.string('tone'));
   if (toneWire != 'null') {
-    assert(
-      tone != null,
-      'LoudBadge.tone: ' + toneWire + ' is not a BadgeTone value',
-    );
+    if (tone == null) {
+      throw FormatException(
+        'LoudBadge.tone: ' + toneWire + ' is not a BadgeTone value',
+      );
+    }
   }
   return _LoudBadgeProps(
     tags: raw.list('tags').whereType<String>().toList(),

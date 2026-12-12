@@ -18,7 +18,10 @@
 /// Behaviour pinned (do not "fix" it): a non-constant argument folds to `null`
 /// and the key survives; binary expressions are NOT folded on the AST route; a
 /// map literal's non-string key is stringified on the AST route but kept raw on
-/// the constant route; a null `defaultValue` is indistinguishable from an absent
+/// the constant route; a typed map literal off the parsed (unresolved)
+/// declaration AST folds through the map arm (the elements are
+/// `MapLiteralEntry`s) to a `Map<String, Object?>`; a null `defaultValue` is
+/// indistinguishable from an absent
 /// one; an unknown or foreign-class enum member folds to `null` without throwing;
 /// `if`-element truthiness takes the then-branch for any non-null, non-false
 /// condition; the enum wire-value AST fallback folds each member's first foldable
@@ -1042,31 +1045,43 @@ void main() {
   });
 
   group('AST route: _evaluateMapLiteral', () {
-    // Evaluator-confirmed repin: the AST map arm is UNREACHABLE through the
-    // public reader for these fixtures — the fallback reads the DECLARATION
-    // (parsed, unresolved) AST, where `SetOrMapLiteral.isMap` is false, so the
-    // SetOrMapLiteral arm takes the SET branch and `_evaluateMapLiteral` never
-    // runs. This group pins the observable fallback behaviour.
-    test('a map literal folds to the EMPTY Set on the AST route — the map '
-        'arm is unreachable off the parsed (unresolved) declaration AST', () {
+    // Repinned after the const_eval fix: on analyzer 14.x a typed map literal
+    // parsed off the (unresolved) declaration AST reports `isMap:false,
+    // isSet:false`, and `evaluateExpression` now dispatches on the element
+    // shape — a literal whose elements are `MapLiteralEntry`s folds through
+    // the MAP arm (previously it fell through to the set arm and folded the
+    // map as a Set, the bug). This group pins the correct folded Map.
+    test('a map literal folds to a Map<String, Object?> on the AST route — '
+        'a typed literal with MapLiteralEntry elements takes the map arm '
+        'even when isMap and isSet are both false on the parsed AST', () {
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       expect(
         field(model, 'tree').defaultValue,
-        <Object?>{},
+        <String, Object?>{
+          'a': 1,
+          'b': <String, Object?>{'c': true},
+          '1': 'one',
+        },
         reason:
-            'isMap is false on the parsed AST (analyzer ast.dart:53937: '
-            'the resolved kind is never set on a parsed-only unit), so the '
-            'SetOrMapLiteral arm takes _evaluateSetLiteral and the '
-            'MapLiteralEntry elements are skipped by its Expression filter',
+            'the SetOrMapLiteral arm falls through isMap/isSet (both false '
+            'on a parsed-only unit) and takes _evaluateMapLiteral because '
+            'the elements are MapLiteralEntry values; each entry folds key '
+            'and value through evaluateExpression, recursing the nested map',
       );
     });
 
     test('a non-string key is stringified — the key 1 lands under "1"', () {
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       final Object? tree = field(model, 'tree').defaultValue;
-      // Same route as above: the map never folds to a Map off the parsed AST, so
-      // the entry reports the empty Set (repinned to observed behaviour).
-      expect(tree, <Object?>{});
+      // The map arm stringifies every folded key: the int literal 1 becomes
+      // the String '1' (the constant route keeps the raw int key — the split
+      // is pinned in the constant-route group).
+      expect(tree, isA<Map<String, Object?>>());
+      final Map<String, Object?> folded = tree! as Map<String, Object?>;
+      expect(folded['1'], 'one');
+      // The string keys stay verbatim beside the stringified int key.
+      expect(folded['a'], 1);
+      expect(folded['b'], <String, Object?>{'c': true});
     });
   });
 
@@ -1181,21 +1196,27 @@ void main() {
       });
 
       test(
-        'the class-level anyOf map literals fold to empty Sets on the AST '
-        'route — same unreachable map arm as the _evaluateMapLiteral group',
+        'the class-level anyOf map literals fold to Maps on the AST '
+        'route — same MapLiteralEntry dispatch as the _evaluateMapLiteral '
+        'group',
         () {
           final FunctionModel model = readFn(astScalars, 'AstNumberFunction');
-          // Evaluator-confirmed repin: `_readClassAnyOf`'s AST branch folds the
-          // branch literals off the PARSED (unresolved) declaration, where
-          // `SetOrMapLiteral.isMap` is false — so each branch folds through the set
-          // arm to the empty `Set<Object?>`.
+          // Repinned after the const_eval fix: `_readClassAnyOf`'s AST branch
+          // folds the branch literals off the PARSED (unresolved) declaration,
+          // where `SetOrMapLiteral.isMap` is false; the literal's
+          // MapLiteralEntry elements route it through the map arm, so each
+          // branch folds to the verbatim required-branch Map.
           expect(
             model.topAnyOf,
-            <Object?>[<Object?>{}, <Object?>{}],
+            <Object?>[
+              <String, Object?>{'required': <Object?>['min']},
+              <String, Object?>{'required': <Object?>['max']},
+            ],
             reason:
                 '_readClassAnyOf\'s AST branch folds the map literals '
-                'through _evaluateExpression — whose SetOrMapLiteral arm takes '
-                'the set branch on a parsed-only AST (isMap is false)',
+                'through evaluateExpression — whose SetOrMapLiteral arm takes '
+                '_evaluateMapLiteral when the elements are MapLiteralEntry '
+                'values, even with isMap false on a parsed-only AST',
           );
         },
       );

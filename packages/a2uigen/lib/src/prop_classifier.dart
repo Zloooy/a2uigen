@@ -13,6 +13,9 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:collection/collection.dart';
 import 'package:source_gen/source_gen.dart';
 
+import 'package:a2uigen_annotation/annotations.dart'
+    show CallContract, FunctionSpec;
+
 import 'annotation_checkers.dart';
 import 'annotation_reader.dart';
 import 'const_eval.dart';
@@ -163,6 +166,9 @@ class PropClassifier {
     // `false` suppresses, both null → enabled.
     final bool validate =
         (prop?.validate ?? true) && (componentValidate ?? true);
+    final calls = prop?.calls;
+    final contract = prop?.contract;
+    _validateCallWhitelist(propsClass, parameter, calls, contract);
 
     // 1. Explicit marker annotations decide the kind first.
     if (annotations.writable) {
@@ -190,6 +196,8 @@ class PropClassifier {
           type: declaredType,
           validate: validate,
           bindable: prop?.bindable ?? false,
+          calls: calls,
+          contract: contract,
         );
       }
       // A writable STRUCTURAL enum class (A2UIGEN_ISSUE #4): a two-way
@@ -217,6 +225,8 @@ class PropClassifier {
           type: declaredType,
           validate: validate,
           bindable: prop?.bindable ?? false,
+          calls: calls,
+          contract: contract,
         );
       }
       throw unknownType(propsClass, parameter);
@@ -239,6 +249,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     if (annotations.childList) {
@@ -259,6 +271,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     if (annotations.action) {
@@ -279,6 +293,9 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
+        actionContract: annotations.actionContract,
       );
     }
 
@@ -313,6 +330,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     if (_isStringList(type)) {
@@ -332,6 +351,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     if (_isBoolList(type)) {
@@ -353,6 +374,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     if (_isNumberList(type)) {
@@ -377,6 +400,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     if (type case final InterfaceType list when _isListType(list)) {
@@ -400,6 +425,8 @@ class PropClassifier {
           type: declaredType,
           validate: validate,
           bindable: prop?.bindable ?? false,
+          calls: calls,
+          contract: contract,
         );
       }
       final InterfaceElement? nestedClass = propsClassOf(element);
@@ -421,6 +448,8 @@ class PropClassifier {
           type: declaredType,
           validate: validate,
           bindable: prop?.bindable ?? false,
+          calls: calls,
+          contract: contract,
         );
       }
       throw unknownType(propsClass, parameter);
@@ -444,6 +473,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
 
@@ -470,6 +501,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     // 4. The untyped carriers, decided by the declared type's name
@@ -493,6 +526,8 @@ class PropClassifier {
         type: declaredType,
         validate: validate,
         bindable: prop?.bindable ?? false,
+        calls: calls,
+        contract: contract,
       );
     }
     throw unknownType(propsClass, parameter);
@@ -601,6 +636,81 @@ class PropClassifier {
           );
     }
     return a == b;
+  }
+
+  void _validateCallWhitelist(
+    InterfaceElement propsClass,
+    FormalParameterElement parameter,
+    List<FunctionSpec>? calls,
+    CallContract? contract,
+  ) {
+    final String fieldName = parameter.name!;
+    final String propsName = propsClass.name!;
+    // A declared call-allowing contract with no folded calls is the silent-drop
+    // symptom (calls omitted, or the reader failed to fold them). Folding
+    // failures now throw at the reader/const_eval layer, so reaching here with
+    // contract!=null && calls==null means the annotation declared a contract but
+    // no calls list. The empty-list case keeps the existing pinned message below.
+    if (contract != null && contract.allowCall && calls == null) {
+      throw InvalidGenerationSourceError(
+        'Field "$fieldName" of @A2uiGenProps class "$propsName" declares a '
+        'contract that allows @call values but no calls: list was folded '
+        '(calls is null — the annotation may have omitted calls: or the '
+        'reader could not fold it). Declare calls: <FunctionSpec>[...] with '
+        'at least one FunctionSpec.',
+        element: propsClass,
+      );
+    }
+    if (calls == null) {
+      // Neither declared (or a non-call contract with no calls) — nothing to
+      // validate. A present non-call-allowing contract with no calls is
+      // unusual but not the silent-drop case this guard targets.
+      return;
+    }
+    if (calls.isEmpty) {
+      throw InvalidGenerationSourceError(
+        'Field "$fieldName" of @A2uiGenProps class "$propsName" declares an '
+        'empty calls: list: a @call whitelist must name at least one '
+        'FunctionSpec, or omit calls: entirely.',
+        element: propsClass,
+      );
+    }
+    if (contract == null) {
+      throw InvalidGenerationSourceError(
+        'Field "$fieldName" of @A2uiGenProps class "$propsName" declares '
+        'calls: but no contract: a @call whitelist requires an explicit '
+        'CallContract (for example CallContract.callOnly).',
+        element: propsClass,
+      );
+    }
+    if (!contract.allowCall) {
+      throw InvalidGenerationSourceError(
+        'Field "$fieldName" of @A2uiGenProps class "$propsName" declares '
+        'calls: but its contract forbids @call values (allowCall is false): '
+        'use a CallContract that allows calls.',
+        element: propsClass,
+      );
+    }
+    final Set<String> seen = <String>{};
+    for (final FunctionSpec spec in calls) {
+      if (spec.allowedCallers == AllowedCallers.rendererOnly) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" of @A2uiGenProps class "$propsName" declares '
+          'FunctionSpec "${spec.name}" in calls: but its allowedCallers is '
+          'rendererOnly, which is not allowed for a model-authored call prop '
+          '(rendererOnly functions may only be invoked by the renderer).',
+          element: propsClass,
+        );
+      }
+      if (!seen.add(spec.name)) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" of @A2uiGenProps class "$propsName" declares '
+          'duplicate @call name "${spec.name}" in calls: each whitelisted '
+          'function name must appear only once.',
+          element: propsClass,
+        );
+      }
+    }
   }
 
   InvalidGenerationSourceError unknownType(

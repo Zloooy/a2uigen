@@ -10,7 +10,10 @@
 /// declaration nodes come through [ElementReader].
 library;
 
+import 'dart:io' show Directory, File;
+
 import 'package:analyzer/dart/analysis/results.dart';
+import 'package:analyzer/dart/analysis/utilities.dart' show parseString;
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
@@ -18,6 +21,9 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:collection/collection.dart';
 import 'package:meta/meta.dart' show internal;
 import 'package:source_gen/source_gen.dart';
+
+import 'package:a2uigen_annotation/annotations.dart'
+    show ActionContract, CallContract, FunctionSpec;
 
 import 'annotation_checkers.dart';
 import 'const_eval.dart';
@@ -136,6 +142,8 @@ class PropAnnotation {
     this.type,
     this.validate,
     this.bindable = false,
+    this.calls,
+    this.contract,
   });
 
   final String? description;
@@ -156,6 +164,12 @@ class PropAnnotation {
   /// `nestedProps` / `arrayOfNestedProps`. Defaults to false; see
   /// `A2uiGenProp.bindable` for the a2ui_core 0.9.0 caution.
   final bool bindable;
+
+  /// The whitelisted [FunctionSpec]s, or null when absent.
+  final List<FunctionSpec>? calls;
+
+  /// The value-form axis, or null when absent.
+  final CallContract? contract;
 }
 
 /// Which field markers a constructor parameter (or its field) carries.
@@ -167,6 +181,7 @@ class FieldAnnotations {
     required this.child,
     required this.childList,
     required this.action,
+    this.actionContract,
   });
 
   final PropAnnotation? prop;
@@ -174,6 +189,7 @@ class FieldAnnotations {
   final bool child;
   final bool childList;
   final bool action;
+  final ActionContract? actionContract;
 }
 
 /// Reads the A2UI annotations off elements through the canonical-URI checkers
@@ -391,6 +407,10 @@ class AnnotationReader {
     }
 
     final DartObject? propValue = valueOf('A2uiGenProp');
+    final DartObject? actionValue = valueOf('A2uiGenAction');
+    final ActionContract? actionContract = actionContractFromObject(
+      actionValue?.getField('contract'),
+    );
     // Which route folds the passthrough values is decided by the *declared field
     // types* of the annotation class (structural recognition): a typed `oneOf`
     // rides the typed route; typed `format`/`type` fold through the enum folders.
@@ -416,6 +436,25 @@ class AnnotationReader {
       // argument could overwrite a value the constant route read correctly.
       final bool validateFolded =
           propValue?.getField('validate')?.toBoolValue() != null;
+      // `calls:` / `contract:` may be present in source but the constant route can
+      // fail to surface them (e.g. a cross-library/part-file const `FunctionSpec`
+      // list the DartObject facade does not fold reliably) — same class of issue as
+      // `List<A2uiGenRef>`. Consult the AST when the declaration carries the arg and
+      // the constant fold is missing, so the AST fallback can recover it.
+      final bool callsDeclared =
+          _declaresNamed(parameter, 'A2uiGenProp', 'calls') ||
+          (field != null && _declaresNamed(field, 'A2uiGenProp', 'calls'));
+      final bool contractDeclared =
+          _declaresNamed(parameter, 'A2uiGenProp', 'contract') ||
+          (field != null && _declaresNamed(field, 'A2uiGenProp', 'contract'));
+      final bool callsConstMissing =
+          propValue == null ||
+          propValue.getField('calls') == null ||
+          propValue.getField('calls')!.isNull;
+      final bool contractConstMissing =
+          propValue == null ||
+          propValue.getField('contract') == null ||
+          propValue.getField('contract')!.isNull;
       final bool consultAst =
           propValue == null ||
           (typedOneOf &&
@@ -424,7 +463,9 @@ class AnnotationReader {
           (!validateFolded &&
               (_declaresNamed(parameter, 'A2uiGenProp', 'validate') ||
                   (field != null &&
-                      _declaresNamed(field, 'A2uiGenProp', 'validate'))));
+                      _declaresNamed(field, 'A2uiGenProp', 'validate')))) ||
+          (callsDeclared && callsConstMissing) ||
+          (contractDeclared && contractConstMissing);
       if (!consultAst) return propArgs = null;
       return propArgs =
           propAnnotationArguments(parameter, evenWhenConstantComputes: true) ??
@@ -473,6 +514,28 @@ class AnnotationReader {
             : propValue.getField('type')?.toStringValue(),
         validate: validate,
         bindable: propValue.getField('bindable')?.toBoolValue() ?? false,
+        calls:
+            functionSpecListFromObject(
+              propValue.getField('calls'),
+              fieldName: parameter.name,
+            ) ??
+            (propArgs == null
+                ? null
+                : _functionSpecListFromExpression(
+                    propArgs.named('calls'),
+                    fieldName: parameter.name,
+                  )),
+        contract:
+            callContractFromObject(
+              propValue.getField('contract'),
+              fieldName: parameter.name,
+            ) ??
+            (propArgs == null
+                ? null
+                : _callContractFromExpression(
+                    propArgs.named('contract'),
+                    fieldName: parameter.name,
+                  )),
       );
     } else if (propArgsFor() case final AnnotationArgs propArgs) {
       prop = PropAnnotation(
@@ -509,6 +572,14 @@ class AnnotationReader {
             : propArgs.fields['type'] as String?,
         validate: validate,
         bindable: propArgs.fields['bindable'] as bool? ?? false,
+        calls: _functionSpecListFromExpression(
+          propArgs.named('calls'),
+          fieldName: parameter.name,
+        ),
+        contract: _callContractFromExpression(
+          propArgs.named('contract'),
+          fieldName: parameter.name,
+        ),
       );
     } else {
       prop = null;
@@ -520,6 +591,7 @@ class AnnotationReader {
       child: matched.contains('A2uiGenChild'),
       childList: matched.contains('A2uiGenChildList'),
       action: matched.contains('A2uiGenAction'),
+      actionContract: actionContract,
     );
   }
 
@@ -1052,12 +1124,12 @@ class AnnotationReader {
     return false;
   }
 
-  /// The declared top-level class named [name] in the props class's library or any
-  /// library it imports/exports; null when not found. Used by the classifier's
-  /// `_enumClassOf` to recover an enum element when a type's element is not an
-  /// [EnumElement] (an unresolved stand-in).
-  InterfaceElement? declaredClass(String name) {
-    final LibraryElement? library = this.library;
+  /// The declared top-level class named [name] in [library] (defaults to the
+  /// props class's library) or any library it imports/exports; null when not
+  /// found. Used by the classifier's `_enumClassOf` to recover an enum element
+  /// when a type's element is not an [EnumElement] (an unresolved stand-in).
+  InterfaceElement? declaredClass(String name, {LibraryElement? library}) {
+    library ??= this.library;
     if (library == null) return null;
     for (final LibraryElement visible in visibleLibraries(library)) {
       final InterfaceElement? klass =
@@ -1205,12 +1277,7 @@ class AnnotationReader {
   /// [_returnTypeFromObject] recognizes the return type. Null when the annotation
   /// omits the argument (callers omit-by-default).
   AllowedCallers? _allowedCallersFromObject(DartObject? object) {
-    if (object == null || object.isNull) return null;
-    final String? member = enumMemberName(object);
-    if (!_typeIsNamed(object.type, 'AllowedCallers')) return null;
-    return AllowedCallers.values
-        .where((AllowedCallers value) => value.name == member)
-        .firstOrNull;
+    return allowedCallersFromObject(object);
   }
 
   /// The [expression] as an [AllowedCallers] on the AST fallback route: the
@@ -1297,5 +1364,905 @@ class AnnotationReader {
       ],
       _ => null,
     };
+  }
+
+  /// Folds a `calls:` list literal on the declaration-AST route.
+  ///
+  /// Each element is a `FunctionSpec` constant reference (for example
+  /// `GreetFunction.spec` or a prefixed/aliased form). Resolution prefers the
+  /// element-resolved constant value and falls back to name-based lookup so an
+  /// unresolved parse (no `.element`) can still recover the spec.
+  List<FunctionSpec>? _functionSpecListFromExpression(
+    Expression? expression, {
+    String? fieldName,
+  }) {
+    if (expression == null) return null;
+    if (expression is! ListLiteral) {
+      final String where = fieldName == null ? '' : ' on field "$fieldName"';
+      throw InvalidGenerationSourceError(
+        '@A2uiGenProp$where declares calls: but the value is not a list literal '
+        'the reader can fold.',
+      );
+    }
+    final List<FunctionSpec> specs = <FunctionSpec>[];
+    for (final CollectionElement element in expression.elements) {
+      if (element is! Expression) {
+        final String where = fieldName == null ? '' : ' on field "$fieldName"';
+        throw InvalidGenerationSourceError(
+          '@A2uiGenProp$where declares a calls: element the reader cannot fold: '
+          'only const FunctionSpec references are allowed.',
+        );
+      }
+      final FunctionSpec? spec = _functionSpecFromExpression(
+        element,
+        fieldName: fieldName,
+      );
+      if (spec == null) {
+        final String where = fieldName == null ? '' : ' on field "$fieldName"';
+        throw InvalidGenerationSourceError(
+          '@A2uiGenProp$where declares a calls: entry the reader cannot fold: '
+          'expected a const FunctionSpec reference (e.g. SomeFunction.spec).',
+        );
+      }
+      specs.add(spec);
+    }
+    return specs;
+  }
+
+  FunctionSpec? _functionSpecFromFieldElement(
+    FieldElement field, {
+    String? fieldName,
+    int depth = 0,
+  }) {
+    if (depth > 6) return null;
+    // 1) Constant value (works when the analyzer can fold it).
+    final DartObject? fieldValue = field.computeConstantValue();
+    final FunctionSpec? folded =
+        functionSpecFromObject(fieldValue, fieldName: fieldName);
+    if (folded != null) return folded;
+
+    // 2) Constant value unavailable (cross-library/part-file fold limitation):
+    // fall back to the field's AST initializer.
+    final AstNode? node = _reader.declarationNode(field);
+    if (node is! VariableDeclaration) return null;
+    final Expression? initializer = node.initializer;
+    if (initializer == null) return null;
+
+    // Direct `const FunctionSpec('name', <...>{...})` construction.
+    final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+      initializer,
+      fieldName: fieldName,
+    );
+    if (fromCtor != null) return fromCtor;
+
+    // Alias reference (`= Other.spec` / `= $Base.spec` / `= prefix.Base.spec`):
+    // resolve recursively, preferring the field's own library for name lookup.
+    final FunctionSpec? aliased = _functionSpecFromExpression(
+      initializer,
+      fieldName: fieldName,
+      depth: depth + 1,
+      contextLibrary: field.library,
+    );
+    if (aliased != null) return aliased;
+
+    // Fallback for part-file classes not found by getClass(): resolve the
+    // target class name from the enclosing class's type hierarchy.
+    final ({String? className, String memberName})? parts =
+        _classMemberParts(initializer);
+    final Element enclosing = field.enclosingElement;
+    if (enclosing is InterfaceElement) {
+      final List<InterfaceType> types = <InterfaceType>[
+        enclosing.thisType,
+        ...enclosing.allSupertypes,
+      ];
+      if (parts != null && parts.className != null) {
+        for (final InterfaceType type in types) {
+          if (type.element.name != parts.className) continue;
+          final FieldElement? target =
+              staticFieldNamed(type.element, parts.memberName);
+          if (target == null) continue;
+          final FunctionSpec? foldedTarget = _functionSpecFromFieldElement(
+            target,
+            fieldName: fieldName,
+            depth: depth + 1,
+          );
+          if (foldedTarget != null) return foldedTarget;
+        }
+      }
+      // Last resort: same member name on any supertype (covers unresolved
+      // alias class name in part-file contexts).
+      if (parts != null) {
+        for (final InterfaceType type in types) {
+          final FieldElement? target =
+              staticFieldNamed(type.element, parts.memberName);
+          if (target == null || target == field) continue;
+          final FunctionSpec? foldedTarget = _functionSpecFromFieldElement(
+            target,
+            fieldName: fieldName,
+            depth: depth + 1,
+          );
+          if (foldedTarget != null) return foldedTarget;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  FunctionSpec? _functionSpecFromConstructorAst(
+    Expression expression, {
+    String? fieldName,
+  }) {
+    final ArgumentList? argumentList;
+    final String? typeName;
+    if (expression is InstanceCreationExpression) {
+      argumentList = expression.argumentList;
+      typeName = expression.constructorName.type.name.lexeme;
+    } else if (expression is MethodInvocation && expression.target == null) {
+      // Unresolved AST may represent a const constructor as MethodInvocation.
+      argumentList = expression.argumentList;
+      typeName = expression.methodName.name;
+    } else {
+      return null;
+    }
+    if (typeName != 'FunctionSpec') return null;
+    final List<Expression> positional = <Expression>[];
+    AllowedCallers? allowedCallers;
+    for (final Argument argument in argumentList.arguments) {
+      if (argument case final NamedArgument named) {
+        if (named.name.lexeme == 'allowedCallers') {
+          allowedCallers = _allowedCallersFromExpression(
+            named.argumentExpression,
+          );
+        }
+      } else {
+        positional.add(argument.argumentExpression);
+      }
+    }
+    if (positional.length < 2) return null;
+    final Object? nameValue = evaluateExpression(positional[0]);
+    final Object? schemaValue = evaluateExpression(positional[1]);
+    if (nameValue is! String || schemaValue is! Map) return null;
+    final Map<String, Object?> argumentSchemaMap = <String, Object?>{
+      for (final MapEntry<Object?, Object?> entry in schemaValue.entries)
+        '${entry.key}': entry.value,
+    };
+    return FunctionSpec(
+      nameValue,
+      argumentSchemaMap,
+      allowedCallers: allowedCallers,
+    );
+  }
+
+  /// Last-resort: scan parsed library units (including parts) for a class and a
+  /// static field, then fold the initializer from AST. This covers part-file
+  /// classes that `getClass()` does not expose in some build_runner contexts.
+  FunctionSpec? _functionSpecFromParsedLibrary(
+    LibraryElement? lib,
+    String className,
+    String memberName, {
+    String? fieldName,
+    int depth = 0,
+  }) {
+    if (lib == null || depth > 6) return null;
+    try {
+      final SomeParsedLibraryResult result =
+          lib.session.getParsedLibraryByElement(lib);
+      if (result is! ParsedLibraryResult) {
+        return null;
+      }
+
+      for (final ParsedUnitResult unit in result.units) {
+        for (final Declaration decl in unit.unit.declarations) {
+          if (decl is! ClassDeclaration) continue;
+          final dynamic classDecl = decl;
+          String? name;
+          try {
+            name = (classDecl.name as dynamic).lexeme as String?;
+          } catch (_) {}
+          try {
+            name ??= (classDecl.name2 as dynamic).lexeme as String?;
+          } catch (_) {}
+          try {
+            name ??= (classDecl.declaredName as dynamic).lexeme as String?;
+          } catch (_) {}
+          try {
+            name ??=
+                (classDecl.namePart as dynamic).typeName.lexeme as String?;
+          } catch (_) {}
+          if (name == null) {
+            try {
+              final String src = (decl as dynamic).toSource() as String;
+              final RegExpMatch? m =
+                  RegExp(r'class\s+(\$?[A-Za-z_]\w*)').firstMatch(src);
+              name = m?.group(1);
+            } catch (_) {}
+          }
+          if (name == null) continue;
+          if (name != className) continue;
+          List<dynamic> members = <dynamic>[];
+          try {
+            members = (classDecl.members as List).cast<dynamic>();
+          } catch (_) {}
+          try {
+            if (members.isEmpty) {
+              members = ((classDecl.body as dynamic).members as List)
+                  .cast<dynamic>();
+            }
+          } catch (_) {}
+          for (final dynamic member in members) {
+            if (member is! FieldDeclaration) continue;
+            if (!member.isStatic) continue;
+            for (final VariableDeclaration v in member.fields.variables) {
+              final dynamic vd = v;
+              String? vName;
+              try {
+                vName = (vd.name as dynamic).lexeme as String?;
+              } catch (_) {}
+              try {
+                vName ??= (vd.name2 as dynamic).lexeme as String?;
+              } catch (_) {}
+              if (vName != memberName) continue;
+              final Expression? initializer = v.initializer;
+              if (initializer == null) continue;
+              final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+                initializer,
+                fieldName: fieldName,
+              );
+              if (fromCtor != null) return fromCtor;
+              final FunctionSpec? aliased = _functionSpecFromExpression(
+                initializer,
+                fieldName: fieldName,
+                depth: depth + 1,
+                contextLibrary: lib,
+              );
+              if (aliased != null) return aliased;
+            }
+          }
+        }
+      }
+      // Also scan part files referenced by the defining unit (build_runner may
+      // not include them in result.units).
+      for (final ParsedUnitResult unit in result.units) {
+        for (final Directive d in unit.unit.directives) {
+          if (d is! PartDirective) continue;
+          final String? uri = d.uri.stringValue;
+          if (uri == null) continue;
+          try {
+            Uri? libUri;
+            try {
+              libUri = (lib as dynamic).uri as Uri?;
+            } catch (_) {}
+            try {
+              libUri ??= (lib as dynamic).source.uri as Uri?;
+            } catch (_) {}
+            try {
+              libUri ??= (lib as dynamic).firstFragment.source.uri as Uri?;
+            } catch (_) {}
+            if (libUri == null) continue;
+            final Uri partUri = libUri.resolve(uri);
+            final String? partPath =
+                lib.session.uriConverter.uriToPath(partUri);
+            if (partPath == null) {
+              continue;
+            }
+            final SomeParsedUnitResult partResult =
+                lib.session.getParsedUnit(partPath);
+            if (partResult is! ParsedUnitResult) {
+              continue;
+            }
+            for (final Declaration decl in partResult.unit.declarations) {
+              if (decl is! ClassDeclaration) continue;
+              final dynamic classDecl = decl;
+              String? name;
+              try {
+                name = (classDecl.name as dynamic).lexeme as String?;
+              } catch (_) {}
+              try {
+                name ??= (classDecl.name2 as dynamic).lexeme as String?;
+              } catch (_) {}
+              try {
+                name ??=
+                    (classDecl.namePart as dynamic).typeName.lexeme as String?;
+              } catch (_) {}
+              if (name == null) {
+                try {
+                  final String src = (decl as dynamic).toSource() as String;
+                  final RegExpMatch? m = RegExp(
+                    r'class\s+(\$?[A-Za-z_]\w*)',
+                  ).firstMatch(src);
+                  name = m?.group(1);
+                } catch (_) {}
+              }
+              if (name == null) continue;
+              if (name != className) continue;
+              List<dynamic> members = <dynamic>[];
+              try {
+                members = (classDecl.members as List).cast<dynamic>();
+              } catch (_) {}
+              try {
+                if (members.isEmpty) {
+                  members = ((classDecl.body as dynamic).members as List)
+                      .cast<dynamic>();
+                }
+              } catch (_) {}
+              for (final dynamic member in members) {
+                if (member is! FieldDeclaration) continue;
+                if (!member.isStatic) continue;
+                for (final VariableDeclaration v in member.fields.variables) {
+                  final dynamic vd = v;
+                  String? vName;
+                  try {
+                    vName = (vd.name as dynamic).lexeme as String?;
+                  } catch (_) {}
+                  if (vName != memberName) continue;
+                  final Expression? initializer = v.initializer;
+                  if (initializer == null) continue;
+                  final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+                    initializer,
+                    fieldName: fieldName,
+                  );
+                  if (fromCtor != null) return fromCtor;
+                  final FunctionSpec? aliased = _functionSpecFromExpression(
+                    initializer,
+                    fieldName: fieldName,
+                    depth: depth + 1,
+                    contextLibrary: lib,
+                  );
+                  if (aliased != null) return aliased;
+                }
+              }
+            }
+          } catch (_) {
+            // Best-effort fallback: ignore part parse errors.
+          }
+        }
+      }
+      // Fallback: scan sibling generated part files by convention.
+      try {
+        Uri? libUri;
+        try {
+          libUri = (lib as dynamic).uri as Uri?;
+        } catch (_) {}
+        try {
+          libUri ??= (lib as dynamic).source.uri as Uri?;
+        } catch (_) {}
+        try {
+          libUri ??= (lib as dynamic).firstFragment.source.uri as Uri?;
+        } catch (_) {}
+        if (libUri == null) {
+          throw StateError('No library URI for FunctionSpec fallback.');
+        }
+        final String base = libUri.pathSegments.last.replaceAll('.dart', '');
+        for (final String suffix in <String>[
+          '.a2ui.g.dart',
+          '.g.dart',
+          '.freezed.dart',
+        ]) {
+          final Uri partUri = libUri.resolve('$base$suffix');
+          final String? partPath = lib.session.uriConverter.uriToPath(partUri);
+          if (partPath == null) continue;
+          final file = File(partPath);
+          if (!file.existsSync()) continue;
+          final SomeParsedUnitResult partResult =
+              lib.session.getParsedUnit(partPath);
+          if (partResult is! ParsedUnitResult) {
+            continue;
+          }
+          for (final Declaration decl in partResult.unit.declarations) {
+            if (decl is! ClassDeclaration) continue;
+            final dynamic classDecl = decl;
+            String? name;
+            try {
+              name = (classDecl.name as dynamic).lexeme as String?;
+            } catch (_) {}
+            try {
+              name ??= (classDecl.name2 as dynamic).lexeme as String?;
+            } catch (_) {}
+            try {
+              name ??= (classDecl.namePart as dynamic).typeName.lexeme as String?;
+            } catch (_) {}
+            if (name == null) {
+              try {
+                final String src = (decl as dynamic).toSource() as String;
+                final RegExpMatch? m = RegExp(
+                  r'class\s+(\$?[A-Za-z_]\w*)',
+                ).firstMatch(src);
+                name = m?.group(1);
+              } catch (_) {}
+            }
+            if (name == null) continue;
+            if (name != className) continue;
+            List<dynamic> members = <dynamic>[];
+            try {
+              members = (classDecl.members as List).cast<dynamic>();
+            } catch (_) {}
+            try {
+              if (members.isEmpty) {
+                members = ((classDecl.body as dynamic).members as List)
+                    .cast<dynamic>();
+              }
+            } catch (_) {}
+            for (final dynamic member in members) {
+              if (member is! FieldDeclaration) continue;
+              if (!member.isStatic) continue;
+              for (final VariableDeclaration v in member.fields.variables) {
+                final dynamic vd = v;
+                String? vName;
+                try {
+                  vName = (vd.name as dynamic).lexeme as String?;
+                } catch (_) {}
+                if (vName != memberName) continue;
+                final Expression? initializer = v.initializer;
+                if (initializer == null) continue;
+                final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+                  initializer,
+                  fieldName: fieldName,
+                );
+                if (fromCtor != null) return fromCtor;
+                final FunctionSpec? aliased = _functionSpecFromExpression(
+                  initializer,
+                  fieldName: fieldName,
+                  depth: depth + 1,
+                  contextLibrary: lib,
+                );
+                if (aliased != null) return aliased;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      // Nuclear fallback: scan common source dirs for the class in .dart files.
+      try {
+        final List<String> dirPaths = <String>['lib', 'lib/ui', 'lib/src'];
+        Uri? libUri;
+        try {
+          libUri = (lib as dynamic).uri as Uri?;
+        } catch (_) {}
+        try {
+          libUri ??= (lib as dynamic).source.uri as Uri?;
+        } catch (_) {}
+        try {
+          libUri ??= (lib as dynamic).firstFragment.source.uri as Uri?;
+        } catch (_) {}
+        if (libUri != null) {
+          try {
+            final String? libPath = lib.session.uriConverter.uriToPath(libUri);
+            if (libPath != null) {
+              final File libFile = File(libPath);
+              final Directory parent = libFile.parent;
+              dirPaths.add(parent.path);
+              dirPaths.add(parent.parent.path);
+              // Also scan sibling/child dirs of the library's directory.
+              if (parent.existsSync()) {
+                for (final dynamic entity in parent.listSync()) {
+                  if (entity is Directory) {
+                    dirPaths.add(entity.path);
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+          // As a last resort for file:// URIs, try the URI path directly.
+          if (libUri.isScheme('file')) {
+            try {
+              final File libFile = File.fromUri(libUri);
+              final Directory parent = libFile.parent;
+              dirPaths.add(parent.path);
+            } catch (_) {}
+          }
+        }
+        final Set<String> seenDirs = <String>{};
+        for (final String dirPath in dirPaths) {
+          if (!seenDirs.add(dirPath)) continue;
+          final dir = Directory(dirPath);
+          if (!dir.existsSync()) continue;
+          for (final dynamic entity in dir.listSync(recursive: true)) {
+            if (entity is! File || !entity.path.endsWith('.dart')) continue;
+            final String content = entity.readAsStringSync();
+            if (!content.contains('class $className')) continue;
+            final result2 = parseString(content: content);
+            for (final Declaration decl in result2.unit.declarations) {
+              if (decl is! ClassDeclaration) continue;
+              final dynamic classDecl = decl;
+              String? name;
+              try {
+                name = (classDecl.name as dynamic).lexeme as String?;
+              } catch (_) {}
+              try {
+                name ??= (classDecl.name2 as dynamic).lexeme as String?;
+              } catch (_) {}
+              try {
+                name ??=
+                    (classDecl.namePart as dynamic).typeName.lexeme as String?;
+              } catch (_) {}
+              if (name == null) {
+                try {
+                  final String src = (decl as dynamic).toSource() as String;
+                  final RegExpMatch? m = RegExp(
+                    r'class\s+(\$?[A-Za-z_]\w*)',
+                  ).firstMatch(src);
+                  name = m?.group(1);
+                } catch (_) {}
+              }
+              if (name != className) continue;
+              List<dynamic> members = <dynamic>[];
+              try {
+                members = (classDecl.members as List).cast<dynamic>();
+              } catch (_) {}
+              try {
+                if (members.isEmpty) {
+                  members = ((classDecl.body as dynamic).members as List)
+                      .cast<dynamic>();
+                }
+              } catch (_) {}
+              for (final dynamic member in members) {
+                if (member is! FieldDeclaration) continue;
+                if (!member.isStatic) continue;
+                for (final VariableDeclaration v in member.fields.variables) {
+                  final dynamic vd = v;
+                  String? vName;
+                  try {
+                    vName = (vd.name as dynamic).lexeme as String?;
+                  } catch (_) {}
+                  if (vName != memberName) continue;
+                  final Expression? initializer = v.initializer;
+                  if (initializer == null) continue;
+                  final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+                    initializer,
+                    fieldName: fieldName,
+                  );
+                  if (fromCtor != null) return fromCtor;
+                  final FunctionSpec? aliased = _functionSpecFromExpression(
+                    initializer,
+                    fieldName: fieldName,
+                    depth: depth + 1,
+                    contextLibrary: lib,
+                  );
+                  if (aliased != null) return aliased;
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // Best-effort fallback: ignore scan errors.
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  FunctionSpec? _functionSpecFromExpression(
+    Expression expression, {
+    String? fieldName,
+    int depth = 0,
+    LibraryElement? contextLibrary,
+  }) {
+    if (depth > 6) return null;
+
+    // 1) Element-resolved constant value (covers direct/resolved aliases).
+    final DartObject? value = _constValueOfExpression(expression);
+    final FunctionSpec? folded =
+        functionSpecFromObject(value, fieldName: fieldName);
+    if (folded != null) return folded;
+
+    // 1b) Direct field element from the resolved identifier (e.g. X.spec).
+    final FieldElement? directField = _fieldElementFromExpression(expression);
+    if (directField != null) {
+      final FunctionSpec? foldedFromField = _functionSpecFromFieldElement(
+        directField,
+        fieldName: fieldName,
+        depth: depth + 1,
+      );
+      if (foldedFromField != null) return foldedFromField;
+      final Element enclosing = directField.enclosingElement;
+      final String? directName = directField.name;
+      if (enclosing is InterfaceElement && directName != null) {
+        for (final InterfaceType supertype in enclosing.allSupertypes) {
+          final FieldElement? superField =
+              staticFieldNamed(supertype.element, directName);
+          if (superField == null) continue;
+          final FunctionSpec? foldedSuper = _functionSpecFromFieldElement(
+            superField,
+            fieldName: fieldName,
+            depth: depth + 1,
+          );
+          if (foldedSuper != null) return foldedSuper;
+        }
+      }
+    }
+
+    // 2) SimpleIdentifier resolving to a local/top-level const (or a field).
+    if (expression is SimpleIdentifier) {
+      final Element? element = expression.element;
+      if (element is PropertyAccessorElement) {
+        final Element? variable = _accessorVariable(element);
+        if (variable is VariableElement) {
+          final DartObject? v = variable.computeConstantValue();
+          final FunctionSpec? foldedVar =
+              functionSpecFromObject(v, fieldName: fieldName);
+          if (foldedVar != null) return foldedVar;
+          if (variable is FieldElement) {
+            return _functionSpecFromFieldElement(
+              variable,
+              fieldName: fieldName,
+              depth: depth + 1,
+            );
+          }
+          // Top-level/local const: try its AST initializer.
+          final AstNode? node = _reader.declarationNode(variable);
+          if (node is VariableDeclaration && node.initializer != null) {
+            final Expression initializer = node.initializer!;
+            final FunctionSpec? fromCtor =
+                _functionSpecFromConstructorAst(initializer, fieldName: fieldName);
+            if (fromCtor != null) return fromCtor;
+            return _functionSpecFromExpression(
+              initializer,
+              fieldName: fieldName,
+              depth: depth + 1,
+              contextLibrary: variable.library,
+            );
+          }
+        }
+      } else if (element is VariableElement) {
+        final DartObject? v = element.computeConstantValue();
+        final FunctionSpec? foldedVar =
+            functionSpecFromObject(v, fieldName: fieldName);
+        if (foldedVar != null) return foldedVar;
+        final AstNode? node = _reader.declarationNode(element);
+        if (node is VariableDeclaration && node.initializer != null) {
+          final Expression initializer = node.initializer!;
+          final FunctionSpec? fromCtor =
+              _functionSpecFromConstructorAst(initializer, fieldName: fieldName);
+          if (fromCtor != null) return fromCtor;
+          return _functionSpecFromExpression(
+            initializer,
+            fieldName: fieldName,
+            depth: depth + 1,
+            contextLibrary: element.library,
+          );
+        }
+      }
+    }
+
+    // 3) Name-based lookup for `X.spec` / `prefix.X.spec` (unresolved element).
+    final ({String? className, String memberName})? parts =
+        _classMemberParts(expression);
+    if (parts == null) return null;
+    final String? className = parts.className;
+    final String memberName = parts.memberName;
+    if (className == null) return null;
+
+    // Resolve the target class element X: prefer the expression's resolved
+    // element, then name lookup in the context library, then current library.
+    InterfaceElement? klass = _classElementFromExpression(expression);
+    final LibraryElement? lookupLibrary = contextLibrary ?? library;
+    klass ??= declaredClass(
+      className,
+      library: lookupLibrary,
+    );
+    if (klass == null && contextLibrary != null && contextLibrary != library) {
+      klass = declaredClass(className);
+    }
+    if (klass == null) {
+      return _functionSpecFromParsedLibrary(
+        lookupLibrary,
+        className,
+        memberName,
+        fieldName: fieldName,
+        depth: depth,
+      ) ?? (lookupLibrary != library
+          ? _functionSpecFromParsedLibrary(
+              library,
+              className,
+              memberName,
+              fieldName: fieldName,
+              depth: depth,
+            )
+          : null);
+    }
+
+    final FieldElement? field = staticFieldNamed(klass, memberName);
+    if (field != null) {
+      final FunctionSpec? foldedFromField = _functionSpecFromFieldElement(
+        field,
+        fieldName: fieldName,
+        depth: depth + 1,
+      );
+      if (foldedFromField != null) return foldedFromField;
+    }
+
+    // Alias-to-base fallback: a `static const FunctionSpec spec = $Base.spec;`
+    // re-export may not yield a computable constant value in this context (the
+    // same cross-library/part-file constant-fold limitation that triggers the AST
+    // fallback). The direct `FunctionSpec(...)` construction lives on the
+    // generated `$`-base superclass; try the same static field up the supertypes.
+    for (final InterfaceType supertype in klass.allSupertypes) {
+      final FieldElement? superField =
+          staticFieldNamed(supertype.element, memberName);
+      if (superField == null) continue;
+      final FunctionSpec? foldedSuper = _functionSpecFromFieldElement(
+        superField,
+        fieldName: fieldName,
+        depth: depth + 1,
+      );
+      if (foldedSuper != null) return foldedSuper;
+    }
+    // Last resort: scan parsed library units for the class (handles part-file
+    // classes not exposed by getClass() and unresolved supertypes).
+    return _functionSpecFromParsedLibrary(
+      contextLibrary ?? library,
+      className,
+      memberName,
+      fieldName: fieldName,
+      depth: depth,
+    );
+  }
+
+  /// Folds a `contract:` expression on the declaration-AST route.
+  CallContract? _callContractFromExpression(
+    Expression? expression, {
+    String? fieldName,
+  }) {
+    if (expression == null) return null;
+    final DartObject? value = _constValueOfExpression(expression);
+    final CallContract? folded = callContractFromObject(value, fieldName: fieldName);
+    if (folded != null) return folded;
+
+    final String? member = _enumMemberNameLoose(expression, 'CallContract');
+    if (member != null) {
+      final CallContract? byName = switch (member) {
+        'callOnly' => CallContract.callOnly,
+        'literalOrCall' => CallContract.literalOrCall,
+        'dynamicValue' => CallContract.dynamicValue,
+        'literalOnly' => CallContract.literalOnly,
+        _ => null,
+      };
+      if (byName != null) return byName;
+    }
+    final String where = fieldName == null ? '' : ' on field "$fieldName"';
+    throw InvalidGenerationSourceError(
+      '@A2uiGenProp$where declares contract: but the value is not a '
+      'CallContract the reader can fold.',
+    );
+  }
+
+  /// Best-effort constant value for an identifier/property expression.
+  DartObject? _constValueOfExpression(Expression expression) {
+    Element? element = switch (expression) {
+      final PrefixedIdentifier id => id.identifier.element,
+      final PropertyAccess access => access.propertyName.element,
+      final SimpleIdentifier id => id.element,
+      _ => null,
+    };
+    if (element is PropertyAccessorElement) {
+      element = _accessorVariable(element);
+    }
+    if (element is VariableElement) {
+      return element.computeConstantValue();
+    }
+    return null;
+  }
+
+  /// The backing variable of a property accessor, across analyzer versions.
+  Element? _accessorVariable(PropertyAccessorElement element) {
+    // Analyzer version compatibility: try variable3 then variable2 via dynamic.
+    try {
+      final Element? variable = (element as dynamic).variable3 as Element?;
+      if (variable != null) return variable;
+    } catch (_) {
+      // ignore
+    }
+    try {
+      final Element? variable = (element as dynamic).variable2 as Element?;
+      if (variable != null) return variable;
+    } catch (_) {
+      // ignore
+    }
+    return null;
+  }
+
+  /// Resolves the static field referenced by `X.spec` / `prefix.X.spec` / `spec`
+  /// from the element model when available.
+  FieldElement? _fieldElementFromExpression(Expression expression) {
+    final Element? element = switch (expression) {
+      final PrefixedIdentifier id => id.identifier.element,
+      final PropertyAccess access => access.propertyName.element,
+      final SimpleIdentifier id => id.element,
+      _ => null,
+    };
+    if (element is PropertyAccessorElement) {
+      final Element? variable = _accessorVariable(element);
+      if (variable is FieldElement) return variable;
+    }
+    if (element is FieldElement) return element;
+    return null;
+  }
+
+  /// Resolves the target class element of a `X.spec` / `prefix.X.spec` expression
+  /// from the element model when available.
+  InterfaceElement? _classElementFromExpression(Expression expression) {
+    if (expression is PrefixedIdentifier) {
+      // `X.spec` where prefix X may be a class element.
+      final Element? prefixElement = expression.prefix.element;
+      if (prefixElement is InterfaceElement) return prefixElement;
+      // If prefix is an import prefix, identifier might be the class.
+      final Element? idElement = expression.identifier.element;
+      if (idElement is PropertyAccessorElement) {
+        final Element enclosing = idElement.enclosingElement;
+        if (enclosing is InterfaceElement) return enclosing;
+      } else if (idElement is FieldElement) {
+        final Element enclosing = idElement.enclosingElement;
+        if (enclosing is InterfaceElement) return enclosing;
+      }
+      return null;
+    }
+    if (expression is PropertyAccess) {
+      final Expression? target = expression.target;
+      if (target is SimpleIdentifier) {
+        final Element? element = target.element;
+        if (element is InterfaceElement) return element;
+      } else if (target is PrefixedIdentifier) {
+        // `prefix.Class.member` — identifier is the class.
+        final Element? element = target.identifier.element;
+        if (element is InterfaceElement) return element;
+        // Or prefix is class (less common here).
+        final Element? prefixElement = target.prefix.element;
+        if (prefixElement is InterfaceElement) return prefixElement;
+      } else if (target is PropertyAccess) {
+        // Nested access: try resolving the target's property as a class.
+        final Element? element = target.propertyName.element;
+        if (element is InterfaceElement) return element;
+      }
+      // Also try the propertyName's enclosing element.
+      final Element? propElement = expression.propertyName.element;
+      if (propElement is PropertyAccessorElement) {
+        final Element enclosing = propElement.enclosingElement;
+        if (enclosing is InterfaceElement) return enclosing;
+      } else if (propElement is FieldElement) {
+        final Element enclosing = propElement.enclosingElement;
+        if (enclosing is InterfaceElement) return enclosing;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  /// Extracts `<ClassName>.<member>` from simple prefixed/property expressions.
+  ({String? className, String memberName})? _classMemberParts(
+    Expression expression,
+  ) {
+    if (expression case final PrefixedIdentifier id) {
+      return (className: id.prefix.name, memberName: id.identifier.name);
+    }
+    if (expression case final PropertyAccess access) {
+      final Expression? target = access.target;
+      if (target is SimpleIdentifier) {
+        return (className: target.name, memberName: access.propertyName.name);
+      }
+      if (target is PrefixedIdentifier) {
+        // `prefix.Class.member` — use the class identifier name.
+        return (className: target.identifier.name, memberName: access.propertyName.name);
+      }
+    }
+    return null;
+  }
+
+  /// Name-only enum member extraction for unresolved AST expressions.
+  String? _enumMemberNameLoose(Expression expression, String enumName) {
+    if (expression case final PrefixedIdentifier id) {
+      if (id.prefix.name == enumName) return id.identifier.name;
+    }
+    if (expression case final PropertyAccess access) {
+      final Expression? target = access.target;
+      if (target is SimpleIdentifier && target.name == enumName) {
+        return access.propertyName.name;
+      }
+    }
+    // Resolved-element path.
+    final String? resolved = enumMemberFromExpression(expression, enumName);
+    return resolved;
   }
 }

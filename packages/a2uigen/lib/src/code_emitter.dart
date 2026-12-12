@@ -142,7 +142,7 @@ class CodeEmitter {
         .toList();
     final Map<String, Object?> definitions = catalog.components.isEmpty
         ? _weightDefinitions()
-        : _componentDefinitions(catalog.components.first);
+        : _mergedComponentDefinitions(catalog.components);
     // The registries are NOT `const`, and neither are the `$`-bases they
     // instantiate: the generated `<camel>ComponentApi` / `<camel>FunctionApi`
     // they read `name`/`schema` from is a `final` top-level. So the registry
@@ -1039,20 +1039,24 @@ class CodeEmitter {
           // is "not a <Enum> value".
           lines.add(
             "  if ($wireLocal == 'null') {\n"
-            "    assert(false, '$label: missing required value');\n"
+            "    throw FormatException('$label: missing required value');\n"
             "  }\n"
-            "  assert($decoded != null, "
-            "'$label: ' + $wireLocal + ' is not a $enumType value');",
+            "  if ($decoded == null) {\n"
+            "    throw FormatException("
+            "'$label: ' + $wireLocal + ' is not a $enumType value');\n"
+            "  }",
           );
         } else {
           // Optional / nullable enum: an ABSENT wire value decodes to null,
-          // which the field accepts, so the assert must fire only on a
+          // which the field accepts, so the check must fire only on a
           // PRESENT-but-unknown wire value. Guard the check on the raw being
           // non-null; a missing value stays null and passes.
           lines.add(
             "  if ($wireLocal != 'null') {\n"
-            "    assert($decoded != null, "
+            "    if ($decoded == null) {\n"
+            "      throw FormatException("
             "'$label: ' + $wireLocal + ' is not a $enumType value');\n"
+            "    }\n"
             "  }",
           );
         }
@@ -1490,13 +1494,24 @@ class CodeEmitter {
   // Schema-map literals
   // ---------------------------------------------------------------------------
 
-  /// The [SchemaEmitter] output for [model], with the catalog-level definitions it
-  /// recorded (the `Weight` def). Used by [emitCatalog] so the emitted
-  /// `catalogDefRef` markers resolve.
-  static Map<String, Object?> _componentDefinitions(PropsModel model) {
+  /// The [SchemaEmitter] output merged across [models], with the catalog-level
+  /// definitions each component recorded (e.g. the `Weight` def). Used by
+  /// [emitCatalog] so the emitted `catalogDefRef` markers resolve. Definitions
+  /// are deduped by key (first wins), matching the JSON export's merge.
+  static Map<String, Object?> _mergedComponentDefinitions(
+    List<PropsModel> models,
+  ) {
     final SchemaEmitter schema = SchemaEmitter();
-    schema.emit(model);
-    return Map<String, Object?>.of(schema.lastCatalogDefinitions ?? const {});
+    final Map<String, Object?> definitions = <String, Object?>{};
+    for (final PropsModel model in models) {
+      schema.emit(model);
+      final Map<String, Object?>? source = schema.lastCatalogDefinitions;
+      if (source == null) continue;
+      for (final MapEntry<String, Object?> entry in source.entries) {
+        definitions.putIfAbsent(entry.key, () => entry.value);
+      }
+    }
+    return definitions;
   }
 
   /// The catalog definitions for a catalog with no components to emit: the

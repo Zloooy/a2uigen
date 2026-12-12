@@ -1,13 +1,18 @@
-/// The executable half of the validation contract: a malformed payload asserts
-/// in debug and renders the fallback when validation is off.
+/// The executable half of the validation contract: a malformed payload hard-fails
+/// (or asserts, for the debug-only length check) and renders the fallback when
+/// validation is off.
 ///
 /// The generator-side pins (`code_emitter_test.dart`, `enum_round_trip_test.dart`)
-/// pin the emitted *text* of the decoder asserts; this file *runs* the compiled
+/// pin the emitted *text* of the decoder checks; this file *runs* the compiled
 /// decoders from `decoder_validation_fixture.a2ui.g.dart` and asserts they fire
 /// (or stay silent, for the opted-out component/field).
 ///
-/// Flutter tests run in debug mode, so `assert` is live and
-/// `throwsA(isA<AssertionError>())` works directly against the decoders.
+/// An unknown enum wire value is a contract violation the app cannot recover
+/// from, so it must fail in release too: the emitted check is a
+/// `throw FormatException`, and `throwsA(isA<FormatException>())` holds whether
+/// or not the VM runs in debug mode. The list-length check is still a plain
+/// `assert`, so it is pinned as an `AssertionError` — which only fires because
+/// Flutter tests run in debug mode.
 ///
 /// The widget pump uses a lenient twin of `QuietBadgeComponent` (same builder,
 /// a permissive schema): the SDK's `PayloadValidator` rejects schema-invalid
@@ -38,7 +43,7 @@ class _Payloads {
     'label': 'hello',
   };
 
-  /// Trips the enum assert: `tone` outside the vocabulary.
+  /// Trips the enum hard-fail: `tone` outside the vocabulary.
   static Map<String, Object?> unknownTone() => <String, Object?>{
     'tags': <Object?>['a'],
     'tone': 'purple',
@@ -114,9 +119,9 @@ Future<void> _pumpQuietBadge(
 }
 
 void main() {
-  // (a) The validating Badge: every malformed payload trips its assert in debug.
+  // (a) The validating Badge: every malformed payload trips its decoder check.
 
-  group('badgePropsFrom trips the decoder asserts in debug', () {
+  group('badgePropsFrom trips the decoder checks', () {
     test('tags shorter than minItems trips the minItems assert', () {
       expect(
         () => badgePropsFrom(ComponentProps(_Payloads.emptyTags())),
@@ -130,13 +135,15 @@ void main() {
       );
     });
 
-    test('an unknown tone wire value trips the enum assert and the message '
-        'carries the RAW wire string', () {
+    test('an unknown tone wire value hard-fails the enum decode and the '
+        'message carries the RAW wire string', () {
+      // Release-safe: a `throw FormatException`, not an `assert` — an unknown
+      // enum value must not silently decode to null in a release build.
       expect(
         () => badgePropsFrom(ComponentProps(_Payloads.unknownTone())),
         throwsA(
-          isA<AssertionError>().having(
-            (AssertionError e) => e.toString(),
+          isA<FormatException>().having(
+            (FormatException e) => e.toString(),
             'message',
             contains('Badge.tone: purple is not a BadgeTone value'),
           ),
@@ -234,12 +241,12 @@ void main() {
       expect(props.label, 'hello');
     });
 
-    test('tone still asserts', () {
+    test('tone still hard-fails', () {
       expect(
         () => loudBadgePropsFrom(ComponentProps(_Payloads.unknownTone())),
         throwsA(
-          isA<AssertionError>().having(
-            (AssertionError e) => e.toString(),
+          isA<FormatException>().having(
+            (FormatException e) => e.toString(),
             'message',
             contains('LoudBadge.tone: purple is not a BadgeTone value'),
           ),
@@ -247,14 +254,14 @@ void main() {
       );
     });
 
-    test('tone still asserts, label falls back', () {
+    test('tone still hard-fails, label falls back', () {
       // Field-level `validate: false` on `tags` drops only that field's check.
-      // The `tone` enum still trips its assert; the required `label` is a
-      // DynamicString (binding-capable) and carries no presence assert, so it
+      // The `tone` enum still trips its hard-fail; the required `label` is a
+      // DynamicString (binding-capable) and carries no presence check, so it
       // falls back to `''`.
       expect(
         () => loudBadgePropsFrom(ComponentProps(_Payloads.unknownTone())),
-        throwsA(isA<AssertionError>()),
+        throwsFormatException,
       );
       final LoudBadgeProps props = loudBadgePropsFrom(
         ComponentProps(_Payloads.missingLabel()),

@@ -89,6 +89,8 @@ import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_generator.dart';
 import 'package:a2uigen/src/props_reader.dart';
 import 'package:a2uigen/src/schema_emitter.dart';
+import 'package:a2uigen_annotation/a2uigen_annotation.dart'
+    show CallContract, FunctionSpec;
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
@@ -231,6 +233,40 @@ Future<LibraryElement> _resolveValidateHost(String hostSource, String hostUri) {
     fullyResolveAllFiles: true,
   );
 }
+
+/// The message expression one enum field's unknown-wire check carries: the raw
+/// wire local is concatenated into the message, never the decoded enum.
+///
+/// Step 5 (П11) changes HOW the check fails, not what it says — the helper
+/// spells the message once so the hard-fail pins and the assert pins use the
+/// identical string.
+String _enumWireMessage(String label, String wireLocal, String enumType) =>
+    "'$label: ' + $wireLocal + ' is not a $enumType value'";
+
+/// The release-safe hard fail Step 5 (П11) pins for the enum unknown-wire check:
+/// a `throw FormatException(<message>)` (FormatException is this package's bad
+/// data exception). Whitespace-tolerant around the parentheses, the trailing
+/// comma, and the `+` operands, so dart format may wrap the statement either way.
+RegExp _enumHardFail(
+  String label,
+  String wireLocal,
+  String enumType,
+) => RegExp(
+      'throw\\s+FormatException\\(\\s*'
+      "'${RegExp.escape('$label: ')}'\\s*\\+\\s*"
+      '$wireLocal\\s*\\+\\s*'
+      "' ${RegExp.escape('is not a $enumType value')}'"
+      '\\s*,?\\s*\\)\\s*;',
+    );
+
+/// The shape Step 5 (П11) REMOVES: an `assert(...)` statement carrying the enum
+/// unknown-wire message. `[^;]*` cannot cross a statement boundary, so this
+/// never matches a `throw` — an assert is stripped in a release build, which is
+/// the defect П11 fixes. The minItems and missing-required asserts carry other
+/// messages and are not matched.
+RegExp _enumAssertCheck(String enumType) => RegExp(
+      "assert\\([^;]*is not a ${RegExp.escape(enumType)} value'",
+    );
 
 /// The SDK stand-ins the `build`/`call` signatures mention (the generator only
 /// needs the names, so these stay empty shells), plus the `$`-base shells the
@@ -1604,6 +1640,252 @@ void main() {
       expect(table, greaterThanOrEqualTo(0));
       expect(card, greaterThan(table));
     });
+
+    // -------------------------------------------------------------------------
+    // Catalog definitions are the UNION over every registered component (Step 3
+    // gate). `emitCatalog` builds the `definitions:` literal from ONE SchemaEmitter
+    // run, so a def only a NON-FIRST component records (the `@call` whitelist def
+    // the example Button will carry) never reaches the generated composition, and
+    // the `catalogDefRef` the component's own spec publishes dangles.
+    // `catalog_json_export._buildDocument` already merges defs per component; the
+    // Dart codegen must do the same.
+    // -------------------------------------------------------------------------
+
+    /// A leaf component model with the single field [field] (plus the weight
+    /// property every component carries implicitly).
+    PropsModel oneFieldModel(String name, PropFieldEntry field) => PropsModel(
+      componentName: name,
+      propsClassName: '${name}Props',
+      componentClassName: '${name}Component',
+      componentBaseName: '\$${name}Component',
+      builderName: '',
+      allowedChildren: const <String>[],
+      fields: <PropFieldEntry>[field],
+    );
+
+    /// The args schema the whitelist fixture's `AlertFunction.spec` carries —
+    /// deliberately a shape `SchemaEmitter.emitArgs` would never produce for the
+    /// model below, so the emitted def can only have come from the spec.
+    const Map<String, Object?> kAlertArgsSchema = <String, Object?>{
+      'type': 'object',
+      'properties': <String, Object?>{
+        'text': <String, Object?>{
+          'type': 'string',
+          'description': 'The message to show',
+        },
+      },
+      'required': <Object?>['text'],
+      'unevaluatedProperties': false,
+    };
+
+    /// The `@call`-whitelisted prop: `calls:` + `contract: CallContract.callOnly`,
+    /// the Step 1/2 surface the Step 3 demo prop rides.
+    PropFieldEntry whitelistedField() => PropFieldEntry(
+      name: 'command',
+      kind: PropFieldKind.any,
+      required: false,
+      nullable: true,
+      description: 'An optional whitelisted command call',
+      calls: const <FunctionSpec>[FunctionSpec('alert', kAlertArgsSchema)],
+      contract: CallContract.callOnly,
+    );
+
+    /// The `definitions:` map the [source] composition emits, parsed back out of
+    /// the Dart literal into the map VALUE the generated `CatalogImplementation`
+    /// receives. Assertions are then about content, not the emitter's spelling:
+    /// re-breaking the literal can neither hide a missing def nor fake a present
+    /// one.
+    ///
+    /// `CodeEmitter.emitCatalog` writes exactly one `definitions: <map literal>,`
+    /// argument, last in the `CatalogImplementation` call; the reader below walks
+    /// the literal and skips string contents, so a description carrying a brace
+    /// cannot throw the scan off. Anything other than a closed map literal fails.
+    Map<String, Object?> emittedDefinitions(String source) {
+      const String needle = 'definitions: ';
+      final int found = source.indexOf(needle);
+      expect(
+        found,
+        greaterThanOrEqualTo(0),
+        reason: 'the catalog composition emits no "definitions:" argument:\n'
+            '$source',
+      );
+      expect(
+        source.indexOf(needle, found + needle.length),
+        -1,
+        reason: 'the catalog composition emits more than one "definitions:" '
+            'argument; the helper pins a single one',
+      );
+      final int open = source.indexOf('{', found + needle.length);
+      expect(
+        open,
+        greaterThan(found),
+        reason: 'the "definitions:" argument is not a map literal:\n'
+            '${source.substring(found)}',
+      );
+      final _LiteralReader reader = _LiteralReader(source.substring(open));
+      final Object? value = reader.value();
+      expect(
+        value,
+        isA<Map<String, Object?>>(),
+        reason: 'the "definitions:" argument is not a map literal: '
+            '${reader.remaining}',
+      );
+      expect(
+        reader.remaining.trim(),
+        startsWith(','),
+        reason: 'the "definitions:" map literal is not closed where the '
+            'composition expects it: "${reader.remaining}"',
+      );
+      return value! as Map<String, Object?>;
+    }
+
+    test('a def recorded by a NON-FIRST component still reaches the '
+        'generated catalog definitions', () {
+      // The bug: `emitCatalog` folds `catalog.components.first`'s defs only.
+      final String source = emitter.emitCatalog(
+        CatalogModel(
+          catalogId: 'multi-def-catalog',
+          instructions: 'Emit Panel and Command components.',
+          definitionClassName: 'MultiDefCatalogDefinition',
+          components: <PropsModel>[
+            // First: no def beyond Weight.
+            read(functionLibrary, 'PanelComponent'),
+            // Second: the call-whitelist prop, whose def only ITS SchemaEmitter
+            // run records.
+            oneFieldModel('Command', whitelistedField()),
+          ],
+        ),
+      );
+
+      // The Command component's own published spec carries the pointer; that is
+      // the marker the catalog definitions must resolve.
+      final SchemaEmitter schema = SchemaEmitter();
+      final Map<String, Object?> commandSchema = schema.emit(
+        oneFieldModel('Command', whitelistedField()),
+      );
+      final Map<String, Object?> properties =
+          commandSchema['properties']! as Map<String, Object?>;
+      final Map<String, Object?> commandProperty =
+          properties['command']! as Map<String, Object?>;
+      final Object? marker = commandProperty['catalogDefRef'];
+      expect(
+        marker,
+        isA<String>(),
+        reason:
+            'the calls:+callOnly prop must emit a catalogDefRef marker (Step '
+            '1/2 contract), got ${commandProperty.keys}',
+      );
+      final String ref = marker! as String;
+      expect(ref, startsWith(r'#/$defs/'));
+      final String defName = ref.substring(r'#/$defs/'.length);
+
+      // Weight — the FIRST component's def — is there today; the second
+      // component's def is what this test is about.
+      expect(source, contains('definitions: <String, Object?>{'));
+      expect(source, contains("'Weight': <String, Object?>{"));
+
+      // The map the generated CatalogImplementation actually receives.
+      final Map<String, Object?> definitions = emittedDefinitions(source);
+
+      expect(
+        definitions.keys,
+        contains('Weight'),
+        reason: 'the first component\'s Weight def must survive the merge',
+      );
+      expect(
+        definitions,
+        contains(defName),
+        reason:
+            'the generated catalog definitions must include the def the '
+            'NON-FIRST component records, otherwise the '
+            '"$ref" pointer its own spec publishes dangles. '
+            'Emitted definitions: ${definitions.keys.toList()}',
+      );
+
+      // And not just the key: the def body is the whitelist oneOf over the
+      // whitelisted call, so the agent-facing contract is intact.
+      final Map<String, Object?> definition =
+          definitions[defName]! as Map<String, Object?>;
+      final List<Object?> oneOf = definition['oneOf']! as List<Object?>;
+      expect(oneOf, hasLength(1), reason: 'exactly the alert call is listed');
+      final Map<String, Object?> entry =
+          oneOf.single! as Map<String, Object?>;
+      expect(entry['additionalProperties'], isFalse);
+      final Map<String, Object?> entryProperties =
+          entry['properties']! as Map<String, Object?>;
+      expect(
+        (entryProperties['@call']! as Map<String, Object?>)['const'],
+        'alert',
+      );
+      expect(entryProperties['args'], kAlertArgsSchema);
+    });
+
+    test('the first component\'s own defs are unchanged by the merge (control)',
+        () {
+      // Positive control: a single-component catalog keeps exactly the defs it
+      // records today (Weight only) — the merge must not invent entries.
+      final String source = emitter.emitCatalog(
+        CatalogModel(
+          catalogId: 'table-catalog',
+          instructions: 'Emit Table components.',
+          definitionClassName: 'TableCatalogDefinition',
+          components: <PropsModel>[read(happyLibrary, 'TableComponent')],
+        ),
+      );
+      expect(source, contains("'Weight': <String, Object?>{"));
+      final Map<String, Object?> definitions = emittedDefinitions(source);
+      expect(
+        definitions.keys.toList(),
+        <String>['Weight'],
+        reason:
+            'a single-component catalog records no def beyond Weight; the '
+            'merge must not invent entries',
+      );
+    });
+
+    test('a def shared by two components is recorded once, and both '
+        'components\' defs land', () {
+      // The merge is a union, not a concatenation: two components carrying the
+      // same (contract + calls) whitelist share one $defs entry (Step 2 dedup),
+      // while a component with a DIFFERENT whitelist adds its own.
+      final String source = emitter.emitCatalog(
+        CatalogModel(
+          catalogId: 'dedup-catalog',
+          instructions: 'Emit two whitelisted components.',
+          definitionClassName: 'DedupCatalogDefinition',
+          components: <PropsModel>[
+            oneFieldModel('Alpha', whitelistedField()),
+            oneFieldModel('Beta', whitelistedField()),
+          ],
+        ),
+      );
+      // The def name is whatever the emitter chose (Step 1/2 deliberately leave it
+      // unpinned); read it off the marker the SECOND component's run records.
+      final SchemaEmitter schema = SchemaEmitter();
+      schema.emit(oneFieldModel('Alpha', whitelistedField()));
+      final Map<String, Object?> betaSchema = schema.emit(
+        oneFieldModel('Beta', whitelistedField()),
+      );
+      final Map<String, Object?> betaProperties =
+          betaSchema['properties']! as Map<String, Object?>;
+      final Map<String, Object?> betaCommand =
+          betaProperties['command']! as Map<String, Object?>;
+      final String defRef = betaCommand['catalogDefRef']! as String;
+      expect(
+        defRef,
+        startsWith(r'#/$defs/'),
+        reason: 'the whitelist prop publishes a catalog-local pointer: $defRef',
+      );
+      final String defName = defRef.substring(r'#/$defs/'.length);
+      final Map<String, Object?> definitions = emittedDefinitions(source);
+      expect(
+        definitions.keys.where((String key) => key == defName).length,
+        1,
+        reason: 'the shared whitelist def appears exactly once',
+      );
+      expect(definitions, contains('Weight'));
+      expect(definitions, contains(defName));
+    });
   });
 
   group('writable decoder', () {
@@ -2775,22 +3057,37 @@ class BadgeComponent extends \$BadgeComponent {
       );
     });
 
-    test('an enum field decodes through fromJson and asserts non-null with '
-        'the pinned message', () {
-      // Substring-pinned: the assert line's content, not the local's name or
+    test('an enum field decodes through fromJson and hard-fails an unknown '
+        'wire value with the pinned message', () {
+      // Substring-pinned: the check line's content, not the local's name or
       // indentation. The message spells the field's raw read (the wire value),
       // not the decoded enum.
+      //
+      // П11: the unknown-enum check is a release-safe `throw FormatException`,
+      // NOT an `assert` — an assert is stripped in release, so an unknown
+      // present wire value would silently decode to null. The message text is
+      // unchanged.
       final String table = emitTable(validatedTable);
       expect(
         table,
         contains("TextAlign.fromJson(raw.string('align'))"),
         reason: 'the enum still decodes through the hand-written fromJson',
       );
-      expect(table, contains('assert('));
       expect(
         table,
-        contains(r"'Table.align: ' + alignWire + ' is not a TextAlign value'"),
-        reason: 'the message carries the wire value and the enum class name',
+        contains(_enumHardFail('Table.align', 'alignWire', 'TextAlign')),
+        reason: 'the unknown-wire check is a release-safe throw, not an assert',
+      );
+      expect(
+        table,
+        isNot(contains(_enumAssertCheck('TextAlign'))),
+        reason: 'the enum unknown-value check must not ride an assert',
+      );
+      expect(
+        table,
+        contains("alignWire != 'null'"),
+        reason: 'the check still fires only on a PRESENT-but-unknown wire '
+            'value; an absent one stays null',
       );
     });
 
@@ -2812,11 +3109,19 @@ class BadgeComponent extends \$BadgeComponent {
       );
     });
 
-    test('validate: false at the component level emits no assert at all', () {
+    test('validate: false at the component level emits no check at all', () {
       // false means emit NO check at all — the decoder keeps today's
       // `?? default` / zero-value fallback.
       final String table = emitTable(tableOff);
       expect(table, isNot(contains('assert(')));
+      // П11: suppression must survive the hard-fail switch too — the enum check
+      // is gone entirely, not re-emitted as a throw.
+      expect(
+        table,
+        isNot(contains(_enumHardFail('Table.align', 'alignWire', 'TextAlign'))),
+        reason: 'an opted-out component emits no enum hard fail either',
+      );
+      expect(table, isNot(contains('is not a TextAlign value')));
       // The fallbacks are still there (the release path carries them).
       expect(
         table,
@@ -2826,7 +3131,7 @@ class BadgeComponent extends \$BadgeComponent {
     });
 
     test(
-      'validate: false at the field level drops only that field\'s assert',
+      'validate: false at the field level drops only that field\'s check',
       () {
         // Field-level false overrides a component that validates.
         final String table = emitTable(tableFieldOff);
@@ -2837,32 +3142,32 @@ class BadgeComponent extends \$BadgeComponent {
         );
         expect(
           table,
-          contains('assert('),
-          reason: 'the other validated fields keep their asserts',
-        );
-        expect(
-          table,
-          contains(
-            r"'Table.align: ' + alignWire + ' is not a TextAlign value'",
-          ),
+          contains(_enumHardFail('Table.align', 'alignWire', 'TextAlign')),
+          reason: 'the other validated fields keep their checks — the enum '
+              'one as a release-safe throw (П11)',
         );
       },
     );
 
-    test('field-level true does NOT re-enable asserts under a component that '
+    test('field-level true does NOT re-enable checks under a component that '
         'opted out', () {
       // "Either false suppresses": component false + field true stays
       // SUPPRESSED.
       final String table = emitTable(tableFieldTrueComponentFalse);
       expect(table, isNot(contains('assert(')));
+      expect(table, isNot(contains('is not a TextAlign value')));
     });
 
     test(
-      'a required non-nullable enum asserts through the fromJson fallback',
+      'an unknown tone wire value hard-fails the enum decode through the '
+      'fromJson fallback',
       () {
         // The enum check on the fallback spelling
         // (`BadgeTone.fromJson(raw.string('tone')) ?? BadgeTone.fromJson('warn')`):
-        // the wire value that decodes to null trips the assert in debug.
+        // the wire value that decodes to null must HARD-FAIL — П11 switches the
+        // pinned shape from the `assert(...)` (stripped in release, where an
+        // unknown value silently became null/fallback) to a release-safe
+        // `throw FormatException`. Same message, same wire local.
         final String badge = emit(requiredEnum, 'BadgeComponent');
         expect(
           badge,
@@ -2876,7 +3181,25 @@ class BadgeComponent extends \$BadgeComponent {
         );
         expect(
           badge,
-          contains(r"'Badge.tone: ' + toneWire + ' is not a BadgeTone value'"),
+          contains(_enumWireMessage('Badge.tone', 'toneWire', 'BadgeTone')),
+          reason: 'the message text is unchanged — only the failing vehicle '
+              'switches from assert to throw',
+        );
+        expect(
+          badge,
+          contains(_enumHardFail('Badge.tone', 'toneWire', 'BadgeTone')),
+          reason: 'the unknown-wire check throws — it must survive release',
+        );
+        expect(
+          badge,
+          isNot(contains(_enumAssertCheck('BadgeTone'))),
+          reason: 'the enum unknown-value check must not ride an assert',
+        );
+        expect(
+          badge,
+          contains("toneWire == 'null'"),
+          reason: 'a missing wire value still takes the presence spelling; '
+              'only a present-but-unknown value is "not a BadgeTone value"',
         );
       },
     );
@@ -4367,6 +4690,212 @@ class QueryComponent extends \$QueryComponent {
       }
     });
   });
+}
+
+// -----------------------------------------------------------------------------
+// Catalog definitions helper: a recursive-descent reader for the emitter's
+// JSON-shaped Dart literals (`_dartLiteral`'s output)
+// -----------------------------------------------------------------------------
+
+/// The literal keywords [_LiteralReader] reads as scalars.
+const Map<String, Object?> _kLiteralScalars = <String, Object?>{
+  'true': true,
+  'false': false,
+  'null': null,
+};
+
+/// Reads the Dart literals `CodeEmitter._dartLiteral` writes — typed map
+/// literals (`<String, Object?>` + braces), typed list literals (`<Object?>`
+/// plus brackets), single-quoted strings, `true`/`false`/`null`, and numbers —
+/// back into the Dart values they denote.
+///
+/// The `definitions:` map is JSON-representable by construction (that is what
+/// `_dartLiteral` accepts), so a small reader is enough to assert on the map
+/// VALUE rather than on the emitter's line-breaking. Escape sequences are the
+/// emitter's own `_escape` set: a backslash, a single quote, and a dollar sign.
+class _LiteralReader {
+  _LiteralReader(this._source);
+
+  final String _source;
+  int _at = 0;
+
+  /// What is left to read; expected to be empty once [value] has consumed the
+  /// literal.
+  String get remaining => _source.substring(_at);
+
+  /// Skips whitespace and returns the next character without consuming it.
+  String peek() {
+    _skip();
+    if (_at >= _source.length) {
+      fail('the literal ends mid-value: $_source');
+    }
+    return _source[_at];
+  }
+
+  /// Reads one value.
+  Object? value() {
+    return switch (peek()) {
+      // `_dartLiteral` always spells the type arguments (`<String, Object?>{`,
+      // `<Object?>[`); consume them and read the collection that follows. An
+      // untyped `{`/`[` is accepted too, so a spelling change cannot silently
+      // turn a value assertion into a "did not parse" error.
+      '<' => _afterTypeArgs(),
+      '{' => _map(),
+      '[' => _list(),
+      "'" => _string(),
+      _ => _scalar(),
+    };
+  }
+
+  /// Skips the `<...>` type-argument list at the cursor and reads the collection
+  /// literal that follows it.
+  Object? _afterTypeArgs() {
+    _expect('<');
+    int depth = 1;
+    while (true) {
+      final String ch = _source[_at];
+      _at++;
+      if (ch == '<') depth++;
+      if (ch == '>') {
+        depth--;
+        if (depth == 0) break;
+      }
+    }
+    return switch (peek()) {
+      '{' => _map(),
+      '[' => _list(),
+      _ => fail('expected a map or list literal after the type arguments: '
+          '"$remaining"'),
+    };
+  }
+
+  void _skip() {
+    while (_at < _source.length &&
+        (RegExp(r'\s').hasMatch(_source[_at]) ||
+            _source.startsWith('//', _at))) {
+      if (_source.startsWith('//', _at)) {
+        final int end = _source.indexOf('\n', _at);
+        _at = end == -1 ? _source.length : end;
+        continue;
+      }
+      _at++;
+    }
+  }
+
+  Map<String, Object?> _map() {
+    _expect('{');
+    final Map<String, Object?> out = <String, Object?>{};
+    _skip();
+    if (peek() == '}') {
+      _at++;
+      return out;
+    }
+    while (true) {
+      final Object? key = value();
+      expect(
+        key,
+        isA<String>(),
+        reason: 'a definitions key must be a String literal: $key',
+      );
+      _skip();
+      _expect(':');
+      out[key! as String] = value();
+      _skip();
+      if (peek() == ',') {
+        _at++;
+        _skip();
+        // A trailing comma before the closing brace is legal Dart and is what
+        // `_dartLiteral` writes.
+        if (peek() == '}') {
+          _at++;
+          return out;
+        }
+        continue;
+      }
+      _expect('}');
+      return out;
+    }
+  }
+
+  List<Object?> _list() {
+    _expect('[');
+    final List<Object?> out = <Object?>[];
+    _skip();
+    if (peek() == ']') {
+      _at++;
+      return out;
+    }
+    while (true) {
+      out.add(value());
+      _skip();
+      if (peek() == ',') {
+        _at++;
+        _skip();
+        if (peek() == ']') {
+          _at++;
+          return out;
+        }
+        continue;
+      }
+      _expect(']');
+      return out;
+    }
+  }
+
+  String _string() {
+    _expect("'");
+    final StringBuffer out = StringBuffer();
+    while (true) {
+      if (_at >= _source.length) {
+        fail('unterminated string literal in $_source');
+      }
+      final String ch = _source[_at];
+      if (ch == r'\') {
+        final String esc = _source[_at + 1];
+        out.write(switch (esc) {
+          r'\' => r'\',
+          "'" => "'",
+          r'$' => r'$',
+          'n' => '\n',
+          _ => fail('unexpected escape "\\$esc" in $_source'),
+        });
+        _at += 2;
+        continue;
+      }
+      if (ch == "'") {
+        _at++;
+        return out.toString();
+      }
+      out.write(ch);
+      _at++;
+    }
+  }
+
+  Object? _scalar() {
+    _skip();
+    for (final MapEntry<String, Object?> entry in _kLiteralScalars.entries) {
+      if (_source.startsWith(entry.key, _at)) {
+        _at += entry.key.length;
+        return entry.value;
+      }
+    }
+    final Match? number = RegExp(r'-?[0-9]+(\.[0-9]+)?').matchAsPrefix(
+      _source,
+      _at,
+    );
+    if (number != null) {
+      _at = number.end;
+      return num.parse(number.group(0)!);
+    }
+    fail('unrecognized literal token at offset $_at: "$remaining"');
+  }
+
+  void _expect(String ch) {
+    if (peek() != ch) {
+      fail('expected "$ch" at offset $_at of $_source: "${peek()}"');
+    }
+    _at++;
+  }
 }
 
 // -----------------------------------------------------------------------------

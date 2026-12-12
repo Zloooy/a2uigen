@@ -3,6 +3,8 @@
 library;
 
 import 'package:a2ui_core/a2ui_core.dart' show A2uiReturnType, AllowedCallers;
+import 'package:a2uigen_annotation/annotations.dart'
+    show ActionContract, CallContract, FunctionSpec;
 
 import 'schema_introspect.dart';
 
@@ -116,6 +118,9 @@ class PropFieldEntry {
     this.isDouble = false,
     this.validate = true,
     this.bindable = false,
+    this.calls,
+    this.contract,
+    this.actionContract,
   });
 
   /// The constructor parameter's name, e.g. `columns`.
@@ -213,6 +218,17 @@ class PropFieldEntry {
   /// shape-recurse such unions; inner literal bindings may be silently
   /// unresolved at runtime. See `A2uiGenProp.bindable`.
   final bool bindable;
+
+  /// The whitelisted [FunctionSpec]s this prop may carry as `@call` values.
+  /// Null means no call whitelist.
+  final List<FunctionSpec>? calls;
+
+  /// The value-form axis for this prop when [calls] are declared.
+  /// Null means no explicit contract.
+  final CallContract? contract;
+
+  /// The action-kind axis for an action prop, or null when absent.
+  final ActionContract? actionContract;
 }
 
 /// One `@A2uiGenProps()` class resolved for emission: the component's name, its

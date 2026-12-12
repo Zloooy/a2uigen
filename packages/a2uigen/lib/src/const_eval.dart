@@ -11,6 +11,10 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:collection/collection.dart';
 import 'package:source_gen/source_gen.dart';
 
+import 'package:a2ui_core/a2ui_core.dart' show AllowedCallers;
+import 'package:a2uigen_annotation/annotations.dart'
+    show ActionContract, CallContract, FunctionSpec;
+
 import 'annotation_checkers.dart' show a2uiRefChecker;
 import 'annotation_reader.dart' show AnnotationArgs;
 
@@ -40,6 +44,11 @@ Object? evaluateExpression(
     // `Set<Object?>`.
     final SetOrMapLiteral literal =>
       literal.isMap
+          ? _evaluateMapLiteral(literal, parameters: parameters)
+          : literal.isSet
+          ? _evaluateSetLiteral(literal, parameters: parameters)
+          : literal.elements.isNotEmpty &&
+                literal.elements.first is MapLiteralEntry
           ? _evaluateMapLiteral(literal, parameters: parameters)
           : _evaluateSetLiteral(literal, parameters: parameters),
     final InstanceCreationExpression creation => _evaluateCreation(
@@ -332,15 +341,24 @@ Object? dartObjectToPlain(DartObject? object) {
   if (object.toIntValue() case final int i) return i;
   if (object.toDoubleValue() case final double d) return d;
   if (object.toStringValue() case final String s) return s;
-  if (object.toListValue() case final List<DartObject> list) {
-    return <Object?>[for (final DartObject e in list) dartObjectToPlain(e)];
+  // NOTE: avoid pattern-matching with reified generic type args here
+  // (`List<DartObject>`, `Map<DartObject, DartObject>`, etc.). analyzer's
+  // `toMapValue()` is typed as `Map<DartObject?, DartObject?>?` and in some
+  // build contexts the runtime reified type does not match a non-nullable
+  // pattern, causing the match to fail and the whole value to be treated as
+  // un-foldable (silently returning null). That drops @call whitelists.
+  final List<DartObject>? listValue = object.toListValue();
+  if (listValue != null) {
+    return <Object?>[for (final DartObject? e in listValue) dartObjectToPlain(e)];
   }
-  if (object.toSetValue() case final Set<DartObject> set) {
-    return <Object?>{for (final DartObject e in set) dartObjectToPlain(e)};
+  final Set<DartObject>? setValue = object.toSetValue();
+  if (setValue != null) {
+    return <Object?>{for (final DartObject? e in setValue) dartObjectToPlain(e)};
   }
-  if (object.toMapValue() case final Map<DartObject, DartObject> map) {
+  final Map<DartObject?, DartObject?>? mapValue = object.toMapValue();
+  if (mapValue != null) {
     return <Object?, Object?>{
-      for (final MapEntry<DartObject, DartObject> entry in map.entries)
+      for (final MapEntry<DartObject?, DartObject?> entry in mapValue.entries)
         dartObjectToPlain(entry.key): dartObjectToPlain(entry.value),
     };
   }
@@ -865,4 +883,150 @@ List<Object?>? refListFromExpression(Expression? expression, String fieldName) {
     }
   }
   return members;
+}
+
+/// The constant [AllowedCallers] value folded from [object], or null when
+/// [object] is absent/null or not a recognized `AllowedCallers` enum constant.
+AllowedCallers? allowedCallersFromObject(DartObject? object) {
+  if (object == null || object.isNull) return null;
+  if (object.type case final InterfaceType interface) {
+    if (interface.element.name != 'AllowedCallers') return null;
+  } else {
+    return null;
+  }
+  final String? member = enumMemberName(object);
+  return AllowedCallers.values
+      .where((AllowedCallers value) => value.name == member)
+      .firstOrNull;
+}
+
+/// A constant [FunctionSpec] value folded from [object], or null when [object]
+/// is absent/null.
+///
+/// Throws [InvalidGenerationSourceError] when [object] is present but cannot be
+/// folded into a valid [FunctionSpec] — a declared @call whitelist must never
+/// silently degrade to "no calls".
+FunctionSpec? functionSpecFromObject(DartObject? object, {String? fieldName}) {
+  if (object == null || object.isNull) return null;
+  final String? name = object.getField('name')?.toStringValue();
+  final DartObject? schemaField = object.getField('argumentSchemaMap');
+  final Object? schemaPlain = dartObjectToPlain(schemaField);
+  if (name == null || schemaPlain is! Map) {
+    final String where = fieldName == null ? '' : ' on field "$fieldName"';
+    throw InvalidGenerationSourceError(
+      '@A2uiGenProp$where declares a FunctionSpec in calls: that the reader '
+      'cannot fold: expected a const FunctionSpec with a String `name` and a '
+      'const-map `argumentSchemaMap` (JSON-plain values only). '
+      'Got name=${name == null ? '<unreadable>' : '"$name"'}, '
+      'argumentSchemaMap=${schemaPlain == null ? '<unreadable>' : schemaPlain.runtimeType}.',
+    );
+  }
+  final Map<String, Object?> argumentSchemaMap = <String, Object?>{
+    for (final MapEntry<Object?, Object?> entry in schemaPlain.entries)
+      '${entry.key}': entry.value,
+  };
+  final AllowedCallers? allowedCallers =
+      allowedCallersFromObject(object.getField('allowedCallers'));
+  return FunctionSpec(
+    name,
+    argumentSchemaMap,
+    allowedCallers: allowedCallers,
+  );
+}
+
+/// A constant `List<FunctionSpec>` folded to a plain Dart list, or null when
+/// [object] is absent/null (the annotation did not declare `calls:`).
+///
+/// Throws [InvalidGenerationSourceError] when [object] is present but any
+/// element cannot be folded — a declared @call whitelist must never silently
+/// degrade to "no calls".
+List<FunctionSpec>? functionSpecListFromObject(
+  DartObject? object, {
+  String? fieldName,
+}) {
+  if (object == null || object.isNull) return null;
+  final List<DartObject>? list = object.toListValue();
+  if (list == null) {
+    final String where = fieldName == null ? '' : ' on field "$fieldName"';
+    throw InvalidGenerationSourceError(
+      '@A2uiGenProp$where declares calls: but the value is not a const list '
+      'of FunctionSpec values the reader can fold.',
+    );
+  }
+  final List<FunctionSpec> specs = <FunctionSpec>[];
+  for (final DartObject element in list) {
+    final FunctionSpec? spec = functionSpecFromObject(element, fieldName: fieldName);
+    if (spec == null) {
+      final String where = fieldName == null ? '' : ' on field "$fieldName"';
+      throw InvalidGenerationSourceError(
+        '@A2uiGenProp$where declares a calls: entry that is not a const '
+        'FunctionSpec the reader can fold (got a null/unresolved spec).',
+      );
+    }
+    specs.add(spec);
+  }
+  return specs;
+}
+
+/// A constant [CallContract] value folded from [object], or null when [object]
+/// is absent/null.
+///
+/// Throws [InvalidGenerationSourceError] when [object] is present but cannot be
+/// folded — a declared contract must never silently disappear.
+CallContract? callContractFromObject(DartObject? object, {String? fieldName}) {
+  if (object == null || object.isNull) return null;
+  final bool? allowLiteral = object.getField('allowLiteral')?.toBoolValue();
+  final bool? allowBinding = object.getField('allowBinding')?.toBoolValue();
+  final bool? allowCall = object.getField('allowCall')?.toBoolValue();
+  final bool? additionalProperties =
+      object.getField('additionalProperties')?.toBoolValue();
+  if (allowLiteral == null ||
+      allowBinding == null ||
+      allowCall == null ||
+      additionalProperties == null) {
+    final String where = fieldName == null ? '' : ' on field "$fieldName"';
+    throw InvalidGenerationSourceError(
+      '@A2uiGenProp$where declares a contract: that the reader cannot fold: '
+      'expected a const CallContract with readable allowLiteral/allowBinding/'
+      'allowCall/additionalProperties fields.',
+    );
+  }
+  for (final CallContract candidate in const <CallContract>[
+    CallContract.callOnly,
+    CallContract.literalOrCall,
+    CallContract.dynamicValue,
+    CallContract.literalOnly,
+  ]) {
+    if (candidate.allowLiteral == allowLiteral &&
+        candidate.allowBinding == allowBinding &&
+        candidate.allowCall == allowCall &&
+        candidate.additionalProperties == additionalProperties) {
+      return candidate;
+    }
+  }
+  final String where = fieldName == null ? '' : ' on field "$fieldName"';
+  throw InvalidGenerationSourceError(
+    '@A2uiGenProp$where declares a contract: with an unknown CallContract '
+    'shape (allowLiteral=$allowLiteral, allowBinding=$allowBinding, '
+    'allowCall=$allowCall, additionalProperties=$additionalProperties).',
+  );
+}
+
+/// A constant [ActionContract] value folded from [object], or null.
+ActionContract? actionContractFromObject(DartObject? object) {
+  if (object == null || object.isNull) return null;
+  final bool? allowEvent = object.getField('allowEvent')?.toBoolValue();
+  final bool? allowFunctionCall =
+      object.getField('allowFunctionCall')?.toBoolValue();
+  if (allowEvent == null || allowFunctionCall == null) return null;
+  for (final ActionContract candidate in const <ActionContract>[
+    ActionContract.any,
+    ActionContract.eventOnly,
+  ]) {
+    if (candidate.allowEvent == allowEvent &&
+        candidate.allowFunctionCall == allowFunctionCall) {
+      return candidate;
+    }
+  }
+  return null;
 }

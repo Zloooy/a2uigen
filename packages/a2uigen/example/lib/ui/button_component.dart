@@ -4,6 +4,8 @@ import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:a2ui_core/a2ui_core.dart';
 
+import '../alert_function.dart';
+
 part 'button_component.a2ui.g.dart';
 
 /// The `Button` component's props: the single source of truth for its contract.
@@ -24,6 +26,13 @@ abstract class ButtonProps({
   @A2uiGenProp(description: 'The action to run when the button is pressed')
   @override
   final NodeAction? onPress,
+  @A2uiGenProp(
+    description: 'An optional whitelisted command call',
+    calls: <FunctionSpec>[AlertFunction.spec],
+    contract: CallContract.callOnly,
+  )
+  @override
+  final Object? command,
 }) with _$ButtonProps;
 
 /// The `Button` component's implementation: the generated

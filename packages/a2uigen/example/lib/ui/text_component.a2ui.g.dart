@@ -94,10 +94,11 @@ TextProps textPropsFrom(ComponentProps raw) {
   final String variantWire = raw.string('variant') ?? 'null';
   final TextVariant? variant = TextVariant.fromJson(raw.string('variant'));
   if (variantWire != 'null') {
-    assert(
-      variant != null,
-      'Text.variant: ' + variantWire + ' is not a TextVariant value',
-    );
+    if (variant == null) {
+      throw FormatException(
+        'Text.variant: ' + variantWire + ' is not a TextVariant value',
+      );
+    }
   }
   return _TextProps(
     text: raw.string('text') ?? '',

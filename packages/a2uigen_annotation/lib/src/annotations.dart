@@ -112,6 +112,59 @@ class A2uiGenFunction {
   final bool? requiresUserActivation;
 }
 
+/// The value-form axis for a property that carries `@call`-whitelisted values.
+final class CallContract {
+  const CallContract({
+    required this.allowLiteral,
+    required this.allowBinding,
+    required this.allowCall,
+    this.additionalProperties = true,
+  });
+  final bool allowLiteral;
+  final bool allowBinding;
+  final bool allowCall;
+  final bool additionalProperties;
+  static const CallContract callOnly = CallContract(
+    allowLiteral: false,
+    allowBinding: false,
+    allowCall: true,
+    additionalProperties: false,
+  );
+  static const CallContract literalOrCall = CallContract(
+    allowLiteral: true,
+    allowBinding: false,
+    allowCall: true,
+  );
+  static const CallContract dynamicValue = CallContract(
+    allowLiteral: true,
+    allowBinding: true,
+    allowCall: true,
+  );
+  static const CallContract literalOnly = CallContract(
+    allowLiteral: true,
+    allowBinding: false,
+    allowCall: false,
+  );
+}
+
+/// The action-kind axis for an `@A2uiGenAction()` property.
+final class ActionContract {
+  const ActionContract({
+    required this.allowEvent,
+    required this.allowFunctionCall,
+  });
+  final bool allowEvent;
+  final bool allowFunctionCall;
+  static const ActionContract any = ActionContract(
+    allowEvent: true,
+    allowFunctionCall: true,
+  );
+  static const ActionContract eventOnly = ActionContract(
+    allowEvent: true,
+    allowFunctionCall: false,
+  );
+}
+
 /// Describes one property of an `@A2uiGenProps()` class for the emitted schema.
 class A2uiGenProp {
   /// Creates the description for one property.
@@ -127,6 +180,8 @@ class A2uiGenProp {
     this.type,
     this.validate,
     this.bindable = false,
+    this.calls,
+    this.contract,
   });
 
   /// The property's documentation, emitted as the schema `description`.
@@ -188,6 +243,14 @@ class A2uiGenProp {
   /// dynamic+literal recursion fix. Only set to `true` when you control the
   /// runtime and have verified the binder handles this shape end-to-end.
   final bool bindable;
+
+  /// The whitelisted [FunctionSpec]s this prop may carry as `@call` values.
+  /// Null means no call whitelist.
+  final List<FunctionSpec>? calls;
+
+  /// The value-form axis for this prop when [calls] are declared.
+  /// Null means no explicit contract.
+  final CallContract? contract;
 }
 
 /// Marks a property that writes back to the data model.
@@ -216,7 +279,10 @@ class A2uiGenChildList {
 
 /// Marks a property that holds a user action.
 class A2uiGenAction {
-  const A2uiGenAction();
+  const A2uiGenAction({this.contract});
+
+  /// The action-kind axis, or null for the unrestricted published union.
+  final ActionContract? contract;
 }
 
 /// The const data carrier the generated component base declares as a

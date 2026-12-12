@@ -20,6 +20,7 @@ library;
 import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_reader.dart';
 import 'package:a2uigen/src/schema_introspect.dart' show ScalarType;
+import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:collection/collection.dart';
@@ -131,6 +132,454 @@ Future<LibraryElement> resolvePropsHost(
     fullyResolveAllFiles: true,
   );
 }
+
+/// Resolves a **contract-route** host: the canonical stand-ins that carry the
+/// `@call` whitelist surface (`CallContract` + `A2uiGenProp.calls/contract`, and
+/// the Step 2 `ActionContract` + `A2uiGenAction.contract`) plus the trusted core
+/// refs and the `NodeAction` typedef.
+///
+/// The plain [resolvePropsHost] canonical file is the pre-Step-1 shape: its
+/// `A2uiGenProp` declares no `calls:`/`contract:` and its barrel exports neither
+/// contract, so a fixture that spells them there would not resolve at all.
+/// The host declares the two `a2ui_core` enums itself (that file omits them —
+/// see [kCanonicalAnnotationStandInsWithoutCoreEnums]).
+Future<LibraryElement> resolveContractPropsHost(
+  String hostSource, {
+  required String hostUri,
+  List<SyntheticFile> extraFiles = const <SyntheticFile>[],
+}) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      const SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        kCanonicalAnnotationStandInsWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        kCanonicalAnnotationBarrelWithoutCoreEnums,
+      ),
+      const SyntheticFile(
+        kA2uiCoreUri,
+        '$kA2uiCoreNodeActionStandIn\n$a2uiBaseStandIns',
+      ),
+      ...extraFiles,
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
+  );
+}
+
+/// The generated `$`-base stand-ins the contract fixtures' annotated classes
+/// `extend` (the `$<Pascal>Component` / `$<Pascal>Function` convention).
+const String _kContractBases = '''
+abstract class \$WhitelistOkComponent extends ComponentImplementation {}
+abstract class \$WhitelistNoContractComponent extends ComponentImplementation {}
+abstract class \$WhitelistCallForbiddenComponent extends ComponentImplementation {}
+abstract class \$WhitelistEmptyCallsComponent extends ComponentImplementation {}
+abstract class \$WhitelistDuplicateCallComponent extends ComponentImplementation {}
+abstract class \$WhitelistLiteralOrCallComponent extends ComponentImplementation {}
+abstract class \$WhitelistDynamicComponent extends ComponentImplementation {}
+abstract class \$WhitelistRendererOnlyComponent extends ComponentImplementation {}
+abstract class \$WhitelistRendererOnlyMixedComponent extends ComponentImplementation {}
+abstract class \$WhitelistAgentOnlyComponent extends ComponentImplementation {}
+abstract class \$WhitelistRendererOrAgentComponent extends ComponentImplementation {}
+abstract class \$ActionEventOkComponent extends ComponentImplementation {}
+abstract class \$ActionOnScalarComponent extends ComponentImplementation {}
+''';
+
+/// The `@call` whitelist / action-contract validation fixtures (Step 2, item 4).
+///
+/// Each props class breaks exactly ONE rule, so a build error names the class
+/// whose fixture broke it:
+///
+/// * `WhitelistOkProps.command` — `calls:` + `contract: callOnly`: the valid
+///   baseline (`returnsNormally`).
+/// * `WhitelistNoContractProps.command` — a non-empty `calls:` with NO
+///   `contract:`.
+/// * `WhitelistCallForbiddenProps.command` — a non-empty `calls:` with
+///   `contract: CallContract.literalOnly` (`allowCall: false`).
+/// * `WhitelistEmptyCallsProps.command` — `calls: <FunctionSpec>[]`.
+/// * `WhitelistDuplicateCallProps.command` — two specs that carry the SAME
+///   `name` (`ping`), so one `@call` const would match two whitelist entries.
+/// * `WhitelistLiteralOrCallProps.command` / `WhitelistDynamicProps.command` —
+///   the other call-allowing contracts: no diagnostic.
+/// * `WhitelistRendererOnlyProps.command` / `WhitelistRendererOnlyMixedProps.command`
+///   — a `calls:` entry whose `FunctionSpec.allowedCallers` is
+///   `AllowedCallers.rendererOnly`: a model-authored call prop must not whitelist
+///   a renderer-only function (Step 4, П10).
+/// * `WhitelistAgentOnlyProps.command` / `WhitelistRendererOrAgentProps.command`
+///   — `calls:` entries whose `allowedCallers` is `agentOnly` /
+///   `rendererOrAgent`: model-callable, so accepted (control for П10).
+/// * `ActionEventOkProps.onTap` — `@A2uiGenAction(contract: eventOnly)` on an
+///   action ref: valid, classifies as `action`.
+/// * `ActionOnScalarProps.value` — the same marker on a `String?`: the action
+///   kind still requires the action ref type. (`contract` living on
+///   `A2uiGenAction` is what makes an eventOnly **value** prop unspellable.)
+///
+/// The specs ride a plain const carrier: `functionSpecFromObject` folds only the
+/// `FunctionSpec` const's own `name` / `argumentSchemaMap` fields, never the
+/// declaring class, so a `static const FunctionSpec` field is the honest stand-in
+/// for the generated `<Function>.spec` carrier.
+const String _kContractFixtures =
+    '''
+$_kCoreEnums
+$_kSdkStandIns
+$_kContractBases
+
+class Whitelist {
+  static const FunctionSpec ping = FunctionSpec(
+    'ping',
+    <String, Object?>{'type': 'object'},
+  );
+  static const FunctionSpec pong = FunctionSpec(
+    'pong',
+    <String, Object?>{'type': 'object'},
+  );
+  /// A second carrier with the SAME agent-facing name as [ping].
+  static const FunctionSpec pingAgain = FunctionSpec(
+    'ping',
+    <String, Object?>{'type': 'object'},
+  );
+  /// A carrier whose `allowedCallers` is `rendererOnly`: the function may only
+  /// be invoked by the renderer, never by the model, so it must never sit in a
+  /// model-authored prop's `calls:` whitelist (Step 4, П10).
+  static const FunctionSpec rendererOnlyFn = FunctionSpec(
+    'rendererOnlyFn',
+    <String, Object?>{'type': 'object'},
+    allowedCallers: AllowedCallers.rendererOnly,
+  );
+  /// A carrier whose `allowedCallers` is `agentOnly`: model-callable, so a
+  /// `calls:` whitelist entry is legitimate (control case).
+  static const FunctionSpec agentOnlyFn = FunctionSpec(
+    'agentOnlyFn',
+    <String, Object?>{'type': 'object'},
+    allowedCallers: AllowedCallers.agentOnly,
+  );
+  /// A carrier whose `allowedCallers` is `rendererOrAgent`: model-callable, so
+  /// a `calls:` whitelist entry is legitimate (control case).
+  static const FunctionSpec rendererOrAgentFn = FunctionSpec(
+    'rendererOrAgentFn',
+    <String, Object?>{'type': 'object'},
+    allowedCallers: AllowedCallers.rendererOrAgent,
+  );
+}
+
+@A2uiGenProps()
+abstract class WhitelistOkProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.ping],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistOkProps;
+
+mixin _\$WhitelistOkProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistOk', allowedChildren: [])
+class WhitelistOkComponent extends \$WhitelistOkComponent {
+  const WhitelistOkComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistOkProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistNoContractProps({
+  @A2uiGenProp(calls: <FunctionSpec>[Whitelist.ping]) final String? command,
+}) with _\$WhitelistNoContractProps;
+
+mixin _\$WhitelistNoContractProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistNoContract', allowedChildren: [])
+class WhitelistNoContractComponent extends \$WhitelistNoContractComponent {
+  const WhitelistNoContractComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistNoContractProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistCallForbiddenProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.ping],
+    contract: CallContract.literalOnly,
+  )
+  final String? command,
+}) with _\$WhitelistCallForbiddenProps;
+
+mixin _\$WhitelistCallForbiddenProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistCallForbidden', allowedChildren: [])
+class WhitelistCallForbiddenComponent extends \$WhitelistCallForbiddenComponent {
+  const WhitelistCallForbiddenComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistCallForbiddenProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistEmptyCallsProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistEmptyCallsProps;
+
+mixin _\$WhitelistEmptyCallsProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistEmptyCalls', allowedChildren: [])
+class WhitelistEmptyCallsComponent extends \$WhitelistEmptyCallsComponent {
+  const WhitelistEmptyCallsComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistEmptyCallsProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistDuplicateCallProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.ping, Whitelist.pingAgain],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistDuplicateCallProps;
+
+mixin _\$WhitelistDuplicateCallProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistDuplicateCall', allowedChildren: [])
+class WhitelistDuplicateCallComponent extends \$WhitelistDuplicateCallComponent {
+  const WhitelistDuplicateCallComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistDuplicateCallProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistLiteralOrCallProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.ping, Whitelist.pong],
+    contract: CallContract.literalOrCall,
+  )
+  final String? command,
+}) with _\$WhitelistLiteralOrCallProps;
+
+mixin _\$WhitelistLiteralOrCallProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistLiteralOrCall', allowedChildren: [])
+class WhitelistLiteralOrCallComponent extends \$WhitelistLiteralOrCallComponent {
+  const WhitelistLiteralOrCallComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistLiteralOrCallProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistDynamicProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.ping, Whitelist.pong],
+    contract: CallContract.dynamicValue,
+  )
+  final String? command,
+}) with _\$WhitelistDynamicProps;
+
+mixin _\$WhitelistDynamicProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistDynamic', allowedChildren: [])
+class WhitelistDynamicComponent extends \$WhitelistDynamicComponent {
+  const WhitelistDynamicComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistDynamicProps props,
+  ) => throw UnimplementedError();
+}
+
+// --- Step 4 (П10): AllowedCallers enforcement on the `calls:` whitelist ------
+//
+// A model-authored call prop whitelists the functions the model may emit as a
+// `@call`. A function whose `allowedCallers` is `rendererOnly` may only be
+// invoked by the renderer, never by the model, so it must never appear in a
+// prop's `calls:` — the reader must fail the build naming the prop, the props
+// class, and the offending function.
+
+@A2uiGenProps()
+abstract class WhitelistRendererOnlyProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.rendererOnlyFn],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistRendererOnlyProps;
+
+mixin _\$WhitelistRendererOnlyProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistRendererOnly', allowedChildren: [])
+class WhitelistRendererOnlyComponent extends \$WhitelistRendererOnlyComponent {
+  const WhitelistRendererOnlyComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistRendererOnlyProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistRendererOnlyMixedProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.ping, Whitelist.rendererOnlyFn],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistRendererOnlyMixedProps;
+
+mixin _\$WhitelistRendererOnlyMixedProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistRendererOnlyMixed', allowedChildren: [])
+class WhitelistRendererOnlyMixedComponent
+    extends \$WhitelistRendererOnlyMixedComponent {
+  const WhitelistRendererOnlyMixedComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistRendererOnlyMixedProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistAgentOnlyProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.agentOnlyFn],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistAgentOnlyProps;
+
+mixin _\$WhitelistAgentOnlyProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistAgentOnly', allowedChildren: [])
+class WhitelistAgentOnlyComponent extends \$WhitelistAgentOnlyComponent {
+  const WhitelistAgentOnlyComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistAgentOnlyProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class WhitelistRendererOrAgentProps({
+  @A2uiGenProp(
+    calls: <FunctionSpec>[Whitelist.rendererOrAgentFn],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$WhitelistRendererOrAgentProps;
+
+mixin _\$WhitelistRendererOrAgentProps {
+  String? get command;
+}
+
+@A2uiGenComponent('WhitelistRendererOrAgent', allowedChildren: [])
+class WhitelistRendererOrAgentComponent
+    extends \$WhitelistRendererOrAgentComponent {
+  const WhitelistRendererOrAgentComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    WhitelistRendererOrAgentProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class ActionEventOkProps({
+  @A2uiGenAction(contract: ActionContract.eventOnly)
+  final A2uiGenActionRef? onTap,
+}) with _\$ActionEventOkProps;
+
+mixin _\$ActionEventOkProps {
+  A2uiGenActionRef? get onTap;
+}
+
+@A2uiGenComponent('ActionEventOk', allowedChildren: [])
+class ActionEventOkComponent extends \$ActionEventOkComponent {
+  const ActionEventOkComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    ActionEventOkProps props,
+  ) => throw UnimplementedError();
+}
+
+@A2uiGenProps()
+abstract class ActionOnScalarProps({
+  @A2uiGenAction(contract: ActionContract.eventOnly) final String? value,
+}) with _\$ActionOnScalarProps;
+
+mixin _\$ActionOnScalarProps {
+  String? get value;
+}
+
+@A2uiGenComponent('ActionOnScalar', allowedChildren: [])
+class ActionOnScalarComponent extends \$ActionOnScalarComponent {
+  const ActionOnScalarComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    ActionOnScalarProps props,
+  ) => throw UnimplementedError();
+}
+''';
 
 /// The generated `$`-base stand-ins the unified annotated implementation
 /// classes `extend` (validated against the `$<Pascal>Component` /
@@ -1385,6 +1834,7 @@ class A2uiGenProp {
 /// fixture's interpolation does not re-interpret it.
 const String _kTypedCanonicalStandIns =
     '''
+$a2uiActionContractStandIn
 $_kScalarEnumStandIn
 $_kFormatEnumStandIn
 class A2uiGenProps {
@@ -1459,7 +1909,8 @@ class A2uiGenChildList {
 }
 
 class A2uiGenAction {
-  const A2uiGenAction();
+  final ActionContract? contract;
+  const A2uiGenAction({this.contract});
 }
 
 class A2uiGenRef {
@@ -1524,6 +1975,7 @@ export 'src/annotations.dart'
         A2uiGenRef,
         A2uiGenScalar,
         A2uiGenWritable,
+        ActionContract,
         ComponentSpec,
         FunctionSpec;
 ''';
@@ -4220,7 +4672,524 @@ enum PartAlign {
       expect(align.enumMemberNames, <String>['start', 'end']);
     });
   });
+
+  // ===========================================================================
+  // The `@call` whitelist prop contract + the ActionContract axis (Step 2).
+  //
+  // The diagnostics Step 2 adds to the reader. Each breaks exactly one rule and
+  // must fail the build NAMING the offending prop; a rule that fires late (in
+  // the emitter) would let a half-declared whitelist reach the generated code.
+  //
+  // ## The API contract these tests assume
+  //
+  // * `A2uiGenProp` carries `calls:` (`List<FunctionSpec>?`) and `contract:`
+  //   (`CallContract?`) — landed in Step 1 — and `A2uiGenAction` carries
+  //   `contract:` (`ActionContract?`) — Step 2, a separate axis.
+  // * `PropsReader.readProps` (via the classifier / `prop_validator`) rejects a
+  //   whitelist that cannot mean anything: `calls:` with no contract, a contract
+  //   with `allowCall: false`, an empty list, or two specs sharing one agent-
+  //   facing name.
+  // * The action contract sits ONLY on `@A2uiGenAction`, so an eventOnly value
+  //   prop is unspellable; the check these tests can run is that the action
+  //   marker still demands the action ref type when it carries a contract.
+  // ===========================================================================
+
+  group('the @call whitelist contract diagnostics', () {
+    late final LibraryElement contractLibrary;
+
+    setUpAll(() async {
+      contractLibrary = await resolveContractPropsHost(
+        _kContractFixtures,
+        hostUri: 'package:my_app/lib/contract_synthetic.dart',
+      );
+    });
+
+    /// Reads the contract fixture whose annotated class is [componentClass].
+    PropsModel readContract(String componentClass) =>
+        reader.readProps(classNamed(contractLibrary, componentClass));
+
+    test('the valid whitelist baseline reads without a diagnostic', () {
+      // Discriminating: every rejection below must be about the contract, not
+      // about `calls:` existing at all.
+      expect(() => readContract('WhitelistOkComponent'), returnsNormally);
+    });
+
+    test(
+      'calls: with no contract: fails the build naming the prop',
+      () {
+        expect(
+          () => readContract('WhitelistNoContractComponent'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('command'),
+                contains('WhitelistNoContractProps'),
+                contains('contract'),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'calls: with a contract that forbids calls fails naming the prop',
+      () {
+        // literalOnly is allowCall: false: the whitelist can never be used, so
+        // the annotation is a contradiction rather than a narrower schema.
+        expect(
+          () => readContract('WhitelistCallForbiddenComponent'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('command'),
+                contains('WhitelistCallForbiddenProps'),
+                anyOf(contains('@call'), contains('allowCall')),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    test('an empty calls: list fails the build naming the prop', () {
+      // An empty whitelist means "no call may ever appear" — the prop has no
+      // reason to carry the key, and emitting an empty oneOf is invalid JSON
+      // Schema. The build must reject it, not silently fall back to the kind.
+      expect(
+        () => readContract('WhitelistEmptyCallsComponent'),
+        throwsA(
+          isA<InvalidGenerationSourceError>().having(
+            (InvalidGenerationSourceError e) => e.message,
+            'message',
+            allOf(
+              contains('command'),
+              contains('WhitelistEmptyCallsProps'),
+              anyOf(contains('empty'), contains('no ')),
+            ),
+          ),
+        ),
+      );
+    });
+
+    test('duplicate call names in calls: fail naming the prop and the name', () {
+      // Two entries whose `name` is `ping` would emit two identical `@call`
+      // const branches: the whitelist stops being a set and the decoder's
+      // name-keyed lookup becomes ambiguous. The error must name the duplicate.
+      expect(
+        () => readContract('WhitelistDuplicateCallComponent'),
+        throwsA(
+          isA<InvalidGenerationSourceError>().having(
+            (InvalidGenerationSourceError e) => e.message,
+            'message',
+            allOf(
+              contains('command'),
+              contains('ping'),
+              anyOf(contains('duplicate'), contains('twice')),
+            ),
+          ),
+        ),
+      );
+    });
+
+    // --- Step 4 (П10): AllowedCallers enforcement on the `calls:` whitelist ---
+    //
+    // A model-authored call prop whitelists the functions the model may emit as
+    // a `@call`. A `FunctionSpec` whose `allowedCallers` is `rendererOnly`
+    // designates a function the renderer alone may invoke; letting it into a
+    // prop's `calls:` would hand the model a call it is not allowed to make.
+    // The reader must reject it at build time, naming the prop, the props class,
+    // and the offending function, and stating the rendererOnly reason.
+
+    test(
+      'a rendererOnly function in calls: fails the build naming the prop, '
+      'the props class, and the function',
+      () {
+        expect(
+          () => readContract('WhitelistRendererOnlyComponent'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('command'),
+                contains('WhitelistRendererOnlyProps'),
+                contains('rendererOnlyFn'),
+                contains('rendererOnly'),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'a rendererOnly function mixed with a valid one still fails naming '
+      'the offending function',
+      () {
+        // The valid `ping` entry must not mask the violation: the fold rejects
+        // the whole whitelist and names the rendererOnly entry specifically.
+        expect(
+          () => readContract('WhitelistRendererOnlyMixedComponent'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('command'),
+                contains('WhitelistRendererOnlyMixedProps'),
+                contains('rendererOnlyFn'),
+                contains('rendererOnly'),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'an agentOnly function in calls: reads without a diagnostic',
+      () {
+        // Control: `allowedCallers: agentOnly` is model-callable, so the
+        // rendererOnly rejection is about the caller class, not about
+        // `allowedCallers` being declared at all.
+        expect(
+          () => readContract('WhitelistAgentOnlyComponent'),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'a rendererOrAgent function in calls: reads without a diagnostic',
+      () {
+        // Control: `allowedCallers: rendererOrAgent` includes the model, so it
+        // is a legitimate whitelist entry.
+        expect(
+          () => readContract('WhitelistRendererOrAgentComponent'),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'a contract that allows calls accepts a multi-call whitelist',
+      () {
+        // The other two call-allowing contracts: literalOrCall (allowLiteral +
+        // allowCall) and dynamicValue (all three). Neither may trip the
+        // diagnostics above — they differ from callOnly only in what ELSE the
+        // value may be.
+        expect(
+          () => readContract('WhitelistLiteralOrCallComponent'),
+          returnsNormally,
+        );
+        expect(
+          () => readContract('WhitelistDynamicComponent'),
+          returnsNormally,
+        );
+      },
+    );
+
+    test('the reader threads a multi-call whitelist in order', () {
+      final PropsModel model = readContract('WhitelistLiteralOrCallComponent');
+      final PropFieldEntry entry = field(model, 'command');
+      final String missing =
+          'calls: <FunctionSpec>[ping, pong] must reach PropFieldEntry.calls '
+          'as the annotated list (Step 1 threaded a one-element list; the '
+          'multi-element fold is what Step 2 emits one branch per entry from)';
+      final Object? calls;
+      try {
+        calls = (entry as dynamic).calls;
+      } on NoSuchMethodError {
+        fail(missing);
+      }
+      expect(calls, isA<List<Object?>>(), reason: missing);
+      final List<Object?> whitelist = calls! as List<Object?>;
+      expect(
+        whitelist.map((Object? spec) => (spec as dynamic).name).toList(),
+        equals(<Object?>['ping', 'pong']),
+        reason:
+            'the whitelist keeps the declared order and every entry — a fold '
+            'that dropped or reordered one would silently narrow the schema',
+      );
+    });
+
+    test('a non-null contract without calls: reports as configured', () {
+      // Not on the Step 2 rejection list: `contract:` alone narrows the value
+      // form and is meaningful, so it must not fail. Pinned so the new
+      // diagnostics cannot be written as "calls XOR contract".
+      expect(
+        () => readContract('ActionEventOkComponent'),
+        returnsNormally,
+      );
+    });
+  });
+
+  group('the ActionContract axis: structural scope', () {
+    late final LibraryElement actionContractLibrary;
+
+    setUpAll(() async {
+      actionContractLibrary = await resolveContractPropsHost(
+        _kContractFixtures,
+        hostUri: 'package:my_app/lib/action_contract_synthetic.dart',
+      );
+    });
+
+    test(
+      'an eventOnly contract on an action ref classifies the field as action',
+      () {
+        // The contract rides the marker without changing the kind: the field is
+        // still an action prop, restricted in what its Action schema carries.
+        final PropsModel model = reader.readProps(
+          classNamed(actionContractLibrary, 'ActionEventOkComponent'),
+        );
+        expect(field(model, 'onTap').kind, PropFieldKind.action);
+      },
+    );
+
+    test(
+      'an action marker with a contract on a scalar still fails the build',
+      () {
+        // The axis is scoped to the action kind: `contract` lives on
+        // @A2uiGenAction, so the misuse these tests CAN express is the marker on
+        // a non-action type — and the action-ref requirement still rejects it,
+        // naming the field.
+        expect(
+          () =>
+              reader.readProps(
+                classNamed(actionContractLibrary, 'ActionOnScalarComponent'),
+              ),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              contains('value'),
+            ),
+          ),
+        );
+      },
+    );
+  });
+
+  // ===========================================================================
+  // STEP 3 REGRESSION (item 2) — the AST-fallback `PropAnnotation` must carry
+  // `calls:` / `contract:`.
+  //
+  // `annotation_reader.dart` builds the `@A2uiGenProp` data on two routes. The
+  // constant route (`propValue != null`) sets `calls:` and `contract:`. The
+  // declaration-AST fallback (`else if (propArgsFor() case ...)`) builds a
+  // `PropAnnotation` that sets NEITHER — so a prop whose annotation only folds
+  // off the AST loses its whitelist entirely, exactly as the const-alias case
+  // does on the constant route.
+  //
+  // No existing test reaches that fallback: under the fully-resolved
+  // canonical-URI harness every `@A2uiGenProp` constant computes. The fixture
+  // below forces it by making the `A2uiGenProp` **constructor non-`const`**
+  // (see [kCanonicalAnnotationStandInsUnresolvablePropConst]), the same trigger
+  // `kCanonicalAnnotationStandInsUnresolvableConsts` uses for
+  // `A2uiGenComponent`/`A2uiGenFunction`.
+  //
+  // The prop also rides the const ALIAS spec shape, so this is the real
+  // generated-code combination: an aliased `FunctionSpec` read off the AST.
+  //
+  // ## What the fix must satisfy
+  //
+  // The fallback `PropAnnotation` must fold `calls:` and `contract:` too —
+  // through the same `const_eval` folders the constant route uses, extended to
+  // resolve a const alias to another class's const field.
+  // ===========================================================================
+
+  group('the AST fallback carries calls:/contract: (Step 3 regression)', () {
+    late final LibraryElement astFoldLibrary;
+
+    setUpAll(() async {
+      astFoldLibrary = await resolveAstFoldPropsHost(
+        kAstFoldWhitelistSource,
+        hostUri: 'package:my_app/lib/ast_fold_whitelist.dart',
+      );
+    });
+
+    test(
+      'the fixture really does reach the AST fallback',
+      () {
+        // The premise for the test below: if the annotation constant computed,
+        // the reader would take the constant route and the assertion would pin
+        // nothing. The non-const `A2uiGenProp` constructor must leave the
+        // application unfoldable.
+        final InterfaceElement propsClass = classNamed(
+          astFoldLibrary,
+          'AstWhitelistProps',
+        );
+        final FieldElement command = propsClass.fields.singleWhere(
+          (FieldElement f) => f.name == 'command',
+        );
+        final bool anyFolded = command.metadata.annotations
+            .map((ElementAnnotation meta) => meta.computeConstantValue())
+            .any((DartObject? value) => value != null);
+        expect(
+          anyFolded,
+          isFalse,
+          reason:
+            'the @A2uiGenProp on AstWhitelistProps.command must NOT fold on the '
+            'constant route, or this group pins the wrong route (the whole point '
+            'is the declaration-AST fallback)',
+        );
+      },
+    );
+
+    test(
+      'the AST fallback threads calls: and contract: onto the entry',
+      () {
+        final PropsModel model = reader.readProps(
+          classNamed(astFoldLibrary, 'AstWhitelistComponent'),
+        );
+        final PropFieldEntry entry = model.fields.singleWhere(
+          (PropFieldEntry f) => f.name == 'command',
+        );
+
+        final Object? calls;
+        try {
+          calls = (entry as dynamic).calls;
+        } on NoSuchMethodError {
+          fail(
+            'the AST-fallback PropAnnotation must set calls: — add it to the '
+                'else-if branch in annotation_reader.dart',
+          );
+        }
+        expect(
+          calls,
+          isA<List<Object?>>(),
+          reason:
+            'calls: <FunctionSpec>[AstGreetFunction.spec] must survive the '
+            'declaration-AST fold (a null here means the fallback PropAnnotation '
+            'sets no calls: at all)',
+        );
+        final List<Object?> whitelist = calls! as List<Object?>;
+        expect(
+          whitelist,
+          hasLength(1),
+          reason: 'the fixture whitelists exactly one function',
+        );
+        expect(
+          (whitelist.single as dynamic).name,
+          equals('greet'),
+          reason:
+            "the aliased spec's name must fold to 'greet' on the AST route too",
+        );
+        expect(
+          (whitelist.single as dynamic).argumentSchemaMap,
+          equals(<String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'volume': <String, Object?>{'type': 'number'},
+            },
+            'required': <Object?>['volume'],
+            'unevaluatedProperties': false,
+          }),
+          reason:
+            'the aliased spec must carry the declaring base\'s '
+            'argumentSchemaMap INTACT on the AST route',
+        );
+
+        Object? contract;
+        try {
+          contract = (entry as dynamic).contract;
+        } on NoSuchMethodError {
+          fail(
+            'the AST-fallback PropAnnotation must set contract: — add it to '
+                'the else-if branch in annotation_reader.dart',
+          );
+        }
+        expect(
+          contract,
+          isNotNull,
+          reason:
+            'contract: CallContract.callOnly must survive the declaration-AST '
+            'fold, not only the constant route',
+        );
+        expect(
+          <Object?>[
+            (contract as dynamic).allowLiteral,
+            (contract as dynamic).allowBinding,
+            (contract as dynamic).allowCall,
+            (contract as dynamic).additionalProperties,
+          ],
+          equals(<Object?>[false, false, true, false]),
+          reason: 'the folded contract is callOnly',
+        );
+      },
+    );
+  });
 }
+
+/// The AST-route whitelist fixture: the **const alias** spec shape (the real
+/// generated code: `spec` re-declared from another class's const field) on a
+/// prop whose `@A2uiGenProp` only the AST fallback can read.
+///
+/// * `AstGreetFunction.spec` — the alias to `$AstGreetFunction.spec`; the base
+///   carries the direct `FunctionSpec` construction.
+/// * `AstWhitelistProps.command` — `calls:` + `contract: CallContract.callOnly`.
+///   Both must survive the AST fold: the whitelist is the prop's contract, and
+///   an annotation the fallback reads must not silently lose it.
+const String _kAstFoldWhitelistSource =
+    '''
+$_kCoreEnums
+$_kSdkStandIns
+
+abstract class \$AstGreetFunction extends FunctionImplementation {
+  static const FunctionSpec spec = FunctionSpec(
+    'greet',
+    <String, Object?>{
+      'type': 'object',
+      'properties': <String, Object?>{'volume': <String, Object?>{'type': 'number'}},
+      'required': <Object?>['volume'],
+      'unevaluatedProperties': false,
+    },
+  );
+}
+
+abstract class \$AstWhitelistComponent extends ComponentImplementation {}
+
+class AstGreetFunction extends \$AstGreetFunction {
+  const AstGreetFunction();
+
+  static const FunctionSpec spec = \$AstGreetFunction.spec;
+}
+
+@A2uiGenProps()
+abstract class AstWhitelistProps({
+  @A2uiGenProp(
+    description: 'The command',
+    calls: <FunctionSpec>[AstGreetFunction.spec],
+    contract: CallContract.callOnly,
+  )
+  final String? command,
+}) with _\$AstWhitelistProps;
+
+mixin _\$AstWhitelistProps {
+  String? get command;
+}
+
+@A2uiGenComponent('AstWhitelist', allowedChildren: [])
+class AstWhitelistComponent extends \$AstWhitelistComponent {
+  const AstWhitelistComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    AstWhitelistProps props,
+  ) => throw UnimplementedError();
+}
+''';
+
+/// The AST-route whitelist fixture (Step 3, item 2): the `@A2uiGenProp`
+/// arguments are reachable ONLY through `annotation_reader.dart`'s declaration
+/// AST fallback, so this is the fixture that pins that route.
+const String kAstFoldWhitelistSource = _kAstFoldWhitelistSource;
 
 /// A main library plus its `part` files, resolved together.
 class CrossFileLibrary {

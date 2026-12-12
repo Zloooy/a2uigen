@@ -17,5 +17,7 @@ export 'src/annotations.dart'
         A2uiGenRef,
         A2uiGenScalar,
         A2uiGenWritable,
+        ActionContract,
+        CallContract,
         ComponentSpec,
         FunctionSpec;

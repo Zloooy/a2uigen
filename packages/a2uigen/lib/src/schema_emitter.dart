@@ -15,6 +15,9 @@
 /// they come from `schema_eval.dart`'s `commonSchemaFallback` table verbatim.
 library;
 
+import 'package:a2uigen_annotation/annotations.dart'
+    show ActionContract, CallContract, FunctionSpec;
+
 import 'props_model.dart';
 import 'schema_eval.dart';
 import 'schema_introspect.dart' show ScalarType;
@@ -178,6 +181,20 @@ class SchemaEmitter {
     PropFieldEntry field, {
     bool allowPassthrough = true,
   }) {
+    // A call-whitelisted prop: emit a catalogDefRef to a def containing a oneOf
+    // over the whitelisted @call shapes. The def carries no per-prop annotation
+    // keywords; description/default stay on the prop.
+    if (field.calls case final List<FunctionSpec> calls
+        when calls.isNotEmpty && field.contract != null) {
+      final String defName = _callDefName(calls, field.contract!);
+      _recordCatalogDef(defName, _callDefinition(calls, field.contract!));
+      return <String, Object?>{
+        kCatalogDefRef: '#/\$defs/$defName',
+        if (field.description case final String description)
+          'description': description,
+        if (field.defaultValue != null) 'default': field.defaultValue,
+      };
+    }
     // The wire shape is chosen by the classified kind; the annotation keywords
     // (`description`, `default`) are the only keys allowed to sit beside a marker,
     // so they are merged last and only when present.
@@ -231,7 +248,7 @@ class SchemaEmitter {
       PropFieldKind.enumerated => _enumerated(field),
       PropFieldKind.child => _common('child'),
       PropFieldKind.childList => _common('childList'),
-      PropFieldKind.action => _common('action'),
+      PropFieldKind.action => _actionSchema(field),
       // The function-route kinds: the bare map is the `any` shape, the
       // DynamicValue union comes from the common table, and a `List<bool>` arg is
       // the published and/or `array` of DynamicBoolean items.
@@ -465,6 +482,92 @@ class SchemaEmitter {
         _common('functionCall'),
       ],
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Call whitelist
+  // ---------------------------------------------------------------------------
+
+  String _callDefName(List<FunctionSpec> calls, CallContract contract) {
+    final String names = calls
+        .map((FunctionSpec spec) => spec.name)
+        .join('_Or_');
+    final String suffix = switch (contract) {
+      CallContract.callOnly => 'callOnly',
+      CallContract.literalOrCall => 'literalOrCall',
+      CallContract.dynamicValue => 'dynamicValue',
+      CallContract.literalOnly => 'literalOnly',
+      _ => 'custom',
+    };
+    return 'FunctionCall_${suffix}_$names';
+  }
+
+  Map<String, Object?> _callDefinition(
+    List<FunctionSpec> calls,
+    CallContract contract,
+  ) {
+    return <String, Object?>{
+      'oneOf': <Object?>[
+        for (final FunctionSpec spec in calls)
+          <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              '@call': <String, Object?>{'const': spec.name},
+              'args': _deepCopyValue(spec.argumentSchemaMap),
+            },
+            'required': <Object?>['@call', 'args'],
+            'additionalProperties': contract.additionalProperties,
+          },
+      ],
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Action axis
+  // ---------------------------------------------------------------------------
+
+  Map<String, Object?> _actionSchema(PropFieldEntry field) {
+    final ActionContract? contract = field.actionContract;
+    if (contract == null ||
+        (contract.allowEvent && contract.allowFunctionCall)) {
+      return _common('action');
+    }
+    final String defName = _actionDefName(contract);
+    _recordCatalogDef(defName, _actionDefinition(contract));
+    return <String, Object?>{kCatalogDefRef: '#/\$defs/$defName'};
+  }
+
+  String _actionDefName(ActionContract contract) {
+    if (contract.allowEvent && !contract.allowFunctionCall) {
+      return 'Action_eventOnly';
+    }
+    if (!contract.allowEvent && contract.allowFunctionCall) {
+      return 'Action_functionCallOnly';
+    }
+    return 'Action_custom_${contract.allowEvent}_${contract.allowFunctionCall}';
+  }
+
+  Map<String, Object?> _actionDefinition(ActionContract contract) {
+    final List<Object?> branches = <Object?>[];
+    if (contract.allowEvent) {
+      branches.add(<String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'event': <String, Object?>{'type': 'object'},
+        },
+        'required': <Object?>['event'],
+      });
+    }
+    if (contract.allowFunctionCall) {
+      branches.add(<String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'functionCall': _common('functionCall'),
+        },
+        'required': <Object?>['functionCall'],
+      });
+    }
+    return <String, Object?>{'anyOf': branches};
   }
 
   // ---------------------------------------------------------------------------

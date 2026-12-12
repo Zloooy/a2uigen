@@ -14,27 +14,34 @@ part of 'button_component.dart';
 mixin _$ButtonProps {
   String get label;
   NodeAction? get onPress;
+  Object? get command;
 
-  ButtonProps copyWith({String? label, NodeAction? onPress}) => _ButtonProps(
-    label: label ?? this.label,
-    onPress: onPress ?? this.onPress,
-  );
+  ButtonProps copyWith({String? label, NodeAction? onPress, Object? command}) =>
+      _ButtonProps(
+        label: label ?? this.label,
+        onPress: onPress ?? this.onPress,
+        command: command ?? this.command,
+      );
 
   @override
   bool operator ==(Object other) =>
-      other is _ButtonProps && other.label == label && other.onPress == onPress;
+      other is _ButtonProps &&
+      other.label == label &&
+      other.onPress == onPress &&
+      other.command == command;
 
   @override
-  int get hashCode => Object.hash(label, onPress);
+  int get hashCode => Object.hash(label, onPress, command);
 
   @override
-  String toString() => 'ButtonProps(label: $label, onPress: $onPress)';
+  String toString() =>
+      'ButtonProps(label: $label, onPress: $onPress, command: $command)';
 }
 
 /// The generated concrete implementation of [ButtonProps] — the storage the
 /// user class leaves to the part file (freezed's Concrete half).
 class _ButtonProps implements ButtonProps {
-  const _ButtonProps({required this.label, this.onPress});
+  const _ButtonProps({required this.label, this.onPress, this.command});
 
   @override
   final String label;
@@ -43,10 +50,15 @@ class _ButtonProps implements ButtonProps {
   final NodeAction? onPress;
 
   @override
-  ButtonProps copyWith({String? label, NodeAction? onPress}) => _ButtonProps(
-    label: label ?? this.label,
-    onPress: onPress ?? this.onPress,
-  );
+  final Object? command;
+
+  @override
+  ButtonProps copyWith({String? label, NodeAction? onPress, Object? command}) =>
+      _ButtonProps(
+        label: label ?? this.label,
+        onPress: onPress ?? this.onPress,
+        command: command ?? this.command,
+      );
 }
 
 final ComponentApi buttonComponentApi = ComponentApi(
@@ -105,6 +117,10 @@ final ComponentApi buttonComponentApi = ComponentApi(
         'commonTypesRef': 'common_types.json#/\$defs/Action',
         'description': 'The action to run when the button is pressed',
       },
+      'command': <String, Object?>{
+        'catalogDefRef': '#/\$defs/FunctionCall_callOnly_alert',
+        'description': 'An optional whitelisted command call',
+      },
       'weight': <String, Object?>{
         'type': 'number',
         'description': 'The relative weight of this component within a Row or Column. This is similar to the CSS \'flex-grow\' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column.',
@@ -120,6 +136,7 @@ ButtonProps buttonPropsFrom(ComponentProps raw) {
   return _ButtonProps(
     label: raw.string('label') ?? '',
     onPress: raw.action('onPress'),
+    command: raw.value('command'),
   );
 }
 
@@ -177,6 +194,10 @@ class $ButtonComponent extends ComponentImplementation {
         ],
         'commonTypesRef': 'common_types.json#/\$defs/Action',
         'description': 'The action to run when the button is pressed',
+      },
+      'command': <String, Object?>{
+        'catalogDefRef': '#/\$defs/FunctionCall_callOnly_alert',
+        'description': 'An optional whitelisted command call',
       },
       'weight': <String, Object?>{
         'type': 'number',
