@@ -77,8 +77,16 @@ final FunctionApi setDataFunctionApi = FunctionApi(
   description: 'Writes a value to a path in the surface data model. Every component bound to that path updates. Use it from a component action such as a Button\'s onPress to change what the surface shows. This function has no return value.',
 );
 
-SetDataArgs setDataArgsFrom(Map<String, Object?> raw) {
-  return _SetDataArgs(path: raw['path'] as String? ?? '', value: raw['value']);
+SetDataArgs setDataArgsFrom(Map<String, Object?> raw, DataContext context) {
+  final String? pathDecoded = string.decode(
+    A2uiCodec.unwrapDeep(raw['path']),
+    A2uiFunctionCodecContext(key: 'path', args: raw, dataContext: context),
+  );
+  final Object? valueDecoded = any.decode(
+    A2uiCodec.unwrapDeep(raw['value']),
+    A2uiFunctionCodecContext(key: 'value', args: raw, dataContext: context),
+  );
+  return _SetDataArgs(path: pathDecoded ?? '', value: valueDecoded);
 }
 
 class $SetDataFunction extends FunctionImplementation {
@@ -135,7 +143,7 @@ class $SetDataFunction extends FunctionImplementation {
     DataContext context, [
     CancellationSignal? cancellationSignal,
   ]) {
-    SetDataFunction.call(setDataArgsFrom(args), context);
+    SetDataFunction.call(setDataArgsFrom(args, context), context);
     return null;
   }
 }

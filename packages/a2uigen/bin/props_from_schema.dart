@@ -4,7 +4,7 @@ library;
 
 import 'dart:io' as io;
 
-import 'package:a2uigen/src/props_class_emitter.dart';
+import 'package:a2uigen/src/schema_to_props/props_from_schema.dart';
 
 Future<void> main(List<String> args) async {
   io.exitCode = await propsFromSchema(
@@ -16,5 +16,6 @@ Future<void> main(List<String> args) async {
       file.writeAsStringSync(content);
     },
     stderr: (String message) => io.stderr.writeln(message),
+    stdout: (String message) => io.stdout.writeln(message),
   );
 }

@@ -12,6 +12,7 @@ import 'dart:io' as io;
 import 'package:a2ui_core/a2ui_core.dart' as core;
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
+import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:json_schema_builder/json_schema_builder.dart';
@@ -22,7 +23,7 @@ import 'annotation_checkers.dart';
 import 'code_emitter.dart';
 import 'props_generator.dart';
 import 'props_model.dart';
-import 'schema_emitter.dart';
+import 'schema_assembler.dart';
 
 /// The result of [generateCatalogJson].
 class CatalogJsonExportResult {
@@ -97,6 +98,11 @@ class CatalogJsonExportFailure implements Exception {
 /// Optional metadata overrides ([titleOverride], [descriptionOverride],
 /// [protocolVersionOverride]) apply only to catalogs selected for this run and
 /// take precedence over metadata declared in source.
+///
+/// When [check] is true, no files are written. Each exported document is
+/// compared (under D2 canonical form) with the existing file at its output path,
+/// or with [checkFile] when provided for a single exported catalog. A difference
+/// throws [CatalogJsonExportException] (exit code 1 in the CLI).
 Future<CatalogJsonExportResult> generateCatalogJson({
   required String projectDirectory,
   required String outputDirectory,
@@ -106,6 +112,8 @@ Future<CatalogJsonExportResult> generateCatalogJson({
   String? descriptionOverride,
   String? protocolVersionOverride,
   void Function(String)? onWarning,
+  bool check = false,
+  String? checkFile,
 }) async {
   final String projectPath = p.normalize(p.absolute(projectDirectory));
   final String outputPath = p.normalize(p.absolute(outputDirectory));
@@ -128,54 +136,117 @@ Future<CatalogJsonExportResult> generateCatalogJson({
   }
 
   _normalizePackageConfig(projectPath);
-  final List<_ResolvedCatalog> catalogs = await _discoverCatalogs(projectPath);
-  if (catalogs.isEmpty) {
-    throw CatalogJsonExportException(
-      'No @A2uiGenCatalog definitions found in "$projectPath".',
-    );
-  }
-
-  final List<_ResolvedCatalog> selected = _selectCatalogs(
-    catalogs,
-    catalogSelectors,
+  final AnalysisContextCollection collection = AnalysisContextCollection(
+    includedPaths: <String>[projectPath],
+    resourceProvider: PhysicalResourceProvider.INSTANCE,
+    sdkPath: _dartSdkPath(),
   );
-
-  // Build all documents first; fail-the-run means no partial JSON on disk.
-  final List<_ExportDocument> documents = <_ExportDocument>[];
-  for (final _ResolvedCatalog catalog in selected) {
-    documents.add(
-      _buildDocument(
-        catalog,
-        titleOverride: titleOverride,
-        descriptionOverride: descriptionOverride,
-        protocolVersionOverride: protocolVersionOverride,
-      ),
+  try {
+    final List<_ResolvedCatalog> catalogs = await _discoverCatalogs(
+      projectPath,
+      collection,
     );
-  }
+    if (catalogs.isEmpty) {
+      throw CatalogJsonExportException(
+        'No @A2uiGenCatalog definitions found in "$projectPath".',
+      );
+    }
 
-  io.Directory(outputPath).createSync(recursive: true);
-
-  final List<_PlannedWrite> planned = _planWrites(
-    documents,
-    outputPath,
-    onWarning: onWarning,
-  );
-
-  final List<CatalogJsonExportEntry> entries = <CatalogJsonExportEntry>[];
-  for (final _PlannedWrite write in planned) {
-    final String encoded = _encodeJson(write.document, pretty: pretty);
-    io.File(write.outputPath).writeAsStringSync(encoded);
-    entries.add(
-      CatalogJsonExportEntry(
-        catalogId: write.catalogId,
-        definitionClassName: write.definitionClassName,
-        sourcePath: write.sourcePath,
-        outputPath: write.outputPath,
-      ),
+    final List<_ResolvedCatalog> selected = _selectCatalogs(
+      catalogs,
+      catalogSelectors,
     );
-  }
 
-  return CatalogJsonExportResult(exports: entries);
+    // Build all documents first; fail-the-run means no partial JSON on disk.
+    final List<_ExportDocument> documents = <_ExportDocument>[];
+    for (final _ResolvedCatalog catalog in selected) {
+      documents.add(
+        _buildDocument(
+          catalog,
+          titleOverride: titleOverride,
+          descriptionOverride: descriptionOverride,
+          protocolVersionOverride: protocolVersionOverride,
+        ),
+      );
+    }
+
+    final List<_PlannedWrite> planned = _planWrites(
+      documents,
+      outputPath,
+      onWarning: onWarning,
+    );
+
+    if (check) {
+      if (checkFile != null && planned.length != 1) {
+        throw CatalogJsonExportException(
+          '--check <file> can be used only when exactly one catalog is exported '
+          '(got ${planned.length}).',
+        );
+      }
+      final List<String> differences = <String>[];
+      for (final _PlannedWrite write in planned) {
+        final String targetPath = checkFile ?? write.outputPath;
+        final io.File target = io.File(targetPath);
+        if (!target.existsSync()) {
+          differences.add('Missing file: $targetPath');
+          continue;
+        }
+        final Object? actual;
+        try {
+          actual = jsonDecode(target.readAsStringSync());
+        } on FormatException catch (error) {
+          differences.add(
+            'The file "$targetPath" is not valid JSON: ${error.message}',
+          );
+          continue;
+        }
+        if (!catalogJsonEquals(write.document, actual)) {
+          differences.add('Changed file: $targetPath');
+        }
+      }
+      if (differences.isNotEmpty) {
+        throw CatalogJsonExportException(
+          '${differences.length} file(s) differ.',
+          diagnostics: <String>[
+            ...differences,
+            '${differences.length} file(s) differ.',
+          ],
+        );
+      }
+      final List<CatalogJsonExportEntry> entries = <CatalogJsonExportEntry>[];
+      for (final _PlannedWrite write in planned) {
+        entries.add(
+          CatalogJsonExportEntry(
+            catalogId: write.catalogId,
+            definitionClassName: write.definitionClassName,
+            sourcePath: write.sourcePath,
+            outputPath: checkFile ?? write.outputPath,
+          ),
+        );
+      }
+      return CatalogJsonExportResult(exports: entries);
+    }
+
+    io.Directory(outputPath).createSync(recursive: true);
+
+    final List<CatalogJsonExportEntry> entries = <CatalogJsonExportEntry>[];
+    for (final _PlannedWrite write in planned) {
+      final String encoded = _encodeJson(write.document, pretty: pretty);
+      io.File(write.outputPath).writeAsStringSync(encoded);
+      entries.add(
+        CatalogJsonExportEntry(
+          catalogId: write.catalogId,
+          definitionClassName: write.definitionClassName,
+          sourcePath: write.sourcePath,
+          outputPath: write.outputPath,
+        ),
+      );
+    }
+
+    return CatalogJsonExportResult(exports: entries);
+  } finally {
+    await collection.dispose();
+  }
 }
 
 class _ResolvedCatalog {
@@ -222,13 +293,10 @@ class _PlannedWrite {
   final Map<String, Object?> document;
 }
 
-Future<List<_ResolvedCatalog>> _discoverCatalogs(String projectPath) async {
-  final AnalysisContextCollection collection = AnalysisContextCollection(
-    includedPaths: <String>[projectPath],
-    resourceProvider: PhysicalResourceProvider.INSTANCE,
-    sdkPath: _dartSdkPath(),
-  );
-
+Future<List<_ResolvedCatalog>> _discoverCatalogs(
+  String projectPath,
+  AnalysisContextCollection collection,
+) async {
   final List<_ResolvedCatalog> catalogs = <_ResolvedCatalog>[];
   final Set<String> seen = <String>{};
 
@@ -341,12 +409,15 @@ _ExportDocument _buildDocument(
   String? protocolVersionOverride,
 }) {
   final CatalogModel model = _readCatalogModel(catalog);
-  final SchemaEmitter emitter = SchemaEmitter();
+  final SchemaAssembler emitter = SchemaAssembler();
   final Map<String, Object?> definitions = <String, Object?>{};
 
   final List<core.ComponentApi> components = <core.ComponentApi>[];
   for (final PropsModel component in model.components) {
-    final Map<String, Object?> schema = emitter.emit(component);
+    final Map<String, Object?> schema = emitter.emit(
+      component,
+      traits: component.traits,
+    );
     _mergeDefs(definitions, emitter.lastCatalogDefinitions);
     components.add(
       core.ComponentApi(
@@ -360,7 +431,10 @@ _ExportDocument _buildDocument(
 
   final List<core.FunctionApi> functions = <core.FunctionApi>[];
   for (final FunctionModel function in model.functions) {
-    final Map<String, Object?> schema = emitter.emitArgs(function);
+    final Map<String, Object?> schema = emitter.emitArgs(
+      function,
+      traits: function.traits,
+    );
     _mergeDefs(definitions, emitter.lastCatalogDefinitions);
     functions.add(
       core.FunctionApi(
@@ -377,7 +451,7 @@ _ExportDocument _buildDocument(
   // Ensure Weight def is present when schemas reference it. Component emission
   // records it; this covers edge cases.
   if (definitions.isEmpty && components.isNotEmpty) {
-    final SchemaEmitter probe = SchemaEmitter();
+    final SchemaAssembler probe = SchemaAssembler();
     probe.emit(
       PropsModel(
         componentName: '_WeightProbe',
@@ -412,17 +486,34 @@ _ExportDocument _buildDocument(
         definitions: definitions,
       );
 
+  final Map<String, Object?> document = a2uiCatalog.toJson();
+  final Map<String, Object?>? catalogTraits = _readCatalogTraits(
+    catalog.element,
+  );
+  if (catalogTraits != null) {
+    _mergeTraits(
+      target: document,
+      traits: catalogTraits,
+      owner: 'catalog "${model.definitionClassName}"',
+    );
+  }
+
+  // D19: function traits merge into that function's document by the same rule.
+  // FunctionModel does not carry traits (out of scope for this step), so we
+  // read them from the function annotations visible in the catalog's library.
+  _mergeFunctionTraits(document, catalog.element);
+
   return _ExportDocument(
     catalogId: model.catalogId,
     definitionClassName: model.definitionClassName,
     sourcePath: catalog.sourcePath,
-    document: a2uiCatalog.toJson(),
+    document: document,
   );
 }
 
 CatalogModel _readCatalogModel(_ResolvedCatalog catalog) {
   try {
-    return PropsGenerator().readCatalogForTest(catalog.element);
+    return PropsGenerator().resolveCatalog(catalog.element);
   } on InvalidGenerationSourceError catch (error) {
     final String message = _formatInvalidGenerationError(
       catalog.definitionClassName,
@@ -585,6 +676,86 @@ String _encodeJson(Map<String, Object?> document, {required bool pretty}) {
   return '${jsonEncode(document)}\n';
 }
 
+/// Returns the D2 canonical form of a catalog JSON [value].
+///
+/// Canonical form: sort object keys recursively; compare `allOf` arrays as
+/// unordered sets of their canonical members. Numbers compare by value.
+Object? canonicalizeCatalogJson(Object? value) {
+  if (value is Map) {
+    final List<String> keys = <String>[
+      for (final Object? key in value.keys)
+        if (key is String) key,
+    ]..sort();
+    final Map<String, Object?> out = <String, Object?>{};
+    for (final String key in keys) {
+      final Object? child = value[key];
+      if (key == 'allOf' && child is List) {
+        final List<Object?> members = <Object?>[
+          for (final Object? member in child) canonicalizeCatalogJson(member),
+        ];
+        members.sort(
+          (Object? a, Object? b) => jsonEncode(a).compareTo(jsonEncode(b)),
+        );
+        out[key] = members;
+      } else {
+        out[key] = canonicalizeCatalogJson(child);
+      }
+    }
+    return out;
+  }
+  if (value is List) {
+    return <Object?>[
+      for (final Object? item in value) canonicalizeCatalogJson(item),
+    ];
+  }
+  if (value is num) {
+    // D2: numbers compare by value. Normalize -0.0 to 0.
+    if (value is double && value == 0.0) return 0;
+    final int? asInt = _intValueOf(value);
+    if (asInt != null) return asInt;
+    return value.toDouble();
+  }
+  return value;
+}
+
+int? _intValueOf(num value) {
+  if (value is int) return value;
+  if (value is double && value.isFinite && value == value.truncateToDouble()) {
+    final int asInt = value.toInt();
+    if (asInt.toDouble() == value) return asInt;
+  }
+  return null;
+}
+
+/// D2 equality: documents are equal when their canonical forms are equal.
+bool catalogJsonEquals(Object? a, Object? b) {
+  return _deepJsonEquals(
+    canonicalizeCatalogJson(a),
+    canonicalizeCatalogJson(b),
+  );
+}
+
+bool _deepJsonEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is num && b is num) return a.toDouble() == b.toDouble();
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final Object? key in a.keys) {
+      if (!b.containsKey(key)) return false;
+      if (!_deepJsonEquals(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (!_deepJsonEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
 String? _dartSdkPath() {
   try {
     io.Directory dir = io.File(io.Platform.resolvedExecutable).parent;
@@ -610,11 +781,11 @@ bool _hasA2uiGenCatalogAnnotation(
   InterfaceElement klass,
   ResolvedUnitResult unit,
 ) {
-  if (carriesA2uiMarker(klass, 'A2uiGenCatalog')) return true;
+  if (carriesA2uiMarker(klass, A2uiMarker.a2uiGenCatalog)) return true;
   for (final ElementAnnotation meta in klass.metadata.annotations) {
     final InterfaceElement? annotationClass = annotationClassOf(meta);
     if (annotationClass != null) {
-      if (annotationClass.name == 'A2uiGenCatalog') {
+      if (annotationClass.name == A2uiMarker.a2uiGenCatalog.markerName) {
         final String uri = annotationClass.library.uri.toString();
         if (uri.contains('a2uigen_annotation')) return true;
       }
@@ -625,6 +796,156 @@ bool _hasA2uiGenCatalogAnnotation(
     if (source.startsWith('@A2uiGenCatalog')) return true;
   }
   return false;
+}
+
+Map<String, Object?>? _readCatalogTraits(InterfaceElement element) {
+  for (final ElementAnnotation meta in element.metadata.annotations) {
+    final InterfaceElement? marker = annotationTypeClassOf(meta);
+    if (marker == null || !a2uiCatalogChecker.isExactly(marker)) continue;
+    final DartObject? value = meta.computeConstantValue();
+    final DartObject? traits = value?.getField('traits');
+    if (traits == null || traits.isNull) return null;
+    return _dartObjectToMap(traits);
+  }
+  return null;
+}
+
+Map<String, Object?>? _dartObjectToMap(DartObject object) {
+  final Map<DartObject?, DartObject?>? map = object.toMapValue();
+  if (map == null) return null;
+  final Map<String, Object?> out = <String, Object?>{};
+  for (final MapEntry<DartObject?, DartObject?> entry in map.entries) {
+    final String? key = entry.key?.toStringValue();
+    if (key == null) continue;
+    out[key] = _dartObjectToValue(entry.value);
+  }
+  return out;
+}
+
+Object? _dartObjectToValue(DartObject? value) {
+  if (value == null || value.isNull) return null;
+  final String? s = value.toStringValue();
+  if (s != null) return s;
+  final bool? b = value.toBoolValue();
+  if (b != null) return b;
+  final int? i = value.toIntValue();
+  if (i != null) return i;
+  final double? d = value.toDoubleValue();
+  if (d != null) return d;
+  final List<DartObject>? list = value.toListValue();
+  if (list != null) {
+    return <Object?>[for (final DartObject e in list) _dartObjectToValue(e)];
+  }
+  final Map<DartObject?, DartObject?>? map = value.toMapValue();
+  if (map != null) {
+    final Map<String, Object?> out = <String, Object?>{};
+    for (final MapEntry<DartObject?, DartObject?> entry in map.entries) {
+      final String? key = entry.key?.toStringValue();
+      if (key == null) continue;
+      out[key] = _dartObjectToValue(entry.value);
+    }
+    return out;
+  }
+  return null;
+}
+
+void _mergeTraits({
+  required Map<String, Object?> target,
+  required Map<String, Object?> traits,
+  required String owner,
+}) {
+  for (final MapEntry<String, Object?> entry in traits.entries) {
+    if (entry.key == r'$defs') {
+      final Object? value = entry.value;
+      if (value is! Map) {
+        throw CatalogJsonExportFailure(
+          'The $owner declares a traits \$defs entry that is not a map.',
+          sourcePath: '',
+        );
+      }
+      final Object? existing = target[r'$defs'];
+      final Map<String, Object?> targetDefs = existing is Map
+          ? <String, Object?>{
+              for (final MapEntry<Object?, Object?> e in existing.entries)
+                e.key! as String: e.value,
+            }
+          : <String, Object?>{};
+      for (final MapEntry<Object?, Object?> def in value.entries) {
+        final String name = def.key! as String;
+        if (targetDefs.containsKey(name)) {
+          throw CatalogJsonExportFailure(
+            'The $owner declares a traits \$defs entry "$name" that collides '
+            'with an existing definition.',
+            sourcePath: '',
+          );
+        }
+        targetDefs[name] = def.value;
+      }
+      target[r'$defs'] = targetDefs;
+      continue;
+    }
+    if (target.containsKey(entry.key)) {
+      throw CatalogJsonExportFailure(
+        'The $owner declares trait key "${entry.key}" that collides with an '
+        'existing catalog document key.',
+        sourcePath: '',
+      );
+    }
+    target[entry.key] = entry.value;
+  }
+}
+
+void _mergeFunctionTraits(
+  Map<String, Object?> document,
+  InterfaceElement catalogElement,
+) {
+  final Object? functions = document['functions'];
+  if (functions is! List) return;
+  // Build a lookup of function name -> traits from @A2uiGenFunction annotations
+  // visible in the catalog's library.
+  final Map<String, Map<String, Object?>> traitsByName =
+      <String, Map<String, Object?>>{};
+  void collectFromLibrary(LibraryElement library) {
+    for (final InterfaceElement klass in library.classes) {
+      for (final ElementAnnotation meta in klass.metadata.annotations) {
+        final InterfaceElement? marker = annotationTypeClassOf(meta);
+        if (marker == null || !a2uiFunctionChecker.isExactly(marker)) continue;
+        final DartObject? value = meta.computeConstantValue();
+        if (value == null) continue;
+        final String? name = value.getField('name')?.toStringValue();
+        final DartObject? traits = value.getField('traits');
+        if (name == null || traits == null || traits.isNull) continue;
+        final Map<String, Object?>? map = _dartObjectToMap(traits);
+        if (map != null) traitsByName[name] = map;
+      }
+    }
+  }
+
+  collectFromLibrary(catalogElement.library);
+  for (final LibraryFragment fragment in catalogElement.library.fragments) {
+    for (final LibraryImport imp in fragment.libraryImports) {
+      final LibraryElement? imported = imp.importedLibrary;
+      if (imported != null) collectFromLibrary(imported);
+    }
+    for (final LibraryExport exp in fragment.libraryExports) {
+      final LibraryElement? exported = exp.exportedLibrary;
+      if (exported != null) collectFromLibrary(exported);
+    }
+  }
+
+  if (traitsByName.isEmpty) return;
+  for (final Object? entry in functions) {
+    if (entry is! Map) continue;
+    final Object? name = entry['name'];
+    if (name is! String) continue;
+    final Map<String, Object?>? traits = traitsByName[name];
+    if (traits == null) continue;
+    _mergeTraits(
+      target: entry.cast<String, Object?>(),
+      traits: traits,
+      owner: 'function "$name"',
+    );
+  }
 }
 
 void _normalizePackageConfig(String projectPath) {

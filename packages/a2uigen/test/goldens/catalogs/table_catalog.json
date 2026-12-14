@@ -1,0 +1,490 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "protocolVersion": "1.0",
+  "title": "Table catalog",
+  "description": "A mobile-app catalog: Table, Button, Column, Row, Card, Text, CheckBox, TextField, and DurationPicker components, with alert, setData, startTimer, stopTimer, and formatTime functions.",
+  "catalogId": "https://example.com/catalogs/table/v1/catalog.json",
+  "instructions": "Build mobile-app screens from Text, Table, Button, CheckBox, TextField, and DurationPicker, laid out with Column, Row, and Card, and made reactive with the setData, startTimer, stopTimer, and formatTime functions.\n\nProtocol:\n- A data binding uses the `@path` key (not `path`).\n- A function call uses the `@call` form.\n- A bound prop re-renders the component when the path changes.\n\nComponent: Table\nProperties:\n- columns (required, list<string>): Column headers\n- rows (optional, list<object>): The table body, one row per entry\n\nComponent: Button\nProperties:\n- label (required, string): The text shown on the button\n- onPress (optional, action): The action to run when the button is pressed\n- command (optional, any, call: alert): An optional whitelisted command call\n\nComponent: Column\nProperties:\n- children (optional, children): The child components, stacked top to bottom\n\nComponent: Row\nProperties:\n- children (optional, children): The child components, laid out side by side\n\nComponent: Card\nProperties:\n- child (optional, child): The single component to frame\n\nComponent: Text\nProperties:\n- text (required, string): The text to show\n- variant (optional, enum, values: [h1, h2, h3, h4, h5, caption]): The heading level to style the text with\n\nComponent: CheckBox\nProperties:\n- label (required, string): The text shown beside the box\n- value (optional, boolean, writable): The data path the box reads and writes\n\nComponent: TextField\nProperties:\n- label (required, string): The text shown above the field\n- value (optional, string, writable): The data path the field reads and writes\n\nComponent: DurationPicker\nProperties:\n- label (required, string): The text shown above the field\n- value (optional, integer, writable): The data path holding a duration in whole minutes\n\nFunction: alert\nDescription: Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button's onPress. This function has no return value.\nReturn type: void\nRequires user activation: true\nArguments:\n- text (required, string): The text to show in the alert\n\nFunction: setData\nDescription: Writes a value to a path in the surface data model. Every component bound to that path updates. Use it from a component action such as a Button's onPress to change what the surface shows. This function has no return value.\nReturn type: void\nArguments:\n- path (required, string): The data path to write, e.g. \"/form/name\"\n- value (required, any): The value to store at the path\n\nFunction: startTimer\nDescription: Starts a named timer. Each second it writes the remaining seconds to the data path \"/timers/<name>\" and their mm:ss clock to \"/timers/<name>-clock\", so bind a Text prop to those paths to show the countdown. Give \"seconds\" to count down from them and stop at zero; omit it for a stopwatch that counts up until stopTimer. Starting a running timer resets it. This function has no return value.\nReturn type: void\nArguments:\n- name (required, string): The timer name; its ticks write `/timers/<name>`\n- seconds (optional, integer): The whole seconds to count down from; the timer stops at zero.\n\nOmit it for a stopwatch that counts up and runs until stopTimer.\n\nFunction: stopTimer\nDescription: Stops the named timer started by startTimer. The last value stays at \"/timers/<name>\". This function has no return value.\nReturn type: void\nArguments:\n- name (required, string): The timer name to stop\n\nFunction: formatTime\nDescription: Formats a whole number of seconds as an mm:ss clock, e.g. 65 gives \"01:05\". Pass the seconds a timer ticks into \"/timers/<name>\" to show a clock. This function returns a string.\nReturn type: string\nArguments:\n- seconds (required, integer): The whole seconds to format, e.g. the data path a timer ticks into",
+  "components": {
+    "Table": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Table"
+        },
+        "columns": {
+          "$ref": "common_types.json#/$defs/DynamicStringList",
+          "description": "Column headers"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cells": {
+                "$ref": "common_types.json#/$defs/DynamicStringList",
+                "description": "The row cells, one string per column"
+              }
+            },
+            "required": [
+              "cells"
+            ]
+          },
+          "description": "The table body, one row per entry"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component",
+        "columns"
+      ]
+    },
+    "Button": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Button"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The text shown on the button"
+        },
+        "onPress": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "The action to run when the button is pressed"
+        },
+        "command": {
+          "$ref": "#/$defs/FunctionCall_callOnly_alert",
+          "description": "An optional whitelisted command call"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component",
+        "label"
+      ]
+    },
+    "Column": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList",
+          "description": "The child components, stacked top to bottom"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Row"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList",
+          "description": "The child components, laid out side by side"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Card"
+        },
+        "child": {
+          "$ref": "common_types.json#/$defs/Child",
+          "description": "The single component to frame"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The text to show"
+        },
+        "variant": {
+          "type": "string",
+          "enum": [
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "caption"
+          ],
+          "description": "The heading level to style the text with"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "CheckBox": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "CheckBox"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The text shown beside the box"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicBoolean",
+          "description": "The data path the box reads and writes"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component",
+        "label"
+      ]
+    },
+    "TextField": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "TextField"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The text shown above the field"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The data path the field reads and writes"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component",
+        "label"
+      ]
+    },
+    "DurationPicker": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "DurationPicker"
+        },
+        "label": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The text shown above the field"
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "The data path holding a duration in whole minutes"
+        },
+        "weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "required": [
+        "component",
+        "label"
+      ]
+    }
+  },
+  "functions": {
+    "alert": {
+      "type": "object",
+      "description": "Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button's onPress. This function has no return value.",
+      "returnType": "void",
+      "requiresUserActivation": true,
+      "properties": {
+        "@call": {
+          "const": "alert"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "$ref": "common_types.json#/$defs/DynamicString",
+              "description": "The text to show in the alert"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "setData": {
+      "type": "object",
+      "description": "Writes a value to a path in the surface data model. Every component bound to that path updates. Use it from a component action such as a Button's onPress to change what the surface shows. This function has no return value.",
+      "returnType": "void",
+      "properties": {
+        "@call": {
+          "const": "setData"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "$ref": "common_types.json#/$defs/DynamicString",
+              "description": "The data path to write, e.g. \"/form/name\""
+            },
+            "value": {
+              "description": "The value to store at the path"
+            }
+          },
+          "required": [
+            "path",
+            "value"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "startTimer": {
+      "type": "object",
+      "description": "Starts a named timer. Each second it writes the remaining seconds to the data path \"/timers/<name>\" and their mm:ss clock to \"/timers/<name>-clock\", so bind a Text prop to those paths to show the countdown. Give \"seconds\" to count down from them and stop at zero; omit it for a stopwatch that counts up until stopTimer. Starting a running timer resets it. This function has no return value.",
+      "returnType": "void",
+      "properties": {
+        "@call": {
+          "const": "startTimer"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "common_types.json#/$defs/DynamicString",
+              "description": "The timer name; its ticks write `/timers/<name>`"
+            },
+            "seconds": {
+              "$ref": "common_types.json#/$defs/DynamicNumber",
+              "description": "The whole seconds to count down from; the timer stops at zero.\n\nOmit it for a stopwatch that counts up and runs until stopTimer."
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "stopTimer": {
+      "type": "object",
+      "description": "Stops the named timer started by startTimer. The last value stays at \"/timers/<name>\". This function has no return value.",
+      "returnType": "void",
+      "properties": {
+        "@call": {
+          "const": "stopTimer"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "common_types.json#/$defs/DynamicString",
+              "description": "The timer name to stop"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "formatTime": {
+      "type": "object",
+      "description": "Formats a whole number of seconds as an mm:ss clock, e.g. 65 gives \"01:05\". Pass the seconds a timer ticks into \"/timers/<name>\" to show a clock. This function returns a string.",
+      "returnType": "string",
+      "properties": {
+        "@call": {
+          "const": "formatTime"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "seconds": {
+              "$ref": "common_types.json#/$defs/DynamicNumber",
+              "description": "The whole seconds to format, e.g. the data path a timer ticks into"
+            }
+          },
+          "required": [
+            "seconds"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    }
+  },
+  "$defs": {
+    "Weight": {
+      "type": "number",
+      "description": "The relative weight of this component within a Row or Column. This is similar to the CSS 'flex-grow' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column."
+    },
+    "FunctionCall_callOnly_alert": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "@call": {
+              "const": "alert"
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "@path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "@path"
+                      ],
+                      "commonTypesRef": "common_types.json#/$defs/DataBinding"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "@call": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "@call"
+                      ],
+                      "commonTypesRef": "common_types.json#/$defs/FunctionCall"
+                    }
+                  ],
+                  "commonTypesRef": "common_types.json#/$defs/DynamicString",
+                  "description": "The text to show in the alert"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "unevaluatedProperties": false
+            }
+          },
+          "required": [
+            "@call",
+            "args"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Table"
+        },
+        {
+          "$ref": "#/components/Button"
+        },
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Row"
+        },
+        {
+          "$ref": "#/components/Card"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/CheckBox"
+        },
+        {
+          "$ref": "#/components/TextField"
+        },
+        {
+          "$ref": "#/components/DurationPicker"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "oneOf": [
+        {
+          "$ref": "#/functions/alert"
+        },
+        {
+          "$ref": "#/functions/setData"
+        },
+        {
+          "$ref": "#/functions/startTimer"
+        },
+        {
+          "$ref": "#/functions/stopTimer"
+        },
+        {
+          "$ref": "#/functions/formatTime"
+        }
+      ]
+    }
+  }
+}

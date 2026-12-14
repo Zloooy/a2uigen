@@ -86,6 +86,23 @@ final CatalogImplementation _fixtureCatalog = CatalogImplementation(
   protocolVersion: A2uiProtocolVersion.v1_0,
 );
 
+ComponentNode<ComponentImplementation> _dummyNode() {
+  final SurfaceModel<ComponentImplementation> surface =
+      SurfaceModel<ComponentImplementation>(
+        'dummy',
+        defaultCatalog: _fixtureCatalog,
+        protocolVersion: '1.0',
+      );
+  addTearDown(surface.dispose);
+  surface.componentsModel.addComponent(
+    ComponentModel('root', 'QuietBadge', <String, Object?>{}),
+  );
+  final NodeResolver<ComponentImplementation> resolver =
+      NodeResolver<ComponentImplementation>(surface);
+  addTearDown(resolver.dispose);
+  return resolver.rootNode.peek()!;
+}
+
 /// Pumps a QuietBadge surface from [props] through the lenient component.
 Future<void> _pumpQuietBadge(
   WidgetTester tester,
@@ -124,7 +141,8 @@ void main() {
   group('badgePropsFrom trips the decoder checks', () {
     test('tags shorter than minItems trips the minItems assert', () {
       expect(
-        () => badgePropsFrom(ComponentProps(_Payloads.emptyTags())),
+        () =>
+            badgePropsFrom(ComponentProps(_Payloads.emptyTags()), _dummyNode()),
         throwsA(
           isA<AssertionError>().having(
             (AssertionError e) => e.toString(),
@@ -140,7 +158,10 @@ void main() {
       // Release-safe: a `throw FormatException`, not an `assert` — an unknown
       // enum value must not silently decode to null in a release build.
       expect(
-        () => badgePropsFrom(ComponentProps(_Payloads.unknownTone())),
+        () => badgePropsFrom(
+          ComponentProps(_Payloads.unknownTone()),
+          _dummyNode(),
+        ),
         throwsA(
           isA<FormatException>().having(
             (FormatException e) => e.toString(),
@@ -158,6 +179,7 @@ void main() {
       // falls back to `''`.
       final BadgeProps props = badgePropsFrom(
         ComponentProps(_Payloads.missingLabel()),
+        _dummyNode(),
       );
       expect(props.label, isEmpty);
     });
@@ -167,6 +189,7 @@ void main() {
       expect(
         () => badgePropsFrom(
           ComponentProps(<String, Object?>{'tone': 'info', 'label': 'hello'}),
+          _dummyNode(),
         ),
         throwsA(
           isA<AssertionError>().having(
@@ -189,12 +212,16 @@ void main() {
         // Each payload is malformed in exactly one field, so only that field
         // falls back. Fallbacks: nullable enum → null, tags → const [], label → ''.
         expect(
-          () => quietBadgePropsFrom(ComponentProps(_Payloads.emptyTags())),
+          () => quietBadgePropsFrom(
+            ComponentProps(_Payloads.emptyTags()),
+            _dummyNode(),
+          ),
           returnsNormally,
           reason: 'validate: false emits no check at all',
         );
         final QuietBadgeProps emptyTags = quietBadgePropsFrom(
           ComponentProps(_Payloads.emptyTags()),
+          _dummyNode(),
         );
         expect(emptyTags.tags, isEmpty);
         expect(emptyTags.tone, BadgeTone.info);
@@ -202,6 +229,7 @@ void main() {
 
         final QuietBadgeProps unknownTone = quietBadgePropsFrom(
           ComponentProps(_Payloads.unknownTone()),
+          _dummyNode(),
         );
         expect(unknownTone.tags, <String>['a']);
         expect(unknownTone.tone, isNull);
@@ -209,6 +237,7 @@ void main() {
 
         final QuietBadgeProps missingLabel = quietBadgePropsFrom(
           ComponentProps(_Payloads.missingLabel()),
+          _dummyNode(),
         );
         expect(missingLabel.tags, <String>['a']);
         expect(missingLabel.tone, BadgeTone.info);
@@ -218,6 +247,7 @@ void main() {
       test('the well-formed payload decodes normally', () {
         final QuietBadgeProps props = quietBadgePropsFrom(
           ComponentProps(_Payloads.wellFormed()),
+          _dummyNode(),
         );
         expect(props.tags, <String>['a', 'b']);
         expect(props.tone, BadgeTone.warn);
@@ -229,12 +259,16 @@ void main() {
   group('loudBadgePropsFrom — field-level validate: false on tags only', () {
     test('the tags payload falls back silently: no minItems assert', () {
       expect(
-        () => loudBadgePropsFrom(ComponentProps(_Payloads.emptyTags())),
+        () => loudBadgePropsFrom(
+          ComponentProps(_Payloads.emptyTags()),
+          _dummyNode(),
+        ),
         returnsNormally,
         reason: "the field's own validate: false wins over the component's",
       );
       final LoudBadgeProps props = loudBadgePropsFrom(
         ComponentProps(_Payloads.emptyTags()),
+        _dummyNode(),
       );
       expect(props.tags, isEmpty);
       expect(props.tone, BadgeTone.info);
@@ -243,7 +277,10 @@ void main() {
 
     test('tone still hard-fails', () {
       expect(
-        () => loudBadgePropsFrom(ComponentProps(_Payloads.unknownTone())),
+        () => loudBadgePropsFrom(
+          ComponentProps(_Payloads.unknownTone()),
+          _dummyNode(),
+        ),
         throwsA(
           isA<FormatException>().having(
             (FormatException e) => e.toString(),
@@ -260,11 +297,15 @@ void main() {
       // DynamicString (binding-capable) and carries no presence check, so it
       // falls back to `''`.
       expect(
-        () => loudBadgePropsFrom(ComponentProps(_Payloads.unknownTone())),
+        () => loudBadgePropsFrom(
+          ComponentProps(_Payloads.unknownTone()),
+          _dummyNode(),
+        ),
         throwsFormatException,
       );
       final LoudBadgeProps props = loudBadgePropsFrom(
         ComponentProps(_Payloads.missingLabel()),
+        _dummyNode(),
       );
       expect(props.label, isEmpty);
     });
@@ -276,6 +317,7 @@ void main() {
     test('badgePropsFrom', () {
       final BadgeProps props = badgePropsFrom(
         ComponentProps(_Payloads.wellFormed()),
+        _dummyNode(),
       );
       expect(props.tags, <String>['a', 'b']);
       expect(props.tone, BadgeTone.warn);
@@ -285,6 +327,7 @@ void main() {
     test('quietBadgePropsFrom', () {
       final QuietBadgeProps props = quietBadgePropsFrom(
         ComponentProps(_Payloads.wellFormed()),
+        _dummyNode(),
       );
       expect(props.tags, <String>['a', 'b']);
       expect(props.tone, BadgeTone.warn);
@@ -294,6 +337,7 @@ void main() {
     test('loudBadgePropsFrom', () {
       final LoudBadgeProps props = loudBadgePropsFrom(
         ComponentProps(_Payloads.wellFormed()),
+        _dummyNode(),
       );
       expect(props.tags, <String>['a', 'b']);
       expect(props.tone, BadgeTone.warn);

@@ -28,7 +28,8 @@ import 'package:a2uigen_annotation/annotations.dart'
 import 'annotation_checkers.dart';
 import 'const_eval.dart';
 import 'element_reader.dart';
-import 'props_model.dart' show A2uiReturnType, AllowedCallers, PropFieldEntry;
+import 'props_model.dart'
+    show A2uiReturnType, AllowedCallers, CodecRef, CodecRefKind;
 
 /// The arguments of an annotation read off the declaration AST: named arguments
 /// by name and positional arguments in order. [expressions] keeps the *unparsed*
@@ -51,8 +52,8 @@ class AnnotationArgs {
   /// constant-foldable (an enum constant).
   Expression? named(String name) => expressions[name];
 
-  /// The named argument [name]'s `A2uiGenScalar` spelling on the AST fallback route
-  /// — the `bar` of `A2uiGenScalar.bar`, recognized structurally — folded to the
+  /// The named argument [name]'s `RemovedScalar` spelling on the AST fallback route
+  /// — the `bar` of `RemovedScalar.bar`, recognized structurally — folded to the
   /// plain JSON type string it carries, or null when absent or foreign.
   String? scalar(String name) {
     final String? member = scalarMemberFromExpression(named(name));
@@ -62,8 +63,8 @@ class AnnotationArgs {
         .firstOrNull;
   }
 
-  /// The named argument [name]'s `A2uiGenFormat` spelling on the AST fallback route
-  /// — the `bar` of `A2uiGenFormat.bar`, recognized structurally — folded to the
+  /// The named argument [name]'s `RemovedFormat` spelling on the AST fallback route
+  /// — the `bar` of `RemovedFormat.bar`, recognized structurally — folded to the
   /// JSON Schema wire spelling it carries, or null when absent or foreign.
   String? format(String name) =>
       formatWire(formatMemberFromExpression(named(name)));
@@ -109,6 +110,7 @@ class ComponentAnnotation {
     this.description,
     required this.allowedParents,
     required this.allowedChildren,
+    this.allowAnyChild = false,
     this.validate,
   });
 
@@ -116,6 +118,9 @@ class ComponentAnnotation {
   final String? description;
   final List<String>? allowedParents;
   final List<String>? allowedChildren;
+
+  /// Whether the component accepts any child type. Defaults to false.
+  final bool allowAnyChild;
 
   /// The raw `validate` flag: null when the annotation omits it (the reader
   /// reports what the annotation declares; *enabled* is the default the caller
@@ -132,28 +137,22 @@ class ComponentAnnotation {
 @internal
 class PropAnnotation {
   const PropAnnotation({
-    required this.description,
-    required this.defaultValue,
     required this.required,
-    this.minimum,
-    this.minItems,
-    this.format,
     this.oneOf,
-    this.type,
+    this.minItems,
     this.validate,
     this.bindable = false,
     this.calls,
     this.contract,
+    this.codec,
   });
 
-  final String? description;
-  final Object? defaultValue;
   final bool? required;
-  final num? minimum;
-  final int? minItems;
-  final String? format;
   final List<Object?>? oneOf;
-  final String? type;
+
+  /// Carrier-sourced minItems (e.g. A2uiChildList.minItems). D20 removed
+  /// minItems from A2uiGenProp but the child-list carrier still carries it.
+  final int? minItems;
 
   /// The raw field-level `validate` flag: null when the annotation omits it (the
   /// field inherits the component). A non-constant expression fails the build
@@ -170,6 +169,9 @@ class PropAnnotation {
 
   /// The value-form axis, or null when absent.
   final CallContract? contract;
+
+  /// The codec for this property (D9 level 4), or null when absent.
+  final CodecRef? codec;
 }
 
 /// Which field markers a constructor parameter (or its field) carries.
@@ -256,6 +258,7 @@ class AnnotationReader {
         description: args.fields['description'] as String?,
         allowedParents: _stringListFromArgs(args, 'allowedParents'),
         allowedChildren: _stringListFromArgs(args, 'allowedChildren'),
+        allowAnyChild: args.fields['allowAnyChild'] as bool? ?? false,
         validate: validateFlag(
           constant: null,
           ast: () => args.fields['validate'] as bool?,
@@ -269,9 +272,13 @@ class AnnotationReader {
     }
     return ComponentAnnotation(
       name: value.getField('name')?.toStringValue(),
-      description: value.getField('description')?.toStringValue(),
+      description:
+          value.getField('description')?.toStringValue() ??
+          componentAnnotationArguments(componentClass)?.fields['description']
+              as String?,
       allowedParents: _stringList(value.getField('allowedParents')),
       allowedChildren: _stringList(value.getField('allowedChildren')),
+      allowAnyChild: value.getField('allowAnyChild')?.toBoolValue() ?? false,
       // The Dart-only codegen switch, folded like `requiresUserActivation` on
       // the function route. A non-constant expression fails the build naming the
       // argument.
@@ -372,23 +379,25 @@ class AnnotationReader {
         .where((FieldElement f) => f.name == parameter.name)
         .firstOrNull;
 
+    _rejectRemovedMarkers(parameter, field, klass);
+
     // Recognition is a canonical-URI checker call on the annotation's type
     // (`matchedA2uiMarkers`), never the written name. The annotation may sit on
     // either the parameter or the field it induces, so both are consulted.
     final Set<String> matched = <String>{
-      for (final String marker in kA2uiMarkerNames)
+      for (final A2uiMarker marker in A2uiMarker.values)
         if (carriesA2uiMarker(parameter, marker) ||
             (field != null && carriesA2uiMarker(field, marker)))
-          marker,
+          marker.markerName,
     };
     // A bare marker field carries no value anyone reads, so the declaration AST
     // is authoritative beside a checker match. On a real `package:` host the
     // constant DOES fold and the element route can still come back empty, so the
     // AST fold is consulted for every bare marker, matched or not.
-    for (final String marker in kA2uiBareMarkers) {
-      if (hasAnnotationAst(parameter, marker) ||
-          (field != null && hasAnnotationAst(field, marker))) {
-        matched.add(marker);
+    for (final A2uiMarker marker in kA2uiBareMarkers) {
+      if (hasAnnotationAst(parameter, marker.markerName) ||
+          (field != null && hasAnnotationAst(field, marker.markerName))) {
+        matched.add(marker.markerName);
       }
     }
 
@@ -407,65 +416,30 @@ class AnnotationReader {
     }
 
     final DartObject? propValue = valueOf('A2uiGenProp');
-    final DartObject? actionValue = valueOf('A2uiGenAction');
-    final ActionContract? actionContract = actionContractFromObject(
-      actionValue?.getField('contract'),
-    );
-    // Which route folds the passthrough values is decided by the *declared field
-    // types* of the annotation class (structural recognition): a typed `oneOf`
-    // rides the typed route; typed `format`/`type` fold through the enum folders.
-    // The legacy `String`/`List<Object?>` spellings keep the verbatim passthrough.
-    final bool typedOneOf = isTypedRefListField(propValue, 'oneOf');
-    final bool typedFormat = isTypedEnumField(propValue, 'format');
-    final bool typedType = isTypedEnumField(propValue, 'type');
-    // The AST route for the `@A2uiGenProp` arguments: when the constant fold fails,
-    // the passthrough args are read from the declaration AST, each folded through
-    // [evaluateExpression]. The analyzer does not expose a `List<A2uiGenRef>`
-    // constant as a DartObject list value at all, so the ref list folds on the
-    // AST route whenever the declaration carries a `oneOf:` argument.
+
     AnnotationArgs? propArgs;
     bool propArgsRead = false;
     AnnotationArgs? propArgsFor() {
       if (propArgsRead) return propArgs;
       propArgsRead = true;
-      // The AST route is consulted whenever the constant cannot be computed *or*
-      // the declaration carries an argument the constant route cannot fold (a
-      // `List<A2uiGenRef>`, or a malformed `A2uiGenRef.def('')`). A `validate:` the
-      // constant route folds is *not* a reason to consult the AST: doing so would
-      // route the whole `@A2uiGenProp` through the AST fold, where an unfoldable
-      // argument could overwrite a value the constant route read correctly.
       final bool validateFolded =
           propValue?.getField('validate')?.toBoolValue() != null;
-      // `calls:` / `contract:` may be present in source but the constant route can
-      // fail to surface them (e.g. a cross-library/part-file const `FunctionSpec`
-      // list the DartObject facade does not fold reliably) — same class of issue as
-      // `List<A2uiGenRef>`. Consult the AST when the declaration carries the arg and
-      // the constant fold is missing, so the AST fallback can recover it.
-      final bool callsDeclared =
-          _declaresNamed(parameter, 'A2uiGenProp', 'calls') ||
-          (field != null && _declaresNamed(field, 'A2uiGenProp', 'calls'));
-      final bool contractDeclared =
-          _declaresNamed(parameter, 'A2uiGenProp', 'contract') ||
-          (field != null && _declaresNamed(field, 'A2uiGenProp', 'contract'));
-      final bool callsConstMissing =
-          propValue == null ||
-          propValue.getField('calls') == null ||
-          propValue.getField('calls')!.isNull;
-      final bool contractConstMissing =
-          propValue == null ||
-          propValue.getField('contract') == null ||
-          propValue.getField('contract')!.isNull;
+      bool declares(String name) =>
+          _declaresNamed(parameter, 'A2uiGenProp', name) ||
+          (field != null && _declaresNamed(field, 'A2uiGenProp', name));
       final bool consultAst =
           propValue == null ||
-          (typedOneOf &&
-              (_declaresOneOf(parameter) ||
-                  _declaresOneOf(field ?? parameter))) ||
-          (!validateFolded &&
-              (_declaresNamed(parameter, 'A2uiGenProp', 'validate') ||
-                  (field != null &&
-                      _declaresNamed(field, 'A2uiGenProp', 'validate')))) ||
-          (callsDeclared && callsConstMissing) ||
-          (contractDeclared && contractConstMissing);
+          (!validateFolded && declares('validate')) ||
+          declares('calls') ||
+          declares('contract') ||
+          declares('oneOf') ||
+          declares('bindable') ||
+          declares('action') ||
+          declares('call') ||
+          declares('writable') ||
+          declares('child') ||
+          declares('children') ||
+          declares('codec');
       if (!consultAst) return propArgs = null;
       return propArgs =
           propAnnotationArguments(parameter, evenWhenConstantComputes: true) ??
@@ -474,8 +448,6 @@ class AnnotationReader {
               : propAnnotationArguments(field, evenWhenConstantComputes: true));
     }
 
-    // The Dart-only codegen switch, folded like `requiresUserActivation` on the
-    // function route. A non-constant expression fails the build naming the field.
     final bool? validate = validateFlag(
       constant: propValue?.getField('validate')?.toBoolValue(),
       ast: () => propArgsFor()?.fields['validate'] as bool?,
@@ -488,109 +460,253 @@ class AnnotationReader {
       key: 'validate',
     );
 
-    final PropAnnotation? prop;
-    if (propValue != null) {
-      // `format`/`type` are enum constants and `oneOf` a `List<A2uiGenRef>`, folded
-      // to their wire spellings on the AST route (see above). A malformed ref
-      // fails the build naming the field: the constant route cannot see it, so
-      // the AST consultation is authoritative.
-      final AnnotationArgs? propArgs = propArgsFor();
-      prop = PropAnnotation(
-        description: propValue.getField('description')?.toStringValue(),
-        defaultValue: dartObjectToPlain(propValue.getField('defaultValue')),
-        required: propValue.getField('required')?.toBoolValue(),
-        minimum: numberValue(propValue.getField('minimum')),
-        minItems: propValue.getField('minItems')?.toIntValue(),
-        format: typedFormat
-            ? formatFromObject(propValue.getField('format'))
-            : propValue.getField('format')?.toStringValue(),
-        oneOf:
-            propArgs?.refs('oneOf', parameter.name!) ??
-            (typedOneOf ? null : plainList(propValue.getField('oneOf'))),
-        // The plain-scalar carrier. A stand-in annotation class without the
-        // `type` field yields a null getField — the carrier is simply absent.
-        type: typedType
-            ? scalarFromObject(propValue.getField('type'))
-            : propValue.getField('type')?.toStringValue(),
-        validate: validate,
-        bindable: propValue.getField('bindable')?.toBoolValue() ?? false,
-        calls:
-            functionSpecListFromObject(
-              propValue.getField('calls'),
-              fieldName: parameter.name,
-            ) ??
-            (propArgs == null
-                ? null
-                : _functionSpecListFromExpression(
-                    propArgs.named('calls'),
-                    fieldName: parameter.name,
-                  )),
-        contract:
-            callContractFromObject(
-              propValue.getField('contract'),
-              fieldName: parameter.name,
-            ) ??
-            (propArgs == null
+    PropAnnotation? prop;
+    bool action = false;
+    bool writable = false;
+    bool child = false;
+    bool childList = false;
+    ActionContract? actionContract;
+    List<Object?>? carrierOneOf;
+
+    if (propValue != null || propArgsFor() != null) {
+      final AnnotationArgs? args = propArgsFor();
+      final String fieldName = parameter.name ?? '<unknown>';
+      final String className = klass?.name ?? '<unknown>';
+
+      // Hard-switch rejections.
+      if (_declaresNamed(parameter, 'A2uiGenProp', 'bindable') ||
+          (field != null && _declaresNamed(field, 'A2uiGenProp', 'bindable')) ||
+          (args != null &&
+              (args.fields.containsKey('bindable') ||
+                  args.named('bindable') != null))) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" of @A2uiGenProps class "$className" declares '
+          'bindable: bindable is not supported by a2ui_core 0.10.0.',
+          element: klass ?? parameter,
+        );
+      }
+
+      if (_declaredOrConstPresent(propValue, args, parameter, field, 'oneOf')) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" of @A2uiGenProps class "$className" declares '
+          'oneOf: oneOf belongs inside the action/call carrier '
+          '(action: A2uiAction(oneOf: ...) or call: A2uiCall(oneOf: ...)).',
+          element: klass ?? parameter,
+        );
+      }
+      final bool callsPresent = _declaredOrConstPresent(
+        propValue,
+        args,
+        parameter,
+        field,
+        'calls',
+      );
+      final bool contractPresent = _declaredOrConstPresent(
+        propValue,
+        args,
+        parameter,
+        field,
+        'contract',
+      );
+      if (callsPresent || contractPresent) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" of @A2uiGenProps class "$className" declares '
+          '${callsPresent ? 'calls' : 'contract'} on @A2uiGenProp: move it to '
+          'call: A2uiCall(calls: ..., contract: ...).',
+          element: klass ?? parameter,
+        );
+      }
+
+      // Carriers.
+      final DartObject? actionCarrier =
+          propValue?.getField('action')?.isNull == false
+          ? propValue?.getField('action')
+          : null;
+      final DartObject? callCarrier =
+          propValue?.getField('call')?.isNull == false
+          ? propValue?.getField('call')
+          : null;
+      final DartObject? writableCarrier =
+          propValue?.getField('writable')?.isNull == false
+          ? propValue?.getField('writable')
+          : null;
+      final DartObject? childCarrier =
+          propValue?.getField('child')?.isNull == false
+          ? propValue?.getField('child')
+          : null;
+      final DartObject? childrenCarrier =
+          propValue?.getField('children')?.isNull == false
+          ? propValue?.getField('children')
+          : null;
+
+      final AnnotationArgs? actionArgs = _carrierArgs(args, 'action');
+      final AnnotationArgs? callArgs = _carrierArgs(args, 'call');
+      final bool hasAction = actionCarrier != null || actionArgs != null;
+      final bool hasCall = callCarrier != null || callArgs != null;
+      final bool hasWritable =
+          writableCarrier != null || _carrierPresent(args, 'writable');
+      final bool hasChild =
+          childCarrier != null || _carrierPresent(args, 'child');
+      final bool hasChildren =
+          childrenCarrier != null ||
+          _carrierArgs(args, 'children') != null ||
+          _carrierPresent(args, 'children');
+
+      final List<String> carriers = <String>[
+        if (hasAction) 'action',
+        if (hasCall) 'call',
+        if (hasWritable) 'writable',
+        if (hasChild) 'child',
+        if (hasChildren) 'children',
+      ];
+      if (carriers.length > 1) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" of @A2uiGenProps class "$className" declares '
+          'more than one A2uiGenProp carrier (${carriers.join(', ')}): at most '
+          'one of action/call/writable/child/children is allowed.',
+          element: klass ?? parameter,
+        );
+      }
+
+      action = hasAction;
+      writable = hasWritable;
+      child = hasChild;
+      childList = hasChildren;
+
+      List<FunctionSpec>? calls;
+      CallContract? contract;
+      int? childListMinItems;
+
+      if (hasAction) {
+        actionContract =
+            actionContractFromObject(actionCarrier?.getField('contract')) ??
+            _actionContractFromArgs(actionArgs);
+        final List<Object?>? astOneOf = actionArgs == null
+            ? null
+            : _carrierRefList(actionArgs, 'oneOf', fieldName);
+        carrierOneOf =
+            astOneOf ??
+            refListFromObject(actionCarrier?.getField('oneOf'), fieldName);
+      }
+      if (hasCall) {
+        List<FunctionSpec>? callsFromConst;
+        try {
+          callsFromConst = functionSpecListFromObject(
+            callCarrier?.getField('calls'),
+            fieldName: fieldName,
+          );
+        } on InvalidGenerationSourceError {
+          callsFromConst = null;
+        }
+        final List<FunctionSpec>? callsFromAst = callsFromConst != null
+            ? null
+            : (callArgs == null
+                  ? null
+                  : _functionSpecListFromExpression(
+                      callArgs.named('calls'),
+                      fieldName: fieldName,
+                    ));
+        calls = callsFromConst ?? callsFromAst;
+        if (calls == null) {
+          final bool declaredInCarrier =
+              callArgs?.named('calls') != null ||
+              callArgs?.fields.containsKey('calls') == true;
+          final DartObject? constCalls = callCarrier?.getField('calls');
+          final bool declaredInConst = constCalls != null && !constCalls.isNull;
+          if (declaredInCarrier || declaredInConst) {
+            throw InvalidGenerationSourceError(
+              '@A2uiGenProp on field "$fieldName" declares a calls: list the '
+              'reader could not fold.',
+              element: klass ?? parameter,
+            );
+          }
+        }
+
+        CallContract? contractFromConst;
+        try {
+          contractFromConst = callContractFromObject(
+            callCarrier?.getField('contract'),
+            fieldName: fieldName,
+          );
+        } on InvalidGenerationSourceError {
+          contractFromConst = null;
+        }
+        contract =
+            contractFromConst ??
+            (callArgs == null
                 ? null
                 : _callContractFromExpression(
-                    propArgs.named('contract'),
-                    fieldName: parameter.name,
-                  )),
+                    callArgs.named('contract'),
+                    fieldName: fieldName,
+                  ));
+
+        final List<Object?>? astOneOf = callArgs == null
+            ? null
+            : _carrierRefList(callArgs, 'oneOf', fieldName);
+        carrierOneOf =
+            astOneOf ??
+            refListFromObject(callCarrier?.getField('oneOf'), fieldName);
+      }
+      if (hasChildren) {
+        childListMinItems = childrenCarrier?.getField('minItems')?.toIntValue();
+        final Object? astMin = _carrierArgs(
+          args,
+          'children',
+        )?.fields['minItems'];
+        if (childListMinItems == null && astMin is int) {
+          childListMinItems = astMin;
+        }
+      }
+
+      final int? flatMinItems =
+          propValue?.getField('minItems')?.toIntValue() ??
+          (args?.fields['minItems'] is int
+              ? args?.fields['minItems'] as int
+              : null);
+      int? effectiveMinItems = flatMinItems;
+      if (hasChildren && childListMinItems != null) {
+        if (flatMinItems != null) {
+          throw InvalidGenerationSourceError(
+            'Field "$fieldName" of @A2uiGenProps class "$className" declares '
+            'minItems both on @A2uiGenProp ($flatMinItems) and on '
+            'A2uiChildList ($childListMinItems): specify it in only one place.',
+            element: klass ?? parameter,
+          );
+        }
+        effectiveMinItems = childListMinItems;
+      } else if (hasChildren && childListMinItems == null) {
+        // No carrier minItems: keep flat minItems (if any).
+        effectiveMinItems = flatMinItems;
+      }
+
+      final CodecRef? codec = _readCodecArg(
+        constant: propValue?.getField('codec'),
+        expression: args?.named('codec'),
+        className: className,
+        fieldName: fieldName,
+        element: klass ?? parameter,
       );
-    } else if (propArgsFor() case final AnnotationArgs propArgs) {
+
       prop = PropAnnotation(
-        description: propArgs.fields['description'] as String?,
-        defaultValue: propArgs.fields['defaultValue'],
-        required: propArgs.fields['required'] as bool?,
-        minimum: switch (propArgs.fields['minimum']) {
-          final num value => value,
-          _ => null,
-        },
-        minItems: switch (propArgs.fields['minItems']) {
-          final int value => value,
-          _ => null,
-        },
-        // The typed spellings on the AST fallback route: the enum members resolve
-        // by name and the ref list folds each `A2uiGenRef.def(...)` creation — a
-        // malformed ref fails the build naming the field here.
-        format: typedFormat
-            ? propArgs.format('format')
-            : propArgs.fields['format'] as String?,
-        oneOf:
-            propArgs.refs('oneOf', parameter.name!) ??
-            (typedOneOf
-                ? null
-                // The verbatim passthrough: only a *list* literal folds (the
-                // constant route's `toListValue()` contract — a set literal
-                // is not a list and stays absent).
-                : switch (propArgs.fields['oneOf']) {
-                    final List<Object?> value => value,
-                    _ => null,
-                  }),
-        type: typedType
-            ? propArgs.scalar('type')
-            : propArgs.fields['type'] as String?,
+        required:
+            propValue?.getField('required')?.toBoolValue() ??
+            args?.fields['required'] as bool?,
+        oneOf: carrierOneOf,
+        minItems: effectiveMinItems,
         validate: validate,
-        bindable: propArgs.fields['bindable'] as bool? ?? false,
-        calls: _functionSpecListFromExpression(
-          propArgs.named('calls'),
-          fieldName: parameter.name,
-        ),
-        contract: _callContractFromExpression(
-          propArgs.named('contract'),
-          fieldName: parameter.name,
-        ),
+        bindable: false,
+        calls: calls,
+        contract: contract,
+        codec: codec,
       );
-    } else {
-      prop = null;
     }
 
     return FieldAnnotations(
       prop: prop,
-      writable: matched.contains('A2uiGenWritable'),
-      child: matched.contains('A2uiGenChild'),
-      childList: matched.contains('A2uiGenChildList'),
-      action: matched.contains('A2uiGenAction'),
+      writable: writable,
+      child: child,
+      childList: childList,
+      action: action,
       actionContract: actionContract,
     );
   }
@@ -678,24 +794,851 @@ class AnnotationReader {
     return false;
   }
 
-  /// Whether [element]'s parsed declaration carries an `@A2uiGenProp` with a
-  /// `oneOf:` named argument. Used by [readFieldAnnotations]: the analyzer does
-  /// not expose a `List<A2uiGenRef>` constant as a DartObject list value at all, so
-  /// the AST route is consulted for the ref fold whenever the declaration carries
-  /// the argument.
-  bool _declaresOneOf(Element element) {
-    final AstNode? node = _reader.annotationNode(element);
-    if (node is! FormalParameter) return false;
-    for (final Annotation meta in node.metadata) {
-      if (meta.name.name != 'A2uiGenProp') continue;
-      for (final Argument argument
+  /// Rejects old role marker annotations (carrier hard switch) with migration
+  /// guidance. Detects by written name so it works even when the marker class is
+  /// gone/unresolved.
+  void _rejectRemovedMarkers(
+    FormalParameterElement parameter,
+    FieldElement? field,
+    InterfaceElement? klass,
+  ) {
+    for (final Element candidate in <Element>[parameter, ?field]) {
+      final String? marker = _findRemovedMarkerName(candidate);
+      if (marker == null) continue;
+      final String fieldName = parameter.name ?? '<unknown>';
+      final String className = klass?.name ?? '<unknown>';
+      final String replacement = _removedMarkerReplacement(marker, candidate);
+      throw InvalidGenerationSourceError(
+        'Field "$fieldName" of @A2uiGenProps class "$className" uses the '
+        'removed marker @$marker. Use $replacement instead.',
+        element: klass ?? parameter,
+      );
+    }
+  }
+
+  String? _findRemovedMarkerName(Element element) {
+    // Resolved/tombstone case: checker matches.
+    for (final String marker in kRemovedMarkerNames) {
+      final TypeChecker? checker = removedMarkerCheckerFor(marker);
+      if (checker == null) continue;
+      for (final ElementAnnotation meta in element.metadata.annotations) {
+        final InterfaceElement? klass = annotationClassOf(meta);
+        if (klass != null && checker.isExactly(klass)) return marker;
+      }
+      // AST/written-name case (including unresolved/gone marker).
+      if (_hasRemovedMarkerAst(element, marker)) return marker;
+    }
+    return null;
+  }
+
+  bool _hasRemovedMarkerAst(Element element, String marker) {
+    final AstNode? node = _reader.declarationNode(element);
+    final NodeList<Annotation>? metadata = switch (node) {
+      final FormalParameter parameter => parameter.metadata,
+      final ClassDeclaration declaration => declaration.metadata,
+      final EnumDeclaration declaration => declaration.metadata,
+      final FunctionDeclaration declaration => declaration.metadata,
+      _ => null,
+    };
+    if (metadata == null) return false;
+    for (final Annotation meta in metadata) {
+      if (meta.name.name == marker) return true;
+    }
+    return false;
+  }
+
+  String _removedMarkerReplacement(String marker, Element element) {
+    switch (marker) {
+      case 'A2uiGenWritable':
+        return 'writable: A2uiWritable()';
+      case 'A2uiGenChild':
+        return 'child: A2uiChild()';
+      case 'A2uiGenChildList':
+        return 'children: A2uiChildList(...)';
+      case 'A2uiGenAction':
+        final ActionContract? contract = _removedActionContract(element);
+        if (contract != null) {
+          final String contractName = _actionContractName(contract);
+          return 'action: A2uiAction(contract: $contractName)';
+        }
+        return 'action: A2uiAction(...)';
+      default:
+        return 'the corresponding @A2uiGenProp carrier';
+    }
+  }
+
+  ActionContract? _removedActionContract(Element element) {
+    // Try constant value.
+    for (final ElementAnnotation meta in element.metadata.annotations) {
+      final InterfaceElement? klass = annotationClassOf(meta);
+      final TypeChecker? checker = removedMarkerCheckerFor('A2uiGenAction');
+      if (klass == null || checker == null || !checker.isExactly(klass)) {
+        continue;
+      }
+      final DartObject? value = meta.computeConstantValue();
+      final ActionContract? contract = actionContractFromObject(
+        value?.getField('contract'),
+      );
+      if (contract != null) return contract;
+    }
+    // AST fallback: look for contract: ActionContract.<member>
+    final AstNode? node = _reader.declarationNode(element);
+    final NodeList<Annotation>? metadata = switch (node) {
+      final FormalParameter parameter => parameter.metadata,
+      _ => null,
+    };
+    if (metadata == null) return null;
+    for (final Annotation meta in metadata) {
+      if (meta.name.name != 'A2uiGenAction') continue;
+      for (final Argument arg
           in meta.arguments?.arguments ?? const <Argument>[]) {
-        if (argument case final NamedArgument named) {
-          if (named.name.lexeme == 'oneOf') return true;
+        if (arg is! NamedArgument || arg.name.lexeme != 'contract') continue;
+        final String? member = _actionContractMemberFromExpression(
+          arg.argumentExpression,
+        );
+        return _actionContractFromName(member);
+      }
+    }
+    return null;
+  }
+
+  String? _actionContractMemberFromExpression(Expression? expression) {
+    // ActionContract.any / ActionContract.eventOnly
+    if (expression is PrefixedIdentifier) {
+      if (expression.prefix.name == 'ActionContract') {
+        return expression.identifier.name;
+      }
+    }
+    if (expression is PropertyAccess) {
+      final Expression? target = expression.target;
+      if (target is SimpleIdentifier && target.name == 'ActionContract') {
+        return expression.propertyName.name;
+      }
+    }
+    // Try resolved element.
+    final Element? element = switch (expression) {
+      final PrefixedIdentifier id => id.identifier.element,
+      final PropertyAccess access => access.propertyName.element,
+      _ => null,
+    };
+    if (element case final FieldElement field) {
+      if (field.isStatic && field.enclosingElement.name == 'ActionContract') {
+        return field.name;
+      }
+    }
+    return null;
+  }
+
+  ActionContract? _actionContractFromName(String? name) => switch (name) {
+    'any' => ActionContract.any,
+    'eventOnly' => ActionContract.eventOnly,
+    _ => null,
+  };
+
+  String _actionContractName(ActionContract contract) {
+    if (identical(contract, ActionContract.any) ||
+        (contract.allowEvent && contract.allowFunctionCall)) {
+      return 'ActionContract.any';
+    }
+    if (identical(contract, ActionContract.eventOnly) ||
+        (contract.allowEvent && !contract.allowFunctionCall)) {
+      return 'ActionContract.eventOnly';
+    }
+    return 'ActionContract(...)';
+  }
+
+  bool _declaredOrConstPresent(
+    DartObject? propValue,
+    AnnotationArgs? args,
+    FormalParameterElement parameter,
+    FieldElement? field,
+    String name,
+  ) {
+    final DartObject? v = propValue?.getField(name);
+    if (v != null && !v.isNull) return true;
+    if (args != null &&
+        (args.fields.containsKey(name) || args.named(name) != null)) {
+      // A key present in AST args means it was declared.
+      final Object? av = args.fields[name];
+      if (av != null) return true;
+      if (args.named(name) != null) return true;
+      // could be explicit null literal - still declared
+    }
+    return _declaresNamed(parameter, 'A2uiGenProp', name) ||
+        (field != null && _declaresNamed(field, 'A2uiGenProp', name));
+  }
+
+  AnnotationArgs? _carrierArgs(AnnotationArgs? args, String name) {
+    final Object? value = args?.fields[name];
+    if (value is AnnotationArgs) return value;
+    final Expression? expr = args?.named(name);
+    if (expr is InstanceCreationExpression) {
+      final Object? folded = evaluateExpression(expr);
+      if (folded is AnnotationArgs) return folded;
+    }
+    if (expr is MethodInvocation) {
+      // Best-effort: fold method-invocation form as creation args.
+      final Object? folded = evaluateExpression(expr);
+      if (folded is AnnotationArgs) return folded;
+    }
+    return null;
+  }
+
+  bool _carrierPresent(AnnotationArgs? args, String name) {
+    if (args == null) return false;
+    if (!args.fields.containsKey(name) && args.named(name) == null) {
+      return false;
+    }
+    final Object? value = args.fields[name];
+    if (value == null) {
+      // Might be present as named expression but evaluateExpression returned null.
+      return args.named(name) != null || args.fields.containsKey(name);
+    }
+    return true;
+  }
+
+  List<Object?>? _carrierRefList(
+    AnnotationArgs carrier,
+    String name,
+    String fieldName,
+  ) {
+    return carrier.refs(name, fieldName) ??
+        (switch (carrier.fields[name]) {
+          final List<Object?> value => value,
+          _ => null,
+        });
+  }
+
+  /// Reads a codec expression (D13): static data from constant evaluation, `T`
+  /// from the `A2uiCodec<T>` supertype, runtime reference from the expression's
+  /// source text.
+  CodecRef? _readCodecArg({
+    required DartObject? constant,
+    required Expression? expression,
+    required String className,
+    required String fieldName,
+    required Element element,
+  }) {
+    final bool declared =
+        (constant != null && !constant.isNull) || expression != null;
+    if (!declared) return null;
+    final String runtimeExpression = expression == null
+        ? ''
+        : _reader.verbatimSource(expression);
+    if (runtimeExpression.isEmpty) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+        '"$className" declares a codec: but the codec expression could not be '
+        'read. Provide a const A2uiCodec expression that resolves at the top '
+        'level of the host library (for example `codec: string`).',
+        element: element,
+      );
+    }
+
+    // D13: runtime reference must resolve at top level of the host library.
+    _checkTopLevelCodecExpression(
+      expression!,
+      className: className,
+      fieldName: fieldName,
+      element: element,
+    );
+
+    if (constant == null || constant.isNull) {
+      // Expression present but constant not evaluable.
+      // Try to recover a constant from the element model for simple identifiers.
+      final DartObject? recovered = _constantValueOfExpression(expression);
+      if (recovered == null || recovered.isNull) {
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+          '"$className" declares codec: $runtimeExpression, but the codec is '
+          'not a const value the generator can evaluate. Make the codec a '
+          'const expression (a top-level const or a const constructor '
+          'invocation) that resolves at the top level of the host library.',
+          element: element,
+        );
+      }
+      return _codecRefFromConstant(
+        recovered,
+        runtimeExpression: runtimeExpression,
+        expression: expression,
+        className: className,
+        fieldName: fieldName,
+        element: element,
+      );
+    }
+
+    return _codecRefFromConstant(
+      constant,
+      runtimeExpression: runtimeExpression,
+      expression: expression,
+      className: className,
+      fieldName: fieldName,
+      element: element,
+    );
+  }
+
+  CodecRef _codecRefFromConstant(
+    DartObject constant, {
+    required String runtimeExpression,
+    required Expression? expression,
+    required String className,
+    required String fieldName,
+    required Element element,
+  }) {
+    final InterfaceType? codecType = _a2uiCodecSupertype(constant.type);
+    if (codecType == null) {
+      final String actual = constant.type?.getDisplayString() ?? '<unknown>';
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+        '"$className" declares codec: $runtimeExpression, but $actual does '
+        'not implement A2uiCodec<T>. Use a codec that extends A2uiCodec<T> '
+        '(for example a shipped const like `string`, or a user codec class '
+        'extending A2uiCodec<T>).',
+        element: element,
+      );
+    }
+
+    final String typeArgument = codecType.typeArguments.isNotEmpty
+        ? codecType.typeArguments.first.getDisplayString()
+        : 'Object?';
+    final InterfaceElement? codecClass = constant.type is InterfaceType
+        ? (constant.type as InterfaceType).element
+        : null;
+    final String codecClassName = codecClass?.name ?? '<unknown>';
+
+    final CodecRefKind kind = _codecKind(
+      constant,
+      codecClass,
+      expression: expression,
+    );
+
+    // Read static schema (D13).
+    final Map<String, Object?> schema = _readCodecSchema(
+      constant,
+      kind: kind,
+      codecClass: codecClass,
+      codecClassName: codecClassName,
+      className: className,
+      fieldName: fieldName,
+      element: element,
+    );
+
+    return CodecRef(
+      kind: kind,
+      schema: schema,
+      typeArgument: typeArgument,
+      runtimeExpression: runtimeExpression,
+      codecClassName: codecClassName,
+    );
+  }
+
+  CodecRefKind _codecKind(
+    DartObject constant,
+    InterfaceElement? codecClass, {
+    Expression? expression,
+  }) {
+    if (codecClass != null) {
+      if (a2uiExactCodecChecker.isExactly(codecClass) ||
+          a2uiExactCodecChecker.isAssignableFrom(codecClass)) {
+        return CodecRefKind.exactWrapper;
+      }
+      if (a2uiConstrainedCodecChecker.isExactly(codecClass) ||
+          a2uiConstrainedCodecChecker.isAssignableFrom(codecClass)) {
+        return CodecRefKind.constrainedWrapper;
+      }
+      final String uri = codecClass.library.uri.toString();
+      // Shipped: declared in the canonical annotation package.
+      if (uri.startsWith('package:a2uigen_annotation/')) {
+        return CodecRefKind.shippedConstant;
+      }
+      // A codec class declared in a generated .a2ui.g.dart library is a
+      // generated constant (the class and its const live in the generated part).
+      if (uri.endsWith('.a2ui.g.dart')) {
+        return CodecRefKind.generatedConstant;
+      }
+    }
+    // Generated constant: a top-level/static const variable declared in a
+    // generated .a2ui.g.dart library/part.
+    final VariableElement? variable =
+        constant.variable ?? _variableOfExpression(expression);
+    if (variable != null) {
+      final String vUri = variable.library?.uri.toString() ?? '';
+      if (vUri.endsWith('.a2ui.g.dart')) {
+        return CodecRefKind.generatedConstant;
+      }
+    }
+    return CodecRefKind.userLeaf;
+  }
+
+  Map<String, Object?> _readCodecSchema(
+    DartObject constant, {
+    required CodecRefKind kind,
+    required InterfaceElement? codecClass,
+    required String codecClassName,
+    required String className,
+    required String fieldName,
+    required Element element,
+  }) {
+    // D13: "A leaf codec whose `schema` is not a final field set by a const
+    // constructor is a build error..." Wrappers and shipped constants are
+    // exempt (wrappers have known shapes; shipped constants are package-owned).
+    if (kind == CodecRefKind.userLeaf ||
+        kind == CodecRefKind.generatedConstant) {
+      _checkLeafSchemaFinalField(
+        constant,
+        codecClass: codecClass,
+        codecClassName: codecClassName,
+        className: className,
+        fieldName: fieldName,
+        element: element,
+      );
+    }
+
+    final Map<String, Object?>? schema = _readSchemaMapFromCodecConstant(
+      constant,
+      codecClass: codecClass,
+      kind: kind,
+    );
+    if (schema != null) return schema;
+
+    throw InvalidGenerationSourceError(
+      'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+      '"$className" declares codec: $codecClassName, but the codec\'s '
+      '`schema` could not be read as a const map. Make `schema` a final field '
+      'initialized by a const constructor with a const map value (or use a '
+      'shipped/wrapper codec).',
+      element: element,
+    );
+  }
+
+  Map<String, Object?>? _readSchemaMapFromCodecConstant(
+    DartObject constant, {
+    required InterfaceElement? codecClass,
+    required CodecRefKind kind,
+  }) {
+    final DartObject? schemaField = constant.getField('schema');
+    final Map<String, Object?>? direct = schemaField == null
+        ? null
+        : _dartObjectToStringKeyMap(schemaField);
+    if (direct != null) return direct;
+
+    // `DartObject.getField` reads instance-field state only; shipped codecs and
+    // `A2uiConstrainedCodec` expose `schema` as a getter. Handle those shapes.
+    if (kind == CodecRefKind.constrainedWrapper) {
+      final DartObject? inner = constant.getField('inner');
+      final DartObject? traits = constant.getField('traits');
+      final Map<String, Object?>? innerSchema = inner == null || inner.isNull
+          ? null
+          : _readSchemaMapFromCodecObject(inner);
+      final Map<String, Object?>? traitsMap = traits == null || traits.isNull
+          ? null
+          : _dartObjectToStringKeyMap(traits);
+      if (innerSchema != null && traitsMap != null) {
+        return <String, Object?>{...innerSchema, ...traitsMap};
+      }
+    }
+
+    return _readSchemaFromGetterDeclaration(constant, codecClass);
+  }
+
+  Map<String, Object?>? _readSchemaMapFromCodecObject(DartObject constant) {
+    final DartObject? schemaField = constant.getField('schema');
+    final Map<String, Object?>? direct = schemaField == null
+        ? null
+        : _dartObjectToStringKeyMap(schemaField);
+    if (direct != null) return direct;
+
+    final InterfaceElement? codecClass = constant.type is InterfaceType
+        ? (constant.type as InterfaceType).element
+        : null;
+    final CodecRefKind kind = _codecKind(constant, codecClass);
+    if (kind == CodecRefKind.constrainedWrapper) {
+      final DartObject? inner = constant.getField('inner');
+      final DartObject? traits = constant.getField('traits');
+      final Map<String, Object?>? innerSchema = inner == null || inner.isNull
+          ? null
+          : _readSchemaMapFromCodecObject(inner);
+      final Map<String, Object?>? traitsMap = traits == null || traits.isNull
+          ? null
+          : _dartObjectToStringKeyMap(traits);
+      if (innerSchema != null && traitsMap != null) {
+        return <String, Object?>{...innerSchema, ...traitsMap};
+      }
+    }
+    return _readSchemaFromGetterDeclaration(constant, codecClass);
+  }
+
+  Map<String, Object?>? _readSchemaFromGetterDeclaration(
+    DartObject constant,
+    InterfaceElement? codecClass,
+  ) {
+    final InterfaceElement? klass =
+        codecClass ??
+        (constant.type is InterfaceType
+            ? (constant.type as InterfaceType).element
+            : null);
+    if (klass == null) return null;
+    PropertyAccessorElement? getter;
+    for (final PropertyAccessorElement accessor in klass.getters) {
+      if (accessor.name == 'schema') {
+        getter = accessor;
+        break;
+      }
+    }
+    if (getter == null) {
+      for (final InterfaceType supertype in klass.allSupertypes) {
+        for (final PropertyAccessorElement accessor
+            in supertype.element.getters) {
+          if (accessor.name == 'schema') {
+            getter = accessor;
+            break;
+          }
+        }
+        if (getter != null) break;
+      }
+    }
+    if (getter == null) return null;
+    // A synthetic accessor backs a real field (handled by getField). Only an
+    // explicit getter declaration needs AST-based evaluation.
+    final AstNode? node = _reader.declarationNode(getter);
+    if (node is! MethodDeclaration) return null;
+    Expression? expr;
+    final FunctionBody body = node.body;
+    if (body is ExpressionFunctionBody) {
+      expr = body.expression;
+    } else if (body is BlockFunctionBody) {
+      final NodeList<Statement> statements = body.block.statements;
+      if (statements.length == 1 && statements.first is ReturnStatement) {
+        expr = (statements.first as ReturnStatement).expression;
+      }
+    }
+    if (expr == null) return null;
+
+    final DartObject? value = _constantValueOfExpression(expr);
+    if (value != null && !value.isNull) {
+      return _dartObjectToStringKeyMap(value);
+    }
+    // Fallback: resolve a simple identifier by name in the declaring library
+    // (the getter body AST may be parsed without resolved elements).
+    if (expr is SimpleIdentifier) {
+      final LibraryElement lib = getter.library;
+      for (final VariableElement v in lib.topLevelVariables) {
+        if (v.name == expr.name && v.isConst) {
+          final DartObject? vConst = v.computeConstantValue();
+          if (vConst != null && !vConst.isNull) {
+            return _dartObjectToStringKeyMap(vConst);
+          }
         }
       }
     }
-    return false;
+    final Object? folded = evaluateExpression(expr);
+    if (folded is Map) {
+      return <String, Object?>{
+        for (final MapEntry<Object?, Object?> entry in folded.entries)
+          '${entry.key}': entry.value,
+      };
+    }
+    return null;
+  }
+
+  void _checkLeafSchemaFinalField(
+    DartObject constant, {
+    required InterfaceElement? codecClass,
+    required String codecClassName,
+    required String className,
+    required String fieldName,
+    required Element element,
+  }) {
+    final InterfaceElement? klass =
+        codecClass ??
+        (constant.type is InterfaceType
+            ? (constant.type as InterfaceType).element
+            : null);
+    if (klass == null) return;
+    // If the class is the abstract base itself, nothing to check.
+    if (a2uiCodecChecker.isExactly(klass)) return;
+    // Find the `schema` field.
+    final FieldElement? schemaField = _findField(klass, 'schema');
+    if (schemaField == null) {
+      // May be a getter-only schema (computed) - which is not allowed for leaf.
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+        '"$className" declares codec: $codecClassName, but $codecClassName '
+        'does not declare a `schema` field. A leaf codec\'s `schema` must be a '
+        'final field set by a const constructor. Declare '
+        '`final Map<String, Object?> schema;` and initialize it from the const '
+        'constructor.',
+        element: element,
+      );
+    }
+    if (!schemaField.isFinal) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+        '"$className" declares codec: $codecClassName, but the `schema` field '
+        'of $codecClassName is not final. A leaf codec\'s `schema` must be a '
+        'final field set by a const constructor. Declare `schema` as '
+        '`final Map<String, Object?> schema;` and initialize it from a const '
+        'constructor.',
+        element: element,
+      );
+    }
+    // Ensure the declaring constructor is const. We check that the class has at
+    // least one const constructor (the one that sets the field).
+    final bool hasConstCtor = klass.constructors.any(
+      (ConstructorElement c) => c.isConst,
+    );
+    if (!hasConstCtor) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+        '"$className" declares codec: $codecClassName, but $codecClassName has '
+        'no const constructor. A leaf codec\'s `schema` must be a final field '
+        'set by a const constructor. Add a const constructor that initializes '
+        '`schema`.',
+        element: element,
+      );
+    }
+  }
+
+  FieldElement? _findField(InterfaceElement klass, String name) {
+    for (final FieldElement field in klass.fields) {
+      if (field.name == name && field.isFinal) return field;
+    }
+    for (final InterfaceType supertype in klass.allSupertypes) {
+      for (final FieldElement field in supertype.element.fields) {
+        if (field.name == name && field.isFinal) return field;
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?>? _dartObjectToStringKeyMap(DartObject object) {
+    final Object? plain = dartObjectToPlain(object);
+    if (plain is Map) {
+      return <String, Object?>{
+        for (final MapEntry<Object?, Object?> entry in plain.entries)
+          '${entry.key}': entry.value,
+      };
+    }
+    return null;
+  }
+
+  InterfaceType? _a2uiCodecSupertype(DartType? type) {
+    if (type is! InterfaceType) return null;
+    if (a2uiCodecChecker.isExactly(type.element)) return type;
+    for (final InterfaceType supertype in type.allSupertypes) {
+      if (a2uiCodecChecker.isExactly(supertype.element)) return supertype;
+    }
+    return null;
+  }
+
+  DartObject? _constantValueOfExpression(Expression expression) {
+    // Try to read constant from a simple/prefixed identifier or property access.
+    final Element? element = switch (expression) {
+      final SimpleIdentifier id => id.element,
+      final PrefixedIdentifier id => id.element,
+      final PropertyAccess access => access.propertyName.element,
+      _ => null,
+    };
+    if (element is PropertyAccessorElement) {
+      final VariableElement variable = element.variable;
+      if (variable.isConst) {
+        return variable.computeConstantValue();
+      }
+    }
+    if (element is VariableElement && element.isConst) {
+      return element.computeConstantValue();
+    }
+    // Fallback: parsed AST may have unresolved elements; resolve by name.
+    if (expression is SimpleIdentifier) {
+      final VariableElement? variable = _topLevelConstByName(expression.name);
+      if (variable != null) return variable.computeConstantValue();
+    }
+    if (expression is PrefixedIdentifier) {
+      final VariableElement? variable = _topLevelConstByName(
+        expression.identifier.name,
+      );
+      if (variable != null) return variable.computeConstantValue();
+    }
+    if (expression is PropertyAccess) {
+      final VariableElement? variable = _topLevelConstByName(
+        expression.propertyName.name,
+      );
+      if (variable != null) return variable.computeConstantValue();
+    }
+    return null;
+  }
+
+  VariableElement? _topLevelConstByName(String name) {
+    final LibraryElement? lib = library;
+    if (lib == null) return null;
+    for (final LibraryElement visible in visibleLibraries(lib)) {
+      for (final VariableElement v in visible.topLevelVariables) {
+        if (v.name == name && v.isConst) return v;
+      }
+    }
+    return null;
+  }
+
+  VariableElement? _variableOfExpression(Expression? expression) {
+    if (expression == null) return null;
+    final Element? element = switch (expression) {
+      final SimpleIdentifier id => id.element,
+      final PrefixedIdentifier id => id.element,
+      final PropertyAccess access => access.propertyName.element,
+      _ => null,
+    };
+    if (element is PropertyAccessorElement) {
+      return element.variable;
+    }
+    if (element is VariableElement) return element;
+    return null;
+  }
+
+  void _checkTopLevelCodecExpression(
+    Expression expression, {
+    required String className,
+    required String fieldName,
+    required Element element,
+  }) {
+    // D13: "The runtime reference is the source text of the argument
+    // expression, repeated verbatim in the part file, so the expression must
+    // resolve at the top level of the host library."
+    // Accept: simple identifier, prefixed identifier, property access on a
+    // top-level/prefixed name, or a const constructor invocation whose
+    // constructor is top-level (e.g. A2uiExactCodec(...)) — but note: a const
+    // constructor invocation is also a valid expression (its source text is
+    // repeated verbatim). The key constraint is "resolves at top level of the
+    // host library" - so no private/local references.
+    if (expression is SimpleIdentifier ||
+        expression is PrefixedIdentifier ||
+        expression is PropertyAccess ||
+        expression is InstanceCreationExpression ||
+        expression is ConstructorReference ||
+        expression is FunctionReference) {
+      // For identifiers/property access, ensure it resolves to a top-level/static
+      // element (not a local variable/parameter).
+      if (expression is SimpleIdentifier) {
+        final Element? el = expression.element;
+        if (el is LocalVariableElement || el is FormalParameterElement) {
+          throw InvalidGenerationSourceError(
+            'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+            '"$className" declares codec: ${expression.toSource()}, but the '
+            'expression is not a top-level reference. The codec expression is '
+            'repeated verbatim in the generated part file, so use a top-level '
+            'const or a static const that resolves at the top level of the '
+            'host library.',
+            element: element,
+          );
+        }
+      }
+      return;
+    }
+    // An index expression (e.g. `list[0]`) is not a top-level codec reference
+    // and must not be accepted even if its constant folds.
+    if (expression is IndexExpression) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+        '"$className" declares codec: ${expression.toSource()}, but the '
+        'expression is not a top-level codec reference. The codec expression is '
+        'repeated verbatim in the generated part file, so use a top-level const, '
+        'a prefixed top-level const, or a const constructor invocation that '
+        'resolves at the top level of the host library.',
+        element: element,
+      );
+    }
+    // Other expression shapes (method invocation, etc.) - reject as not a
+    // verbatim top-level reference we can safely repeat.
+    // But MethodInvocation can appear for const constructors in unresolved AST;
+    // allow it if it looks like a const constructor invocation.
+    if (expression is MethodInvocation) {
+      // A const-like constructor invocation in parsed form; allow.
+      return;
+    }
+    throw InvalidGenerationSourceError(
+      'The @A2uiGenProp on field "$fieldName" of @A2uiGenProps class '
+      '"$className" declares codec: ${expression.toSource()}, but the '
+      'expression is not a top-level codec reference. The codec expression is '
+      'repeated verbatim in the generated part file, so use a top-level const, '
+      'a prefixed top-level const, or a const constructor invocation that '
+      'resolves at the top level of the host library.',
+      element: element,
+    );
+  }
+
+  /// Reads the `codecs:` list from [annotationName] on [element] (D13/D9).
+  ///
+  /// Returns an empty list when the annotation carries no `codecs:` argument.
+  /// Each element is read as a codec expression; errors name [className] and the
+  /// `codecs` argument.
+  List<CodecRef> readCodecsList(
+    Element element,
+    String annotationName, {
+    required String className,
+  }) {
+    final DartObject? value = annotationValue(element, annotationName);
+    final AnnotationArgs? args = hasAnnotationAst(element, annotationName)
+        ? _annotationArgumentsForElement(element, annotationName)
+        : null;
+    // Also try to get args when constant exists but we need expressions.
+    final AnnotationArgs? astArgs =
+        args ?? _annotationArgumentsForElement(element, annotationName);
+    final DartObject? codecsField = value?.getField('codecs');
+    final List<DartObject>? constList = codecsField?.toListValue();
+    final Expression? listExpr = astArgs?.named('codecs');
+    final List<Expression> exprElements = <Expression>[];
+    if (listExpr is ListLiteral) {
+      for (final CollectionElement el in listExpr.elements) {
+        if (el is Expression) exprElements.add(el);
+      }
+    }
+    if (constList == null && exprElements.isEmpty) {
+      // No codecs arg present.
+      return const <CodecRef>[];
+    }
+    final int count = exprElements.isNotEmpty
+        ? exprElements.length
+        : (constList?.length ?? 0);
+    final List<CodecRef> result = <CodecRef>[];
+    for (int i = 0; i < count; i++) {
+      final Expression? expr = i < exprElements.length ? exprElements[i] : null;
+      final DartObject? constant = (constList != null && i < constList.length)
+          ? constList[i]
+          : null;
+      result.add(
+        _readCodecArg(
+          constant: constant,
+          expression: expr,
+          className: className,
+          fieldName: 'codecs[$i]',
+          element: element,
+        )!,
+      );
+    }
+    return result;
+  }
+
+  AnnotationArgs? _annotationArgumentsForElement(
+    Element element,
+    String annotationName,
+  ) {
+    final AstNode? node = _reader.declarationNode(element);
+    if (node == null) return null;
+    return annotationArguments(node, annotationName);
+  }
+
+  ActionContract? _actionContractFromArgs(AnnotationArgs? actionArgs) {
+    if (actionArgs == null) return null;
+    final Object? contract = actionArgs.fields['contract'];
+    if (contract is ActionContract) return contract;
+    // AST: contract may be expressed as prefixed identifier etc folded differently.
+    final Expression? expr = actionArgs.named('contract');
+    if (expr != null) {
+      final String? member = _actionContractMemberFromExpression(expr);
+      return _actionContractFromName(member);
+    }
+    // evaluateExpression doesn't know ActionContract constants; but the named
+    // expression may have been folded as null. Try from expression.
+    return null;
   }
 
   /// Whether [element] carries an `@[annotation]` whose canonical checker matched
@@ -719,7 +1662,9 @@ class AnnotationReader {
   }
 
   bool _hasAnnotationAstImpl(Element element, String annotation) {
-    final bool bare = kA2uiBareMarkers.contains(annotation);
+    final bool bare = kA2uiBareMarkers.any(
+      (A2uiMarker m) => m.markerName == annotation,
+    );
     final TypeChecker? checker = a2uiCheckerFor(annotation);
     if (checker == null) return false;
     // The library-scope URL check is the anchor for a bare marker whose
@@ -871,7 +1816,10 @@ class AnnotationReader {
           annotationTypeClassOf(meta);
       if (marker == null) continue;
       final String? name = marker.name;
-      if (name == null || !kA2uiReadMarkers.contains(name)) continue;
+      if (name == null ||
+          !kA2uiReadMarkers.any((A2uiMarker m) => m.markerName == name)) {
+        continue;
+      }
       if (a2uiCheckerFor(name)?.isExactly(marker) ?? false) continue;
       final String uri = marker.library.uri.toString();
       // Not a resolved `package:` at all: the stand-in case (see above).
@@ -890,7 +1838,8 @@ class AnnotationReader {
     for (final ElementAnnotation meta in element.metadata.annotations) {
       if (annotationClassOf(meta) != null) continue;
       final String? name = _writtenName(element, meta);
-      if (name != null && kA2uiReadMarkers.contains(name)) {
+      if (name != null &&
+          kA2uiReadMarkers.any((A2uiMarker m) => m.markerName == name)) {
         throw foreignA2uiAnnotationError(name, null, element);
       }
     }
@@ -909,13 +1858,13 @@ class AnnotationReader {
     for (int i = 0; i < annotations.length; i++) {
       final ElementAnnotation meta = annotations[i];
       final InterfaceElement? marker = annotationClassOf(meta);
-      if (marker != null && kA2uiReadMarkers.contains(marker.name)) {
+      if (marker != null && kAllA2uiMarkerNames.contains(marker.name)) {
         return true;
       }
       // The annotation class did not resolve (or resolved to something that is
       // not a class): the written spelling is all the element model has.
       final String? name = _writtenNameAt(element, i);
-      if (name != null && kA2uiReadMarkers.contains(name)) return true;
+      if (name != null && kAllA2uiMarkerNames.contains(name)) return true;
     }
     // The annotation class resolved nowhere at all: the written spelling on the
     // parsed declaration is all the element model has (the tolerance for the app's
@@ -923,8 +1872,11 @@ class AnnotationReader {
     if (_spellsA2uiMarker(element)) return true;
     // The AST route: an annotation the canonical checker accepts whose constant
     // cannot be computed still spells a marker.
-    for (final String marker in kA2uiReadMarkers) {
-      if (hasAnnotationAst(element, marker)) return true;
+    for (final A2uiMarker marker in kA2uiReadMarkers) {
+      if (hasAnnotationAst(element, marker.markerName)) return true;
+    }
+    for (final String marker in kRemovedMarkerNames) {
+      if (_hasRemovedMarkerAst(element, marker)) return true;
     }
     return false;
   }
@@ -1119,7 +2071,10 @@ class AnnotationReader {
     for (int i = 0; i < annotations.length; i++) {
       if (annotations[i].element != null) continue;
       final String? name = _writtenNameAt(element, i);
-      if (name != null && kA2uiReadMarkers.contains(name)) return true;
+      if (name != null &&
+          kA2uiReadMarkers.any((A2uiMarker m) => m.markerName == name)) {
+        return true;
+      }
     }
     return false;
   }
@@ -1377,13 +2332,37 @@ class AnnotationReader {
     String? fieldName,
   }) {
     if (expression == null) return null;
-    if (expression is! ListLiteral) {
-      final String where = fieldName == null ? '' : ' on field "$fieldName"';
-      throw InvalidGenerationSourceError(
-        '@A2uiGenProp$where declares calls: but the value is not a list literal '
-        'the reader can fold.',
-      );
+    if (expression is ListLiteral) {
+      return _foldFunctionSpecListLiteral(expression, fieldName: fieldName);
     }
+
+    // Const identifier/reference to a List<FunctionSpec> (e.g. top-level
+    // `const List<FunctionSpec> kPair = [...]`).
+    final DartObject? value = _constValueOfExpression(expression);
+    if (value != null && !value.isNull) {
+      final List<FunctionSpec>? constFolded = functionSpecListFromObject(
+        value,
+        fieldName: fieldName,
+      );
+      if (constFolded != null) return constFolded;
+    }
+
+    final ListLiteral? initializer = _listLiteralInitializer(expression);
+    if (initializer != null) {
+      return _foldFunctionSpecListLiteral(initializer, fieldName: fieldName);
+    }
+
+    final String where = fieldName == null ? '' : ' on field "$fieldName"';
+    throw InvalidGenerationSourceError(
+      '@A2uiGenProp$where declares calls: but the value is not a list literal '
+      'the reader can fold.',
+    );
+  }
+
+  List<FunctionSpec> _foldFunctionSpecListLiteral(
+    ListLiteral expression, {
+    String? fieldName,
+  }) {
     final List<FunctionSpec> specs = <FunctionSpec>[];
     for (final CollectionElement element in expression.elements) {
       if (element is! Expression) {
@@ -1409,6 +2388,36 @@ class AnnotationReader {
     return specs;
   }
 
+  ListLiteral? _listLiteralInitializer(Expression expression, {int depth = 0}) {
+    if (depth > 6) return null;
+    Element? element;
+    if (expression is SimpleIdentifier) {
+      element = expression.element;
+    } else if (expression is PrefixedIdentifier) {
+      element = expression.identifier.element;
+    } else if (expression is PropertyAccess) {
+      element = expression.propertyName.element;
+    } else {
+      return null;
+    }
+    VariableElement? variable;
+    if (element is PropertyAccessorElement) {
+      final Element? v = _accessorVariable(element);
+      if (v is VariableElement) variable = v;
+    } else if (element is VariableElement) {
+      variable = element;
+    }
+    if (variable == null) return null;
+    final AstNode? node = _reader.declarationNode(variable);
+    if (node is! VariableDeclaration) return null;
+    final Expression? initializer = node.initializer;
+    if (initializer is ListLiteral) return initializer;
+    if (initializer != null) {
+      return _listLiteralInitializer(initializer, depth: depth + 1);
+    }
+    return null;
+  }
+
   FunctionSpec? _functionSpecFromFieldElement(
     FieldElement field, {
     String? fieldName,
@@ -1417,8 +2426,10 @@ class AnnotationReader {
     if (depth > 6) return null;
     // 1) Constant value (works when the analyzer can fold it).
     final DartObject? fieldValue = field.computeConstantValue();
-    final FunctionSpec? folded =
-        functionSpecFromObject(fieldValue, fieldName: fieldName);
+    final FunctionSpec? folded = functionSpecFromObject(
+      fieldValue,
+      fieldName: fieldName,
+    );
     if (folded != null) return folded;
 
     // 2) Constant value unavailable (cross-library/part-file fold limitation):
@@ -1447,8 +2458,9 @@ class AnnotationReader {
 
     // Fallback for part-file classes not found by getClass(): resolve the
     // target class name from the enclosing class's type hierarchy.
-    final ({String? className, String memberName})? parts =
-        _classMemberParts(initializer);
+    final ({String? className, String memberName})? parts = _classMemberParts(
+      initializer,
+    );
     final Element enclosing = field.enclosingElement;
     if (enclosing is InterfaceElement) {
       final List<InterfaceType> types = <InterfaceType>[
@@ -1458,8 +2470,10 @@ class AnnotationReader {
       if (parts != null && parts.className != null) {
         for (final InterfaceType type in types) {
           if (type.element.name != parts.className) continue;
-          final FieldElement? target =
-              staticFieldNamed(type.element, parts.memberName);
+          final FieldElement? target = staticFieldNamed(
+            type.element,
+            parts.memberName,
+          );
           if (target == null) continue;
           final FunctionSpec? foldedTarget = _functionSpecFromFieldElement(
             target,
@@ -1473,8 +2487,10 @@ class AnnotationReader {
       // alias class name in part-file contexts).
       if (parts != null) {
         for (final InterfaceType type in types) {
-          final FieldElement? target =
-              staticFieldNamed(type.element, parts.memberName);
+          final FieldElement? target = staticFieldNamed(
+            type.element,
+            parts.memberName,
+          );
           if (target == null || target == field) continue;
           final FunctionSpec? foldedTarget = _functionSpecFromFieldElement(
             target,
@@ -1546,8 +2562,8 @@ class AnnotationReader {
   }) {
     if (lib == null || depth > 6) return null;
     try {
-      final SomeParsedLibraryResult result =
-          lib.session.getParsedLibraryByElement(lib);
+      final SomeParsedLibraryResult result = lib.session
+          .getParsedLibraryByElement(lib);
       if (result is! ParsedLibraryResult) {
         return null;
       }
@@ -1555,53 +2571,14 @@ class AnnotationReader {
       for (final ParsedUnitResult unit in result.units) {
         for (final Declaration decl in unit.unit.declarations) {
           if (decl is! ClassDeclaration) continue;
-          final dynamic classDecl = decl;
-          String? name;
-          try {
-            name = (classDecl.name as dynamic).lexeme as String?;
-          } catch (_) {}
-          try {
-            name ??= (classDecl.name2 as dynamic).lexeme as String?;
-          } catch (_) {}
-          try {
-            name ??= (classDecl.declaredName as dynamic).lexeme as String?;
-          } catch (_) {}
-          try {
-            name ??=
-                (classDecl.namePart as dynamic).typeName.lexeme as String?;
-          } catch (_) {}
-          if (name == null) {
-            try {
-              final String src = (decl as dynamic).toSource() as String;
-              final RegExpMatch? m =
-                  RegExp(r'class\s+(\$?[A-Za-z_]\w*)').firstMatch(src);
-              name = m?.group(1);
-            } catch (_) {}
-          }
-          if (name == null) continue;
+          final String name = decl.namePart.typeName.lexeme;
           if (name != className) continue;
-          List<dynamic> members = <dynamic>[];
-          try {
-            members = (classDecl.members as List).cast<dynamic>();
-          } catch (_) {}
-          try {
-            if (members.isEmpty) {
-              members = ((classDecl.body as dynamic).members as List)
-                  .cast<dynamic>();
-            }
-          } catch (_) {}
-          for (final dynamic member in members) {
+          final NodeList<ClassMember> members = decl.body.members;
+          for (final ClassMember member in members) {
             if (member is! FieldDeclaration) continue;
             if (!member.isStatic) continue;
             for (final VariableDeclaration v in member.fields.variables) {
-              final dynamic vd = v;
-              String? vName;
-              try {
-                vName = (vd.name as dynamic).lexeme as String?;
-              } catch (_) {}
-              try {
-                vName ??= (vd.name2 as dynamic).lexeme as String?;
-              } catch (_) {}
+              final String vName = v.name.lexeme;
               if (vName != memberName) continue;
               final Expression? initializer = v.initializer;
               if (initializer == null) continue;
@@ -1629,79 +2606,38 @@ class AnnotationReader {
           final String? uri = d.uri.stringValue;
           if (uri == null) continue;
           try {
-            Uri? libUri;
-            try {
-              libUri = (lib as dynamic).uri as Uri?;
-            } catch (_) {}
-            try {
-              libUri ??= (lib as dynamic).source.uri as Uri?;
-            } catch (_) {}
-            try {
-              libUri ??= (lib as dynamic).firstFragment.source.uri as Uri?;
-            } catch (_) {}
-            if (libUri == null) continue;
+            final Uri libUri = lib.firstFragment.source.uri;
             final Uri partUri = libUri.resolve(uri);
-            final String? partPath =
-                lib.session.uriConverter.uriToPath(partUri);
+            final String? partPath = lib.session.uriConverter.uriToPath(
+              partUri,
+            );
             if (partPath == null) {
               continue;
             }
-            final SomeParsedUnitResult partResult =
-                lib.session.getParsedUnit(partPath);
+            final SomeParsedUnitResult partResult = lib.session.getParsedUnit(
+              partPath,
+            );
             if (partResult is! ParsedUnitResult) {
               continue;
             }
             for (final Declaration decl in partResult.unit.declarations) {
               if (decl is! ClassDeclaration) continue;
-              final dynamic classDecl = decl;
-              String? name;
-              try {
-                name = (classDecl.name as dynamic).lexeme as String?;
-              } catch (_) {}
-              try {
-                name ??= (classDecl.name2 as dynamic).lexeme as String?;
-              } catch (_) {}
-              try {
-                name ??=
-                    (classDecl.namePart as dynamic).typeName.lexeme as String?;
-              } catch (_) {}
-              if (name == null) {
-                try {
-                  final String src = (decl as dynamic).toSource() as String;
-                  final RegExpMatch? m = RegExp(
-                    r'class\s+(\$?[A-Za-z_]\w*)',
-                  ).firstMatch(src);
-                  name = m?.group(1);
-                } catch (_) {}
-              }
-              if (name == null) continue;
+              final String name = decl.namePart.typeName.lexeme;
               if (name != className) continue;
-              List<dynamic> members = <dynamic>[];
-              try {
-                members = (classDecl.members as List).cast<dynamic>();
-              } catch (_) {}
-              try {
-                if (members.isEmpty) {
-                  members = ((classDecl.body as dynamic).members as List)
-                      .cast<dynamic>();
-                }
-              } catch (_) {}
-              for (final dynamic member in members) {
+              final NodeList<ClassMember> members = decl.body.members;
+              for (final ClassMember member in members) {
                 if (member is! FieldDeclaration) continue;
                 if (!member.isStatic) continue;
                 for (final VariableDeclaration v in member.fields.variables) {
-                  final dynamic vd = v;
-                  String? vName;
-                  try {
-                    vName = (vd.name as dynamic).lexeme as String?;
-                  } catch (_) {}
+                  final String vName = v.name.lexeme;
                   if (vName != memberName) continue;
                   final Expression? initializer = v.initializer;
                   if (initializer == null) continue;
-                  final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
-                    initializer,
-                    fieldName: fieldName,
-                  );
+                  final FunctionSpec? fromCtor =
+                      _functionSpecFromConstructorAst(
+                        initializer,
+                        fieldName: fieldName,
+                      );
                   if (fromCtor != null) return fromCtor;
                   final FunctionSpec? aliased = _functionSpecFromExpression(
                     initializer,
@@ -1720,19 +2656,7 @@ class AnnotationReader {
       }
       // Fallback: scan sibling generated part files by convention.
       try {
-        Uri? libUri;
-        try {
-          libUri = (lib as dynamic).uri as Uri?;
-        } catch (_) {}
-        try {
-          libUri ??= (lib as dynamic).source.uri as Uri?;
-        } catch (_) {}
-        try {
-          libUri ??= (lib as dynamic).firstFragment.source.uri as Uri?;
-        } catch (_) {}
-        if (libUri == null) {
-          throw StateError('No library URI for FunctionSpec fallback.');
-        }
+        final Uri libUri = lib.firstFragment.source.uri;
         final String base = libUri.pathSegments.last.replaceAll('.dart', '');
         for (final String suffix in <String>[
           '.a2ui.g.dart',
@@ -1744,54 +2668,22 @@ class AnnotationReader {
           if (partPath == null) continue;
           final file = File(partPath);
           if (!file.existsSync()) continue;
-          final SomeParsedUnitResult partResult =
-              lib.session.getParsedUnit(partPath);
+          final SomeParsedUnitResult partResult = lib.session.getParsedUnit(
+            partPath,
+          );
           if (partResult is! ParsedUnitResult) {
             continue;
           }
           for (final Declaration decl in partResult.unit.declarations) {
             if (decl is! ClassDeclaration) continue;
-            final dynamic classDecl = decl;
-            String? name;
-            try {
-              name = (classDecl.name as dynamic).lexeme as String?;
-            } catch (_) {}
-            try {
-              name ??= (classDecl.name2 as dynamic).lexeme as String?;
-            } catch (_) {}
-            try {
-              name ??= (classDecl.namePart as dynamic).typeName.lexeme as String?;
-            } catch (_) {}
-            if (name == null) {
-              try {
-                final String src = (decl as dynamic).toSource() as String;
-                final RegExpMatch? m = RegExp(
-                  r'class\s+(\$?[A-Za-z_]\w*)',
-                ).firstMatch(src);
-                name = m?.group(1);
-              } catch (_) {}
-            }
-            if (name == null) continue;
+            final String name = decl.namePart.typeName.lexeme;
             if (name != className) continue;
-            List<dynamic> members = <dynamic>[];
-            try {
-              members = (classDecl.members as List).cast<dynamic>();
-            } catch (_) {}
-            try {
-              if (members.isEmpty) {
-                members = ((classDecl.body as dynamic).members as List)
-                    .cast<dynamic>();
-              }
-            } catch (_) {}
-            for (final dynamic member in members) {
+            final NodeList<ClassMember> members = decl.body.members;
+            for (final ClassMember member in members) {
               if (member is! FieldDeclaration) continue;
               if (!member.isStatic) continue;
               for (final VariableDeclaration v in member.fields.variables) {
-                final dynamic vd = v;
-                String? vName;
-                try {
-                  vName = (vd.name as dynamic).lexeme as String?;
-                } catch (_) {}
+                final String vName = v.name.lexeme;
                 if (vName != memberName) continue;
                 final Expression? initializer = v.initializer;
                 if (initializer == null) continue;
@@ -1815,17 +2707,8 @@ class AnnotationReader {
       // Nuclear fallback: scan common source dirs for the class in .dart files.
       try {
         final List<String> dirPaths = <String>['lib', 'lib/ui', 'lib/src'];
-        Uri? libUri;
-        try {
-          libUri = (lib as dynamic).uri as Uri?;
-        } catch (_) {}
-        try {
-          libUri ??= (lib as dynamic).source.uri as Uri?;
-        } catch (_) {}
-        try {
-          libUri ??= (lib as dynamic).firstFragment.source.uri as Uri?;
-        } catch (_) {}
-        if (libUri != null) {
+        final Uri libUri = lib.firstFragment.source.uri;
+        {
           try {
             final String? libPath = lib.session.uriConverter.uriToPath(libUri);
             if (libPath != null) {
@@ -1835,7 +2718,7 @@ class AnnotationReader {
               dirPaths.add(parent.parent.path);
               // Also scan sibling/child dirs of the library's directory.
               if (parent.existsSync()) {
-                for (final dynamic entity in parent.listSync()) {
+                for (final entity in parent.listSync()) {
                   if (entity is Directory) {
                     dirPaths.add(entity.path);
                   }
@@ -1857,61 +2740,29 @@ class AnnotationReader {
           if (!seenDirs.add(dirPath)) continue;
           final dir = Directory(dirPath);
           if (!dir.existsSync()) continue;
-          for (final dynamic entity in dir.listSync(recursive: true)) {
+          for (final entity in dir.listSync(recursive: true)) {
             if (entity is! File || !entity.path.endsWith('.dart')) continue;
             final String content = entity.readAsStringSync();
             if (!content.contains('class $className')) continue;
             final result2 = parseString(content: content);
             for (final Declaration decl in result2.unit.declarations) {
               if (decl is! ClassDeclaration) continue;
-              final dynamic classDecl = decl;
-              String? name;
-              try {
-                name = (classDecl.name as dynamic).lexeme as String?;
-              } catch (_) {}
-              try {
-                name ??= (classDecl.name2 as dynamic).lexeme as String?;
-              } catch (_) {}
-              try {
-                name ??=
-                    (classDecl.namePart as dynamic).typeName.lexeme as String?;
-              } catch (_) {}
-              if (name == null) {
-                try {
-                  final String src = (decl as dynamic).toSource() as String;
-                  final RegExpMatch? m = RegExp(
-                    r'class\s+(\$?[A-Za-z_]\w*)',
-                  ).firstMatch(src);
-                  name = m?.group(1);
-                } catch (_) {}
-              }
+              final String name = decl.namePart.typeName.lexeme;
               if (name != className) continue;
-              List<dynamic> members = <dynamic>[];
-              try {
-                members = (classDecl.members as List).cast<dynamic>();
-              } catch (_) {}
-              try {
-                if (members.isEmpty) {
-                  members = ((classDecl.body as dynamic).members as List)
-                      .cast<dynamic>();
-                }
-              } catch (_) {}
-              for (final dynamic member in members) {
+              final NodeList<ClassMember> members = decl.body.members;
+              for (final ClassMember member in members) {
                 if (member is! FieldDeclaration) continue;
                 if (!member.isStatic) continue;
                 for (final VariableDeclaration v in member.fields.variables) {
-                  final dynamic vd = v;
-                  String? vName;
-                  try {
-                    vName = (vd.name as dynamic).lexeme as String?;
-                  } catch (_) {}
+                  final String vName = v.name.lexeme;
                   if (vName != memberName) continue;
                   final Expression? initializer = v.initializer;
                   if (initializer == null) continue;
-                  final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
-                    initializer,
-                    fieldName: fieldName,
-                  );
+                  final FunctionSpec? fromCtor =
+                      _functionSpecFromConstructorAst(
+                        initializer,
+                        fieldName: fieldName,
+                      );
                   if (fromCtor != null) return fromCtor;
                   final FunctionSpec? aliased = _functionSpecFromExpression(
                     initializer,
@@ -1944,8 +2795,10 @@ class AnnotationReader {
 
     // 1) Element-resolved constant value (covers direct/resolved aliases).
     final DartObject? value = _constValueOfExpression(expression);
-    final FunctionSpec? folded =
-        functionSpecFromObject(value, fieldName: fieldName);
+    final FunctionSpec? folded = functionSpecFromObject(
+      value,
+      fieldName: fieldName,
+    );
     if (folded != null) return folded;
 
     // 1b) Direct field element from the resolved identifier (e.g. X.spec).
@@ -1961,8 +2814,10 @@ class AnnotationReader {
       final String? directName = directField.name;
       if (enclosing is InterfaceElement && directName != null) {
         for (final InterfaceType supertype in enclosing.allSupertypes) {
-          final FieldElement? superField =
-              staticFieldNamed(supertype.element, directName);
+          final FieldElement? superField = staticFieldNamed(
+            supertype.element,
+            directName,
+          );
           if (superField == null) continue;
           final FunctionSpec? foldedSuper = _functionSpecFromFieldElement(
             superField,
@@ -1981,8 +2836,10 @@ class AnnotationReader {
         final Element? variable = _accessorVariable(element);
         if (variable is VariableElement) {
           final DartObject? v = variable.computeConstantValue();
-          final FunctionSpec? foldedVar =
-              functionSpecFromObject(v, fieldName: fieldName);
+          final FunctionSpec? foldedVar = functionSpecFromObject(
+            v,
+            fieldName: fieldName,
+          );
           if (foldedVar != null) return foldedVar;
           if (variable is FieldElement) {
             return _functionSpecFromFieldElement(
@@ -1995,8 +2852,10 @@ class AnnotationReader {
           final AstNode? node = _reader.declarationNode(variable);
           if (node is VariableDeclaration && node.initializer != null) {
             final Expression initializer = node.initializer!;
-            final FunctionSpec? fromCtor =
-                _functionSpecFromConstructorAst(initializer, fieldName: fieldName);
+            final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+              initializer,
+              fieldName: fieldName,
+            );
             if (fromCtor != null) return fromCtor;
             return _functionSpecFromExpression(
               initializer,
@@ -2008,14 +2867,18 @@ class AnnotationReader {
         }
       } else if (element is VariableElement) {
         final DartObject? v = element.computeConstantValue();
-        final FunctionSpec? foldedVar =
-            functionSpecFromObject(v, fieldName: fieldName);
+        final FunctionSpec? foldedVar = functionSpecFromObject(
+          v,
+          fieldName: fieldName,
+        );
         if (foldedVar != null) return foldedVar;
         final AstNode? node = _reader.declarationNode(element);
         if (node is VariableDeclaration && node.initializer != null) {
           final Expression initializer = node.initializer!;
-          final FunctionSpec? fromCtor =
-              _functionSpecFromConstructorAst(initializer, fieldName: fieldName);
+          final FunctionSpec? fromCtor = _functionSpecFromConstructorAst(
+            initializer,
+            fieldName: fieldName,
+          );
           if (fromCtor != null) return fromCtor;
           return _functionSpecFromExpression(
             initializer,
@@ -2028,8 +2891,9 @@ class AnnotationReader {
     }
 
     // 3) Name-based lookup for `X.spec` / `prefix.X.spec` (unresolved element).
-    final ({String? className, String memberName})? parts =
-        _classMemberParts(expression);
+    final ({String? className, String memberName})? parts = _classMemberParts(
+      expression,
+    );
     if (parts == null) return null;
     final String? className = parts.className;
     final String memberName = parts.memberName;
@@ -2039,29 +2903,27 @@ class AnnotationReader {
     // element, then name lookup in the context library, then current library.
     InterfaceElement? klass = _classElementFromExpression(expression);
     final LibraryElement? lookupLibrary = contextLibrary ?? library;
-    klass ??= declaredClass(
-      className,
-      library: lookupLibrary,
-    );
+    klass ??= declaredClass(className, library: lookupLibrary);
     if (klass == null && contextLibrary != null && contextLibrary != library) {
       klass = declaredClass(className);
     }
     if (klass == null) {
       return _functionSpecFromParsedLibrary(
-        lookupLibrary,
-        className,
-        memberName,
-        fieldName: fieldName,
-        depth: depth,
-      ) ?? (lookupLibrary != library
-          ? _functionSpecFromParsedLibrary(
-              library,
-              className,
-              memberName,
-              fieldName: fieldName,
-              depth: depth,
-            )
-          : null);
+            lookupLibrary,
+            className,
+            memberName,
+            fieldName: fieldName,
+            depth: depth,
+          ) ??
+          (lookupLibrary != library
+              ? _functionSpecFromParsedLibrary(
+                  library,
+                  className,
+                  memberName,
+                  fieldName: fieldName,
+                  depth: depth,
+                )
+              : null);
     }
 
     final FieldElement? field = staticFieldNamed(klass, memberName);
@@ -2080,8 +2942,10 @@ class AnnotationReader {
     // fallback). The direct `FunctionSpec(...)` construction lives on the
     // generated `$`-base superclass; try the same static field up the supertypes.
     for (final InterfaceType supertype in klass.allSupertypes) {
-      final FieldElement? superField =
-          staticFieldNamed(supertype.element, memberName);
+      final FieldElement? superField = staticFieldNamed(
+        supertype.element,
+        memberName,
+      );
       if (superField == null) continue;
       final FunctionSpec? foldedSuper = _functionSpecFromFieldElement(
         superField,
@@ -2108,7 +2972,10 @@ class AnnotationReader {
   }) {
     if (expression == null) return null;
     final DartObject? value = _constValueOfExpression(expression);
-    final CallContract? folded = callContractFromObject(value, fieldName: fieldName);
+    final CallContract? folded = callContractFromObject(
+      value,
+      fieldName: fieldName,
+    );
     if (folded != null) return folded;
 
     final String? member = _enumMemberNameLoose(expression, 'CallContract');
@@ -2146,22 +3013,9 @@ class AnnotationReader {
     return null;
   }
 
-  /// The backing variable of a property accessor, across analyzer versions.
+  /// The backing variable of a property accessor.
   Element? _accessorVariable(PropertyAccessorElement element) {
-    // Analyzer version compatibility: try variable3 then variable2 via dynamic.
-    try {
-      final Element? variable = (element as dynamic).variable3 as Element?;
-      if (variable != null) return variable;
-    } catch (_) {
-      // ignore
-    }
-    try {
-      final Element? variable = (element as dynamic).variable2 as Element?;
-      if (variable != null) return variable;
-    } catch (_) {
-      // ignore
-    }
-    return null;
+    return element.variable;
   }
 
   /// Resolves the static field referenced by `X.spec` / `prefix.X.spec` / `spec`
@@ -2244,7 +3098,10 @@ class AnnotationReader {
       }
       if (target is PrefixedIdentifier) {
         // `prefix.Class.member` — use the class identifier name.
-        return (className: target.identifier.name, memberName: access.propertyName.name);
+        return (
+          className: target.identifier.name,
+          memberName: access.propertyName.name,
+        );
       }
     }
     return null;

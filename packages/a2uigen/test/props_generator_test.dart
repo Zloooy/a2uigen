@@ -147,8 +147,9 @@ Future<LibraryElement> resolveGeneratorHost(String hostSource) {
 }
 
 /// The full-library fixture: a leaf `Table` component (with an enum field, so the
-/// component chunk carries the `TextAlign.fromJson` recipe), the `formatPrice`
-/// function, and a catalog registering BOTH — the shape the Stage-3 wiring must
+/// component chunk carries the generated `textAlignCodec` constant — S2.4), the
+/// `formatPrice` function, and a catalog registering BOTH — the shape the
+/// Stage-3 wiring must
 /// emit into ONE part file. Each `@A2uiGenComponent` / `@A2uiGenFunction` sits on a
 /// class that `extend`s the generated `$`-base and carries the static `build` /
 /// `call` method, and the catalog lists those classes (`components:
@@ -162,7 +163,8 @@ $_kBaseShells
 $_kTextAlignEnum
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers')
+  /// Column headers
+  @A2uiGenProp()
   required final List<String> columns,
   final TextAlign? align,
 });
@@ -178,7 +180,8 @@ class TableComponent extends \$TableComponent {
 }
 @A2uiGenProps()
 abstract class FormatPriceArgs({
-  @A2uiGenProp(description: 'The amount')
+  /// The amount
+  @A2uiGenProp()
   required final num value,
   final String? currency,
 });
@@ -210,7 +213,8 @@ $_kSdkShells
 abstract class \$GreetFunction extends FunctionImplementation {}
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet')
+  /// Who to greet
+  @A2uiGenProp()
   required final String? name,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string,
@@ -241,7 +245,7 @@ Future<List<Diagnostic>> _diagnosticsFor(String source) async {
   final AnalysisContextCollection collection = AnalysisContextCollection(
     includedPaths: <String>[diskPath],
     resourceProvider: PhysicalResourceProvider.INSTANCE,
-    sdkPath: _dartSdkPath(),
+    sdkPath: dartSdkPath(),
   );
   final SomeErrorsResult result = await collection
       .contexts
@@ -282,19 +286,8 @@ bool _hasStaticTypeErrorNaming(List<Diagnostic> diagnostics, String marker) {
   );
 }
 
-/// The Dart SDK root the analyzer reads (see `schema_eval_test.dart`).
-String _dartSdkPath() {
-  io.Directory dir = io.File(io.Platform.resolvedExecutable).parent;
-  for (int i = 0; i < 8; i++) {
-    final String candidate = '${dir.path}/bin/cache/dart-sdk';
-    if (io.File('$candidate/version').existsSync()) return candidate;
-    dir = dir.parent;
-  }
-  throw StateError(
-    'cannot locate a Dart SDK from ${io.Platform.resolvedExecutable}',
-  );
-}
-
+/// The Dart SDK root the analyzer reads comes from the shared harness
+/// (`dartSdkPath`, via `synthetic_library.dart`); no SDK locator lives here.
 void main() {
   // ---------------------------------------------------------------------------
   // Generator wiring: functions indexed, paired, emitted, and
@@ -311,12 +304,34 @@ void main() {
 
     test('emits the component chunks in the same part file', () {
       // The Table component half is unchanged: generated api, decoder with the
-      // enum recipe, and the `$`-base whose builder forwards to
+      // S2.4 enum codec, and the `$`-base whose builder forwards to
       // `TableComponent.build`.
       expect(generated, contains('final ComponentApi tableComponentApi ='));
       expect(
         generated,
-        contains("align: TextAlign.fromJson(raw.string('align'))"),
+        contains(
+          'const A2uiCodec<TextAlign> textAlignCodec = _TextAlignCodec();',
+        ),
+        reason:
+            'S2.4 (D11): the enum field gains a generated codec constant; the '
+            'component chunk no longer carries an inline fromJson recipe',
+      );
+      expect(
+        generated,
+        contains('align: alignDecoded,'),
+        reason: 'the field decodes through the generated codec local',
+      );
+      expect(
+        generated,
+        contains('final TextAlign? alignDecoded = textAlignCodec.decode('),
+        reason:
+            'the constant is actually USED by the component decoder, not '
+            'just declared in the part file',
+      );
+      expect(
+        generated,
+        isNot(contains("align: TextAlign.fromJson(raw.string('align'))")),
+        reason: 'the pre-S2.4 inline fromJson recipe must not return',
       );
       expect(
         generated,
@@ -347,8 +362,12 @@ void main() {
       expect(
         generated,
         contains(
-          'FormatPriceArgs formatPriceArgsFrom(Map<String, Object?> raw)',
+          'FormatPriceArgs formatPriceArgsFrom(Map<String, Object?> raw, '
+          'DataContext context)',
         ),
+        reason:
+            'S2.4: the args decoder takes the DataContext it threads into '
+            'the function codec context',
       );
       expect(
         generated,
@@ -361,8 +380,10 @@ void main() {
       expect(
         generated,
         contains(
-          'FormatPriceFunction.call(formatPriceArgsFrom(args), context)',
+          'FormatPriceFunction.call(formatPriceArgsFrom(args, context), '
+          'context)',
         ),
+        reason: 'S2.4: the execute forward passes the context to the decoder',
       );
     });
 
@@ -479,7 +500,11 @@ void main() {
       expect(generated, contains('returnType: A2uiReturnType.string,'));
       expect(
         generated,
-        contains('GreetArgs greetArgsFrom(Map<String, Object?> raw)'),
+        contains(
+          'GreetArgs greetArgsFrom(Map<String, Object?> raw, '
+          'DataContext context)',
+        ),
+        reason: 'S2.4: the args decoder signature carries the DataContext',
       );
       expect(
         generated,
@@ -491,7 +516,8 @@ void main() {
       );
       expect(
         generated,
-        contains('GreetFunction.call(greetArgsFrom(args), context)'),
+        contains('GreetFunction.call(greetArgsFrom(args, context), context)'),
+        reason: 'S2.4: the execute forward passes the context to the decoder',
       );
       // No components and no catalog in the library: no component or catalog chunk
       // is invented. (The decoder's return type is the args class name `GreetArgs`,
@@ -778,7 +804,8 @@ $_kSdkShells
 abstract class \$PanelComponent extends ComponentImplementation {}
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -861,10 +888,12 @@ abstract class \$CardComponent extends ComponentImplementation {}
 $_kTextAlignEnum
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers')
+  /// Column headers
+  @A2uiGenProp()
   required final List<String> columns,
   final TextAlign? align,
-  @A2uiGenProp(description: 'The tabs')
+  /// The tabs
+  @A2uiGenProp()
   final List<TableTab>? tabs,
 }) with _\$TableProps;
 
@@ -896,7 +925,8 @@ class TableComponent extends \$TableComponent {
 }
 @A2uiGenProps()
 abstract class CardProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 }) with _\$CardProps;
 
@@ -1041,7 +1071,8 @@ $_kSdkShells
 $_kBaseShells
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers')
+  /// Column headers
+  @A2uiGenProp()
   required final List<String> columns,
 });
 @A2uiGenComponent('Table', allowedChildren: [])
@@ -1056,7 +1087,8 @@ class TableComponent extends \$TableComponent {
 }
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -1071,7 +1103,8 @@ class PanelComponent extends \$PanelComponent {
 }
 @A2uiGenProps()
 abstract class FormatPriceArgs({
-  @A2uiGenProp(description: 'The amount')
+  /// The amount
+  @A2uiGenProp()
   required final num value,
 });
 @A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string)
@@ -1083,7 +1116,8 @@ class FormatPriceFunction extends \$FormatPriceFunction {
 }
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet')
+  /// Who to greet
+  @A2uiGenProp()
   required final String? name,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string)
@@ -1154,8 +1188,10 @@ class EntryCatalogDefinition {}
       expect(
         generated,
         contains(
-          'FormatPriceArgs formatPriceArgsFrom(Map<String, Object?> raw)',
+          'FormatPriceArgs formatPriceArgsFrom(Map<String, Object?> raw, '
+          'DataContext context)',
         ),
+        reason: 'S2.4: the args decoder signature carries the DataContext',
       );
       expect(
         generated,
@@ -1261,7 +1297,8 @@ $_kSdkShells
 $_kBaseShells
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers')
+  /// Column headers
+  @A2uiGenProp()
   required final List<String> columns,
 });
 @A2uiGenComponent('Table', allowedChildren: [])
@@ -1276,7 +1313,8 @@ class TableComponent extends \$TableComponent {
 }
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -1291,7 +1329,8 @@ class PanelComponent extends \$PanelComponent {
 }
 @A2uiGenProps()
 abstract class FormatPriceArgs({
-  @A2uiGenProp(description: 'The amount')
+  /// The amount
+  @A2uiGenProp()
   required final num value,
 });
 @A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string)
@@ -1303,7 +1342,8 @@ class FormatPriceFunction extends \$FormatPriceFunction {
 }
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet')
+  /// Who to greet
+  @A2uiGenProp()
   required final String? name,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string)
@@ -1368,8 +1408,10 @@ class SchemaCatalogDefinition {}
       expect(
         generated,
         contains(
-          'FormatPriceArgs formatPriceArgsFrom(Map<String, Object?> raw)',
+          'FormatPriceArgs formatPriceArgsFrom(Map<String, Object?> raw, '
+          'DataContext context)',
         ),
+        reason: 'S2.4: the args decoder signature carries the DataContext',
       );
       expect(
         generated,
@@ -1477,7 +1519,8 @@ $_kSdkShells
 abstract class \$PanelComponent extends ComponentImplementation {}
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -1519,7 +1562,8 @@ $_kSdkShells
 abstract class \$PanelComponent extends ComponentImplementation {}
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -1568,7 +1612,8 @@ $_kSdkShells
 abstract class \$GreetFunction extends FunctionImplementation {}
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet')
+  /// Who to greet
+  @A2uiGenProp()
   required final String? name,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string)
@@ -1609,7 +1654,8 @@ $_kSdkShells
 abstract class \$PanelComponent extends ComponentImplementation {}
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -1662,7 +1708,8 @@ class ClassOnlyCatalogDefinition {}
 $_kSdkShells
 @A2uiGenProps()
 abstract class OrphanProps({
-  @A2uiGenProp(description: 'A label')
+  /// A label
+  @A2uiGenProp()
   required final String? label,
 });
 @A2uiGenComponent('Orphan', allowedChildren: [])
@@ -1689,7 +1736,8 @@ Widget buildOrphan(
 $_kSdkShells
 @A2uiGenProps()
 abstract class OrphanArgs({
-  @A2uiGenProp(description: 'Who to greet')
+  /// Who to greet
+  @A2uiGenProp()
   required final String? name,
 });
 @A2uiGenFunction('orphan', returnType: A2uiReturnType.string)
@@ -1715,7 +1763,8 @@ $_kSdkShells
 abstract class \$PanelComponent extends ComponentImplementation {}
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])
@@ -1753,7 +1802,8 @@ $_kSdkShells
 abstract class \$GreetFunction extends FunctionImplementation {}
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet')
+  /// Who to greet
+  @A2uiGenProp()
   required final String? name,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string)
@@ -1815,7 +1865,8 @@ $_kSdkShells
 abstract class \$PanelComponent extends ComponentImplementation {}
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading')
+  /// Heading
+  @A2uiGenProp()
   required final String? title,
 });
 @A2uiGenComponent('Panel', allowedChildren: [])

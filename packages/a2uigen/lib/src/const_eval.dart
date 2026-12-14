@@ -55,8 +55,29 @@ Object? evaluateExpression(
       creation.argumentList,
       parameters: parameters,
     ),
+    // In parsed/unresolved AST, const constructor invocations (e.g.
+    // `A2uiAction(...)`) may appear as MethodInvocation rather than
+    // InstanceCreationExpression. Fold them as creations when the callee looks
+    // like a constructor (uppercase name).
+    final MethodInvocation invocation => _evaluateMethodInvocation(
+      invocation,
+      parameters: parameters,
+    ),
     _ => null,
   };
+}
+
+Object? _evaluateMethodInvocation(
+  MethodInvocation invocation, {
+  required Map<String, Object?> parameters,
+}) {
+  final String name = invocation.methodName.name;
+  if (name.isEmpty) return null;
+  final String first = name[0];
+  final bool looksLikeConstructor =
+      first.toUpperCase() == first && first.toLowerCase() != first;
+  if (!looksLikeConstructor) return null;
+  return _evaluateCreation(invocation.argumentList, parameters: parameters);
 }
 
 /// The value of the string literal [literal], or null when it is not a
@@ -270,19 +291,21 @@ AnnotationArgs _evaluateCreation(
 }) {
   final Map<String, Object?> fields = <String, Object?>{};
   final List<Object?> positional = <Object?>[];
+  final Map<String, Expression> expressions = <String, Expression>{};
   for (final Argument argument in argumentList.arguments) {
     if (argument case final NamedArgument named) {
       fields[named.name.lexeme] = evaluateExpression(
         named.argumentExpression,
         parameters: parameters,
       );
+      expressions[named.name.lexeme] = named.argumentExpression;
     } else {
       positional.add(
         evaluateExpression(argument.argumentExpression, parameters: parameters),
       );
     }
   }
-  return AnnotationArgs(fields, positional);
+  return AnnotationArgs(fields, positional, expressions: expressions);
 }
 
 /// The `validate` tri-state folded off an annotation — the
@@ -349,11 +372,15 @@ Object? dartObjectToPlain(DartObject? object) {
   // un-foldable (silently returning null). That drops @call whitelists.
   final List<DartObject>? listValue = object.toListValue();
   if (listValue != null) {
-    return <Object?>[for (final DartObject? e in listValue) dartObjectToPlain(e)];
+    return <Object?>[
+      for (final DartObject? e in listValue) dartObjectToPlain(e),
+    ];
   }
   final Set<DartObject>? setValue = object.toSetValue();
   if (setValue != null) {
-    return <Object?>{for (final DartObject? e in setValue) dartObjectToPlain(e)};
+    return <Object?>{
+      for (final DartObject? e in setValue) dartObjectToPlain(e),
+    };
   }
   final Map<DartObject?, DartObject?>? mapValue = object.toMapValue();
   if (mapValue != null) {
@@ -394,7 +421,7 @@ String? enumMemberFromExpression(Expression? expression, String enumName) {
 }
 
 /// The JSON scalar vocabulary `@A2uiGenProp(type:)` carries — the
-/// generator-package spelling of the annotation's `A2uiGenScalar`. The reader
+/// generator-package spelling of the annotation's `RemovedScalar`. The reader
 /// folds the annotation value into this enum's [wire] spellings; the model
 /// and the emitters keep plain Strings (only the annotation values are typed).
 enum ScalarCarrier {
@@ -409,20 +436,20 @@ enum ScalarCarrier {
   final String wire;
 }
 
-/// The `A2uiGenScalar` member name [expression] names on the AST fallback route
-/// (the `bar` of `A2uiGenScalar.bar`), recognized structurally by declared class
+/// The `RemovedScalar` member name [expression] names on the AST fallback route
+/// (the `bar` of `RemovedScalar.bar`), recognized structurally by declared class
 /// name the way [enumMemberFromExpression] recognizes `A2uiReturnType.bar`.
 String? scalarMemberFromExpression(Expression? expression) =>
-    enumMemberFromExpression(expression, 'A2uiGenScalar');
+    enumMemberFromExpression(expression, 'RemovedScalar');
 
-/// The constant `A2uiGenScalar` value [object] folds to — the plain JSON type
+/// The constant `RemovedScalar` value [object] folds to — the plain JSON type
 /// string its member spells ([ScalarCarrier.wire]) — or null when the object is
 /// absent, null, spelled for a foreign class, or names a member outside the
 /// four scalars.
 String? scalarFromObject(DartObject? object) {
   if (object == null || object.isNull) return null;
   if (object.type case final InterfaceType interface) {
-    if (interface.element.name != 'A2uiGenScalar') return null;
+    if (interface.element.name != 'RemovedScalar') return null;
   } else {
     return null;
   }
@@ -433,26 +460,26 @@ String? scalarFromObject(DartObject? object) {
       .firstOrNull;
 }
 
-/// The `A2uiGenFormat` member name [expression] names on the AST fallback route
-/// (the `bar` of `A2uiGenFormat.bar`), recognized structurally by declared class
+/// The `RemovedFormat` member name [expression] names on the AST fallback route
+/// (the `bar` of `RemovedFormat.bar`), recognized structurally by declared class
 /// name. See [formatWire] for the member-name-to-wire mapping.
 String? formatMemberFromExpression(Expression? expression) =>
-    enumMemberFromExpression(expression, 'A2uiGenFormat');
+    enumMemberFromExpression(expression, 'RemovedFormat');
 
-/// The constant `A2uiGenFormat` value [object] folds to — the JSON Schema
+/// The constant `RemovedFormat` value [object] folds to — the JSON Schema
 /// spelling of its member ([formatWire]) — or null when the object is absent,
 /// null, spelled for a foreign class, or names an unknown member.
 String? formatFromObject(DartObject? object) {
   if (object == null || object.isNull) return null;
   if (object.type case final InterfaceType interface) {
-    if (interface.element.name != 'A2uiGenFormat') return null;
+    if (interface.element.name != 'RemovedFormat') return null;
   } else {
     return null;
   }
   return formatWire(enumMemberName(object));
 }
 
-/// The wire spelling of an `A2uiGenFormat` member name: the member name IS the
+/// The wire spelling of an `RemovedFormat` member name: the member name IS the
 /// emitted `format` string (`dateTime`, not `date-time`). An unknown member
 /// name folds to null.
 String? formatWire(String? member) => switch (member) {
@@ -565,14 +592,34 @@ List<Object?>? refListFromObject(DartObject? object, String fieldName) {
   final List<Object?> members = <Object?>[];
   for (final DartObject element in list) {
     final Map<String, Object?>? member = refFromObject(element, fieldName);
-    if (member == null) {
-      throw InvalidGenerationSourceError(
-        '@A2uiGenProp on field "$fieldName" declares an A2uiGenRef the reader '
-        'cannot fold: every oneOf/anyOf member must be an A2uiGenRef '
-        '(A2uiGenRef.dataBinding, A2uiGenRef.functionCall, or A2uiGenRef.def(...)).',
-      );
+    if (member != null) {
+      members.add(member);
+      continue;
     }
-    members.add(member);
+    // Malformed empty def already threw in refFromObject.
+    final bool isRefType =
+        element.type is InterfaceType &&
+        _isCanonicalRefClass((element.type as InterfaceType).element);
+    if (isRefType) {
+      // Un-foldable named-constant ref: decline so AST route can fold it.
+      return null;
+    }
+    // Raw schema literal (map/list/scalar) — pass through as plain JSON-like.
+    final Object? plain = dartObjectToPlain(element);
+    if (plain is Map ||
+        plain is List ||
+        plain is String ||
+        plain is num ||
+        plain is bool) {
+      members.add(plain);
+      continue;
+    }
+    throw InvalidGenerationSourceError(
+      '@A2uiGenProp on field "$fieldName" declares an A2uiGenRef the reader '
+      'cannot fold: every oneOf/anyOf member must be an A2uiGenRef '
+      '(A2uiGenRef.dataBinding, A2uiGenRef.functionCall, or A2uiGenRef.def(...)) '
+      'or a raw schema map/list literal.',
+    );
   }
   return members;
 }
@@ -595,7 +642,7 @@ bool isTypedRefListField(DartObject? annotation, String fieldName) {
 }
 
 /// Whether the `@A2uiGenProp` [annotation] constant carries a **typed**
-/// `format`/`type` (its field's type is the recognized `A2uiGenFormat`/`A2uiGenScalar`
+/// `format`/`type` (its field's type is the recognized `RemovedFormat`/`RemovedScalar`
 /// enum) rather than the legacy plain-`String` spelling. Same discriminator as
 /// [isTypedRefListField].
 bool isTypedEnumField(DartObject? annotation, String fieldName) {
@@ -603,7 +650,7 @@ bool isTypedEnumField(DartObject? annotation, String fieldName) {
   if (field == null || field.isNull) return false;
   if (field.type case final InterfaceType interface) {
     final String? name = interface.element.name;
-    return name == 'A2uiGenFormat' || name == 'A2uiGenScalar';
+    return name == 'RemovedFormat' || name == 'RemovedScalar';
   }
   return false;
 }
@@ -840,47 +887,64 @@ bool _isRefSpelling(Expression item) {
   return false;
 }
 
-/// A `List<A2uiGenRef>` literal [expression] folded to the plain wire-form member
-/// list on the AST fallback route, or null when the expression is not a list
-/// literal **or is not the typed spelling** (every element must be an
-/// `A2uiGenRef.def(...)` creation or an `A2uiGenRef.<member>` named constant; a
-/// malformed ref fails the build naming [fieldName]). A list with any other
-/// member is the legacy hand-authored map-literal spelling and yields null.
+/// A `List<A2uiGenRef|Object?>` literal [expression] folded to a plain member
+/// list on the AST fallback route. Members that are A2uiGenRef spellings are
+/// folded to wire-form `{'$ref': ...}` maps; raw schema literals (maps/lists/
+/// scalars) are passed through as plain JSON-like values. Returns null when the
+/// expression is not a list literal or a member cannot be folded. Malformed refs
+/// (e.g. empty `A2uiGenRef.def('')`) throw.
 List<Object?>? refListFromExpression(Expression? expression, String fieldName) {
   if (expression is! ListLiteral) return null;
-  // The typed-spelling probe: every element must be an A2uiGenRef spelling.
-  for (final CollectionElement element in expression.elements) {
-    if (element case final Expression item) {
-      if (!_isRefSpelling(item)) return null;
-    } else {
-      return null;
-    }
-  }
   final List<Object?> members = <Object?>[];
   for (final CollectionElement element in expression.elements) {
-    if (element case final Expression item) {
+    if (element is! Expression) return null;
+    final Expression item = element;
+    if (_isRefSpelling(item)) {
       final Map<String, Object?>? member = refFromExpression(item, fieldName);
       if (member == null) {
         // A named A2uiGenRef constant the route cannot represent folds to
-        // nothing; anything else it cannot fold fails the build.
+        // nothing; preserve existing behavior by skipping.
         if (item case final PrefixedIdentifier id) {
           if (_resolvedCanonicalRefClass(id) != null) {
+            continue;
+          }
+        }
+        if (item case final PropertyAccess access) {
+          final Element? el = access.propertyName.element;
+          if (el is FieldElement &&
+              el.enclosingElement is InterfaceElement &&
+              _isCanonicalRefClass(el.enclosingElement as InterfaceElement)) {
+            continue;
+          }
+        }
+        if (item is MethodInvocation) {
+          final InterfaceElement? klass = _refClassForInvocation(item);
+          if (klass != null && item.argumentList.arguments.isEmpty) {
             continue;
           }
         }
         throw InvalidGenerationSourceError(
           '@A2uiGenProp on field "$fieldName" declares a oneOf/anyOf member the '
           'reader cannot fold: every member must be an A2uiGenRef '
-          '(A2uiGenRef.dataBinding, A2uiGenRef.functionCall, or A2uiGenRef.def(...)).',
+          '(A2uiGenRef.dataBinding, A2uiGenRef.functionCall, or A2uiGenRef.def(...)) '
+          'or a raw schema literal.',
         );
       }
       members.add(member);
-    } else {
-      throw InvalidGenerationSourceError(
-        '@A2uiGenProp on field "$fieldName" declares a oneOf/anyOf collection '
-        'element the reader cannot fold: only A2uiGenRef members are allowed.',
-      );
+      continue;
     }
+    // Raw schema literal.
+    final Object? plain = evaluateExpression(item);
+    if (plain is Map ||
+        plain is List ||
+        plain is String ||
+        plain is num ||
+        plain is bool) {
+      members.add(plain);
+      continue;
+    }
+    // Not foldable on this route.
+    return null;
   }
   return members;
 }
@@ -925,13 +989,10 @@ FunctionSpec? functionSpecFromObject(DartObject? object, {String? fieldName}) {
     for (final MapEntry<Object?, Object?> entry in schemaPlain.entries)
       '${entry.key}': entry.value,
   };
-  final AllowedCallers? allowedCallers =
-      allowedCallersFromObject(object.getField('allowedCallers'));
-  return FunctionSpec(
-    name,
-    argumentSchemaMap,
-    allowedCallers: allowedCallers,
+  final AllowedCallers? allowedCallers = allowedCallersFromObject(
+    object.getField('allowedCallers'),
   );
+  return FunctionSpec(name, argumentSchemaMap, allowedCallers: allowedCallers);
 }
 
 /// A constant `List<FunctionSpec>` folded to a plain Dart list, or null when
@@ -955,7 +1016,10 @@ List<FunctionSpec>? functionSpecListFromObject(
   }
   final List<FunctionSpec> specs = <FunctionSpec>[];
   for (final DartObject element in list) {
-    final FunctionSpec? spec = functionSpecFromObject(element, fieldName: fieldName);
+    final FunctionSpec? spec = functionSpecFromObject(
+      element,
+      fieldName: fieldName,
+    );
     if (spec == null) {
       final String where = fieldName == null ? '' : ' on field "$fieldName"';
       throw InvalidGenerationSourceError(
@@ -978,8 +1042,9 @@ CallContract? callContractFromObject(DartObject? object, {String? fieldName}) {
   final bool? allowLiteral = object.getField('allowLiteral')?.toBoolValue();
   final bool? allowBinding = object.getField('allowBinding')?.toBoolValue();
   final bool? allowCall = object.getField('allowCall')?.toBoolValue();
-  final bool? additionalProperties =
-      object.getField('additionalProperties')?.toBoolValue();
+  final bool? additionalProperties = object
+      .getField('additionalProperties')
+      ?.toBoolValue();
   if (allowLiteral == null ||
       allowBinding == null ||
       allowCall == null ||
@@ -1016,8 +1081,9 @@ CallContract? callContractFromObject(DartObject? object, {String? fieldName}) {
 ActionContract? actionContractFromObject(DartObject? object) {
   if (object == null || object.isNull) return null;
   final bool? allowEvent = object.getField('allowEvent')?.toBoolValue();
-  final bool? allowFunctionCall =
-      object.getField('allowFunctionCall')?.toBoolValue();
+  final bool? allowFunctionCall = object
+      .getField('allowFunctionCall')
+      ?.toBoolValue();
   if (allowEvent == null || allowFunctionCall == null) return null;
   for (final ActionContract candidate in const <ActionContract>[
     ActionContract.any,

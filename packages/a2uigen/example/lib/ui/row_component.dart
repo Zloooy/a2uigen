@@ -8,13 +8,13 @@ part 'row_component.a2ui.g.dart';
 
 /// The `Row` component's props: the single source of truth for its contract.
 ///
-/// `children` carries `@A2uiGenChildList()` and classifies as a `ChildList`
+/// `children` carries an [A2uiChildList] and classifies as a `ChildList`
 /// property. The catalog's second container: a `Row` lays its children out
 /// side by side, while a `Column` stacks them.
 @A2uiGenProps()
 abstract class RowProps({
-  @A2uiGenChildList()
-  @A2uiGenProp(description: 'The child components, laid out side by side')
+  /// The child components, laid out side by side
+  @A2uiGenProp(children: A2uiChildList())
   @override
   final List<ComponentNode<ComponentImplementation>>? children,
 }) with _$RowProps;
@@ -30,7 +30,7 @@ abstract class RowProps({
 class RowComponent extends $RowComponent {
   RowComponent();
 
-  /// The catalog entry carrier this class inherits from `$RowComponent`
+  /// The catalog entry carrier this class takes from `$RowComponent`
   /// (`static const ComponentSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(components: [RowComponent.spec])` entry names this class.
   static const ComponentSpec spec = $RowComponent.spec;

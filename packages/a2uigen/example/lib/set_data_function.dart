@@ -12,12 +12,11 @@ part 'set_data_function.a2ui.g.dart';
 /// list, or object — to the data model.
 @A2uiGenProps()
 abstract class SetDataArgs({
-  @A2uiGenProp(description: 'The data path to write, e.g. "/form/name"')
-  @override
-  required final String path,
-  @A2uiGenProp(description: 'The value to store at the path')
-  @override
-  required final Object? value,
+  /// The data path to write, e.g. "/form/name"
+  @A2uiGenProp() @override required final String path,
+
+  /// The value to store at the path
+  @A2uiGenProp() @override required final Object? value,
 }) with _$SetDataArgs;
 
 /// The `setData` function's implementation: writes [SetDataArgs.value] to
@@ -39,7 +38,7 @@ abstract class SetDataArgs({
 class SetDataFunction extends $SetDataFunction {
   SetDataFunction();
 
-  /// The catalog entry carrier this class inherits from `$SetDataFunction`
+  /// The catalog entry carrier this class takes from `$SetDataFunction`
   /// (`static const FunctionSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(functions: [SetDataFunction.spec])` entry names this class.
   static const FunctionSpec spec = $SetDataFunction.spec;

@@ -6,7 +6,7 @@ import 'package:a2ui_core/a2ui_core.dart' show A2uiReturnType, AllowedCallers;
 import 'package:a2uigen_annotation/annotations.dart'
     show ActionContract, CallContract, FunctionSpec;
 
-import 'schema_introspect.dart';
+import 'common_schema.dart';
 
 export 'package:a2ui_core/a2ui_core.dart' show A2uiReturnType, AllowedCallers;
 
@@ -27,6 +27,58 @@ enum ChildMode {
 /// parameter.
 extension ChildModeX on ChildMode {
   bool get takesBuildChild => this != ChildMode.none;
+}
+
+/// How the generator learned a codec expression found in an annotation (D13).
+enum CodecRefKind {
+  /// A top-level const shipped by `package:a2uigen_annotation` (e.g. `string`).
+  shippedConstant,
+
+  /// A generated codec constant (e.g. a codec produced for an `@A2uiGenProps`
+  /// class).
+  generatedConstant,
+
+  /// A user-authored leaf codec (not a wrapper, not shipped).
+  userLeaf,
+
+  /// An [A2uiExactCodec] wrapper: schema used verbatim, delegates to `inner`.
+  exactWrapper,
+
+  /// An [A2uiConstrainedCodec] wrapper: merges `traits` over `inner.schema`.
+  constrainedWrapper,
+}
+
+/// A codec expression read from an annotation argument, described for emission
+/// and validation (D13).
+///
+/// [runtimeExpression] is the source text of the argument expression, repeated
+/// verbatim in the generated part file, so it must resolve at the top level of
+/// the host library. [schema] is the static schema map read from constant
+/// evaluation. [typeArgument] is the `T` of the `A2uiCodec<T>` supertype.
+class CodecRef {
+  /// Creates a codec reference.
+  const CodecRef({
+    required this.kind,
+    required this.schema,
+    required this.typeArgument,
+    required this.runtimeExpression,
+    required this.codecClassName,
+  });
+
+  /// How this codec was recognized.
+  final CodecRefKind kind;
+
+  /// The complete static schema map for this codec (D13 static data).
+  final Map<String, Object?> schema;
+
+  /// The `T` of the `A2uiCodec<T>` supertype, as a display string.
+  final String typeArgument;
+
+  /// The source text of the annotation argument expression, emitted verbatim.
+  final String runtimeExpression;
+
+  /// The codec class's name, used in diagnostics.
+  final String codecClassName;
 }
 
 /// How one property of an `@A2uiGenProps()` class is classified, by Dart type plus
@@ -121,6 +173,8 @@ class PropFieldEntry {
     this.calls,
     this.contract,
     this.actionContract,
+    this.codec,
+    this.resolvedCodec,
   });
 
   /// The constructor parameter's name, e.g. `columns`.
@@ -190,7 +244,7 @@ class PropFieldEntry {
 
   /// The `@A2uiGenProp(type:)` override folded to the plain JSON type string, or
   /// null when the annotation omits `type:`. Distinguishes an *explicit*
-  /// `type: A2uiGenScalar.string` from an untyped scalar whose Dart type merely
+  /// `type: RemovedScalar.string` from an untyped scalar whose Dart type merely
   /// happens to be `String`: only an explicit declaration pins the wire type.
   final String? type;
 
@@ -229,6 +283,15 @@ class PropFieldEntry {
 
   /// The action-kind axis for an action prop, or null when absent.
   final ActionContract? actionContract;
+
+  /// The codec for this property, read from `@A2uiGenProp(codec:)` (D9 level 4),
+  /// or null when the property declares no codec.
+  final CodecRef? codec;
+
+  /// The effective user-provided codec chosen by D9 resolution for this field's
+  /// value type (levels 4/3/2/1), when a level 2/3/4 codec wins. Null means the
+  /// emitter should use its existing shipped/generated/default behavior.
+  CodecRef? resolvedCodec;
 }
 
 /// One `@A2uiGenProps()` class resolved for emission: the component's name, its
@@ -246,7 +309,10 @@ class PropsModel {
     this.description,
     this.allowedParents,
     this.allowedChildren,
+    this.allowAnyChild = false,
     this.validate,
+    this.codecs = const <CodecRef>[],
+    this.traits,
   });
 
   /// The component's contract name, from the required `@A2uiGenComponent(name)`
@@ -281,25 +347,39 @@ class PropsModel {
   /// unconstrained. See [childMode].
   final List<String>? allowedChildren;
 
+  /// Whether the component accepts any child type, from the builder's
+  /// `@A2uiGenComponent(allowAnyChild:)`. Defaults to false.
+  final bool allowAnyChild;
+
   /// The raw component-level `validate` flag, copied from the builder's
   /// `@A2uiGenComponent`, or null when omitted (null means *enabled*). The
   /// per-field resolved value is [PropFieldEntry.validate]; Dart-only.
   final bool? validate;
 
-  /// How this component's children reach its builder: empty `allowedChildren`
-  /// wins → [ChildMode.none]; otherwise a child / child-list field →
-  /// [ChildMode.props]; otherwise [ChildMode.buildChild].
+  /// Codecs registered at the props-class level (D9 level 3), read from
+  /// `@A2uiGenProps(codecs:)`.
+  final List<CodecRef> codecs;
+
+  /// Schema traits merged into the emitted object schema (D16/D17), read from
+  /// `@A2uiGenProps(traits:)`.
+  final Map<String, Object?>? traits;
+
+  /// How this component's children reach its builder: a child / child-list
+  /// field → [ChildMode.props]; otherwise `allowAnyChild` or a non-empty
+  /// `allowedChildren` → [ChildMode.buildChild]; otherwise [ChildMode.none]
+  /// (omitted `allowedChildren` or explicit empty list).
   ChildMode get childMode {
-    if (allowedChildren != null && allowedChildren!.isEmpty) {
-      return ChildMode.none;
-    }
     if (fields.any(
       (PropFieldEntry f) =>
           f.kind == PropFieldKind.child || f.kind == PropFieldKind.childList,
     )) {
       return ChildMode.props;
     }
-    return ChildMode.buildChild;
+    if (allowAnyChild) return ChildMode.buildChild;
+    if (allowedChildren != null && allowedChildren!.isNotEmpty) {
+      return ChildMode.buildChild;
+    }
+    return ChildMode.none;
   }
 
   /// Whether the builder and the generated adapter take a
@@ -348,6 +428,8 @@ class FunctionModel {
     this.allowedCallers,
     this.requiresUserActivation,
     this.topAnyOf,
+    this.codecs = const <CodecRef>[],
+    this.traits,
   });
 
   /// The function's contract name, from the required `@A2uiGenFunction(name)`
@@ -409,6 +491,14 @@ class FunctionModel {
   /// emitted at the **args-schema top level** after `required`. Read off the
   /// class itself, not a field; null when the class declares no `@A2uiGenProp`.
   final List<Object?>? topAnyOf;
+
+  /// Codecs registered at the args-class level (D9 level 3), read from
+  /// `@A2uiGenProps(codecs:)`.
+  final List<CodecRef> codecs;
+
+  /// Schema traits merged into the emitted args object schema (D16/D17), read
+  /// from `@A2uiGenProps(traits:)` on the args class.
+  final Map<String, Object?>? traits;
 
   /// Whether any field writes back through the generated writer helper.
   bool get hasWritable =>

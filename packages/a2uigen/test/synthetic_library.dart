@@ -2,6 +2,33 @@
 /// *resolved* library: synthetic sources are written to a temp directory and
 /// resolved with an [AnalysisContextCollection] over the physical file system
 /// (the SDK is read from the real disk); no `BuildStep` is involved.
+///
+/// ## Deprecated (S0.1)
+///
+/// This is the legacy hand-written **stand-in** harness. The real-package
+/// resolution it duplicates now lives in `support/analyzer_harness.dart`, which
+/// resolves test sources against the REAL `a2uigen_annotation`, `a2ui_core` and
+/// `a2ui_cli`. Per D26 the hand-written annotation stand-ins declared here are
+/// slated for removal (step S4.3); a stand-in stays only where a negative test
+/// needs a foreign library. Until then this file remains the fixture surface
+/// for the suites that still depend on it:
+///
+/// * `annotation_checkers_test.dart`
+/// * `catalog_instructions_test.dart`
+/// * `catalog_metadata_test.dart`
+/// * `code_emitter_test.dart`
+/// * `const_eval_test.dart`
+/// * `enum_round_trip_test.dart`
+/// * `function_golden_test.dart`
+/// * `props_class_emitter_test.dart`
+/// * `props_generator_test.dart`
+/// * `props_reader_test.dart`
+/// * `schema_emitter_test.dart`
+///
+/// (`ref_diag_scratch.dart`, the last consumer listed here, was deleted in S0.2.)
+///
+/// The SDK locator is no longer defined here: [dartSdkPath] delegates to the
+/// shared harness so no SDK-resolution logic lives outside `test/support/`.
 library;
 
 import 'dart:io' as io;
@@ -12,20 +39,14 @@ import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// The Dart SDK root the analyzer reads. Under `flutter test` the resolved
-/// executable is the engine's `flutter_tester`, so walk up to the directory
-/// containing `bin/cache/dart-sdk`.
-String dartSdkPath() {
-  io.Directory dir = io.File(io.Platform.resolvedExecutable).parent;
-  for (int i = 0; i < 8; i++) {
-    final String candidate = '${dir.path}/bin/cache/dart-sdk';
-    if (io.File('$candidate/version').existsSync()) return candidate;
-    dir = dir.parent;
-  }
-  throw StateError(
-    'cannot locate a Dart SDK from ${io.Platform.resolvedExecutable}',
-  );
-}
+import 'support/analyzer_harness.dart' as harness;
+
+/// The Dart SDK root the analyzer reads.
+///
+/// Deprecated: the SDK locator now lives in `support/analyzer_harness.dart`;
+/// this delegates to it so no SDK-resolution logic exists outside
+/// `test/support/`. Existing callers keep working unchanged.
+String dartSdkPath() => harness.dartSdkPath();
 
 /// Resolves [source] as a standalone library and returns its [LibraryElement].
 ///
@@ -348,7 +369,14 @@ class FunctionSpec {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -360,8 +388,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -642,7 +671,8 @@ class A2uiGenAction {
 ///
 /// Use with [resolveSyntheticLibraryWith] as
 /// `SyntheticFile(kA2uiAnnotationCanonicalUri, kCanonicalAnnotationStandIns)`.
-const String kCanonicalAnnotationStandIns = '''
+const String kCanonicalAnnotationStandIns =
+    '''
 $a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
@@ -707,7 +737,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -719,8 +756,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -812,7 +850,8 @@ enum AllowedCallers {
 /// * `A2uiGenProp.type` widened to `String?` — the fixtures spell `type: 'string'`.
 ///
 /// Use with [resolveConstEvalHostWithCanonicalAnnotations].
-const String kCanonicalAnnotationStandInsConstEvalWidened = '''
+const String kCanonicalAnnotationStandInsConstEvalWidened =
+    '''
 $a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
@@ -877,7 +916,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -889,8 +935,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -980,7 +1027,8 @@ enum AllowedCallers {
 ///
 /// `A2uiGenComponent` and `A2uiGenFunction` stay const-constructible: their constant
 /// route has no AST fallback for a null constant.
-const String kCanonicalAnnotationStandInsConstEvalAstRoute = '''
+const String kCanonicalAnnotationStandInsConstEvalAstRoute =
+    '''
 $a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
@@ -1049,7 +1097,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -1061,8 +1116,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -1571,7 +1627,8 @@ resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefsAndObjectCarrier(
 /// `A2uiReturnType` / `AllowedCallers` enums **itself**: the canonical file
 /// omits those two enums, so the host's declarations are the only ones in
 /// scope. Every other marker keeps the published shape.
-const String kCanonicalAnnotationStandInsWithoutCoreEnums = '''
+const String kCanonicalAnnotationStandInsWithoutCoreEnums =
+    '''
 $a2uiActionContractStandIn
 $a2uiCallContractStandIn
 class A2uiGenProps {
@@ -1644,7 +1701,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -1656,8 +1720,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -1804,7 +1869,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -1816,8 +1888,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -1961,7 +2034,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -1973,8 +2053,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,
@@ -2136,7 +2217,8 @@ const String kForeignAnnotationStandIns = kCanonicalAnnotationStandIns;
 /// `computeConstantValue()` yields null while the annotation *element* still
 /// resolves and the URL checker still matches — the only legitimate AST-fold
 /// trigger.
-const String kCanonicalAnnotationStandInsUnresolvableConsts = '''
+const String kCanonicalAnnotationStandInsUnresolvableConsts =
+    '''
 $a2uiActionContractStandIn
 class A2uiGenProps {
   const A2uiGenProps();
@@ -2204,7 +2286,14 @@ class A2uiGenFunction {
 
 class A2uiGenCatalog {
   final String id;
-  final String instructions;
+  // Section 1: the catalog no longer OWNS a prompt. `instructions` stays as the
+  // OPTIONAL legacy spelling of the human preamble (an un-migrated catalog keeps
+  // compiling, and the build can name it in the two-sources conflict), and
+  // `preamble` is the new name. What the agent is told is the text the generator
+  // ASSEMBLES from the registered contracts — pinned by
+  // catalog_instructions_test.dart.
+  final String? instructions;
+  final String? preamble;
   final List<ComponentSpec> components;
   final List<FunctionSpec> functions;
   // Step 2 (mirrors the published package:a2uigen_annotation A2uiGenCatalog): the
@@ -2216,8 +2305,9 @@ class A2uiGenCatalog {
   final String? protocolVersion;
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
     required this.components,
+    this.preamble,
+    this.instructions,
     this.functions = const [],
     this.title,
     this.description,

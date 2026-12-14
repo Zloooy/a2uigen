@@ -1,7 +1,7 @@
 /// The universal `ComponentNode` wrapper handed to every annotated builder:
 /// forwards every member of the wrapped node unchanged except `props`, which it
 /// does not expose at all — decoded props, including a two-way
-/// (`@A2uiGenWritable`) field's getter, setter and `canWrite<PascalField>`
+/// (`writable:`) field's getter, setter and `canWrite<PascalField>`
 /// capability, live only in the generated props record, so there is no second,
 /// untyped way in.
 library;

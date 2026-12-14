@@ -21,6 +21,9 @@ Options:
   --pretty / --no-pretty     Pretty-print JSON (default: pretty).
   --stdout                   Print generated JSON paths / summary to stdout
                              (diagnostic; default: on).
+  --check [file]             Compare the exported document with a file under the
+                             D2 canonical form and exit 1 on any difference.
+                             Does not overwrite files.
   --title <text>             Override exported catalog title for selected
                              catalogs in this run.
   --description <text>       Override exported catalog description for selected
@@ -35,6 +38,8 @@ Future<void> main(List<String> args) async {
   final List<String> catalogSelectors = <String>[];
   bool pretty = true;
   bool stdoutDiagnostic = true;
+  bool check = false;
+  String? checkFile;
   String? titleOverride;
   String? descriptionOverride;
   String? protocolVersionOverride;
@@ -56,6 +61,18 @@ Future<void> main(List<String> args) async {
     }
     if (arg == '--stdout') {
       stdoutDiagnostic = true;
+      continue;
+    }
+    if (arg == '--check') {
+      check = true;
+      // Optional file argument: `--check <file>` compares against that file.
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        final String next = args[i + 1];
+        if (positionals.length >= 2 || next.endsWith('.json')) {
+          checkFile = next;
+          i++;
+        }
+      }
       continue;
     }
     if (arg == '--catalog' ||
@@ -117,6 +134,8 @@ Future<void> main(List<String> args) async {
       descriptionOverride: descriptionOverride,
       protocolVersionOverride: protocolVersionOverride,
       onWarning: (String message) => io.stderr.writeln(message),
+      check: check,
+      checkFile: checkFile,
     );
     if (stdoutDiagnostic) {
       for (final CatalogJsonExportEntry entry in result.exports) {

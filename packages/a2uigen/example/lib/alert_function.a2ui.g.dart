@@ -70,8 +70,12 @@ final FunctionApi alertFunctionApi = FunctionApi(
   requiresUserActivation: true,
 );
 
-AlertArgs alertArgsFrom(Map<String, Object?> raw) {
-  return _AlertArgs(text: raw['text'] as String? ?? '');
+AlertArgs alertArgsFrom(Map<String, Object?> raw, DataContext context) {
+  final String? textDecoded = string.decode(
+    A2uiCodec.unwrapDeep(raw['text']),
+    A2uiFunctionCodecContext(key: 'text', args: raw, dataContext: context),
+  );
+  return _AlertArgs(text: textDecoded ?? '');
 }
 
 class $AlertFunction extends FunctionImplementation {
@@ -127,7 +131,7 @@ class $AlertFunction extends FunctionImplementation {
     DataContext context, [
     CancellationSignal? cancellationSignal,
   ]) {
-    AlertFunction.call(alertArgsFrom(args), context);
+    AlertFunction.call(alertArgsFrom(args, context), context);
     return null;
   }
 }

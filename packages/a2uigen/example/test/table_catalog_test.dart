@@ -10,22 +10,13 @@ import 'package:example/timer_functions.dart';
 import 'package:example/ui/checkbox_component.dart';
 import 'package:example/ui/text_field_component.dart';
 
-/// Resolves [properties] as the root `type` component of a throwaway surface
-/// built on [tableCatalog] and hands back its resolved props.
-///
-/// This is the path the renderer itself takes — `NodeView` builds
-/// `ComponentProps(node.props.peek())` — so a `WritableBinding` here is the
-/// real one the SDK's binder makes for a `@path` payload, complete with its
-/// `set` closure writing to the surface's data model.
-ComponentProps _resolveProps(
-  String type,
-  Map<String, Object?> properties, {
-  Map<String, Object?> data = const {},
-}) => _resolveSurface(type, properties, data: data).props;
-
-/// As [_resolveProps], but also returns the surface so a test can read the
-/// data model the binding's `set` closure writes through.
-({SurfaceModel<ComponentImplementation> surface, ComponentProps props})
+/// As [_resolveProps], but also returns the surface and node so a test can
+/// read the data model or pass the node to a decoder.
+({
+  SurfaceModel<ComponentImplementation> surface,
+  ComponentProps props,
+  ComponentNode<ComponentImplementation> node,
+})
 _resolveSurface(
   String type,
   Map<String, Object?> properties, {
@@ -45,7 +36,11 @@ _resolveSurface(
   addTearDown(resolver.dispose);
   final node = resolver.rootNode.peek();
   expect(node, isNotNull, reason: '$type did not resolve to a root node');
-  return (surface: surface, props: ComponentProps(node!.props.peek()));
+  return (
+    surface: surface,
+    props: ComponentProps(node!.props.peek()),
+    node: node,
+  );
 }
 
 void main() {
@@ -710,9 +705,11 @@ void main() {
       'a literal value: canWriteValue is false, the getter reads the '
       'literal, and the setter updates the props locally without throwing',
       () {
-        final CheckBoxProps props = checkBoxPropsFrom(
-          _resolveProps('CheckBox', {'label': 'Agree', 'value': true}),
-        );
+        final bound = _resolveSurface('CheckBox', {
+          'label': 'Agree',
+          'value': true,
+        });
+        final CheckBoxProps props = checkBoxPropsFrom(bound.props, bound.node);
 
         expect(props.canWriteValue, isFalse);
         expect(props.value, isTrue);
@@ -724,11 +721,7 @@ void main() {
 
     test('a WritableBinding value: canWriteValue is true and the setter '
         'updates the props AND writes back through the binding', () {
-      final ({
-        SurfaceModel<ComponentImplementation> surface,
-        ComponentProps props,
-      })
-      bound = _resolveSurface(
+      final bound = _resolveSurface(
         'CheckBox',
         {
           'label': 'Agree',
@@ -742,7 +735,7 @@ void main() {
       // The SDK really did bind it, so the props record has a writer.
       expect(raw.writable('value'), isA<WritableBinding<Object?>>());
 
-      final CheckBoxProps props = checkBoxPropsFrom(raw);
+      final CheckBoxProps props = checkBoxPropsFrom(raw, bound.node);
       expect(props.canWriteValue, isTrue);
       expect(props.value, isFalse);
 
@@ -768,6 +761,7 @@ void main() {
             binding.set(next);
           }, binding.path),
         }),
+        bound.node,
       );
       expect(viaSpy.canWriteValue, isTrue);
 
@@ -782,9 +776,8 @@ void main() {
     });
 
     test('an absent value: canWriteValue is false and the getter is null', () {
-      final CheckBoxProps props = checkBoxPropsFrom(
-        _resolveProps('CheckBox', {'label': 'Agree'}),
-      );
+      final bound = _resolveSurface('CheckBox', {'label': 'Agree'});
+      final CheckBoxProps props = checkBoxPropsFrom(bound.props, bound.node);
 
       expect(props.canWriteValue, isFalse);
       expect(props.value, isNull);
@@ -799,8 +792,13 @@ void main() {
       'a literal value: canWriteValue is false, the getter reads the '
       'literal, and the setter updates the props locally without throwing',
       () {
+        final bound = _resolveSurface('TextField', {
+          'label': 'Name',
+          'value': 'Ada',
+        });
         final TextFieldProps props = textFieldPropsFrom(
-          _resolveProps('TextField', {'label': 'Name', 'value': 'Ada'}),
+          bound.props,
+          bound.node,
         );
 
         expect(props.canWriteValue, isFalse);
@@ -813,11 +811,7 @@ void main() {
 
     test('a WritableBinding value: canWriteValue is true and the setter '
         'updates the props AND writes back through the binding', () {
-      final ({
-        SurfaceModel<ComponentImplementation> surface,
-        ComponentProps props,
-      })
-      bound = _resolveSurface(
+      final bound = _resolveSurface(
         'TextField',
         {
           'label': 'Name',
@@ -830,7 +824,7 @@ void main() {
       final ComponentProps raw = bound.props;
       expect(raw.writable('value'), isA<WritableBinding<Object?>>());
 
-      final TextFieldProps props = textFieldPropsFrom(raw);
+      final TextFieldProps props = textFieldPropsFrom(raw, bound.node);
       expect(props.canWriteValue, isTrue);
       expect(props.value, 'Ada');
 
@@ -856,6 +850,7 @@ void main() {
             binding.set(next);
           }, binding.path),
         }),
+        bound.node,
       );
       expect(viaSpy.canWriteValue, isTrue);
 
@@ -870,9 +865,8 @@ void main() {
     });
 
     test('an absent value: canWriteValue is false and the getter is null', () {
-      final TextFieldProps props = textFieldPropsFrom(
-        _resolveProps('TextField', {'label': 'Name'}),
-      );
+      final bound = _resolveSurface('TextField', {'label': 'Name'});
+      final TextFieldProps props = textFieldPropsFrom(bound.props, bound.node);
 
       expect(props.canWriteValue, isFalse);
       expect(props.value, isNull);

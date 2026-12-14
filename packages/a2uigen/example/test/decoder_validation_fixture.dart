@@ -16,7 +16,7 @@
 /// * `LoudBadge` — component validates but `tags` opts out at the field level
 ///   (`@A2uiGenProp(validate: false)`): `tags` falls back, `tone`/`label` assert.
 ///
-/// Regenerate with `fvm flutter pub run build_runner build
+/// Regenerate with `dart run build_runner build
 /// --delete-conflicting-outputs`.
 library;
 
@@ -55,11 +55,16 @@ enum BadgeTone {
 /// required-presence check.
 @A2uiGenProps()
 abstract class BadgeProps({
-  @A2uiGenProp(description: 'Tags', minItems: 1)
+  /// Tags
+  @A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))
   @override
   required final List<String> tags,
-  @A2uiGenProp(description: 'Tone') @override final BadgeTone? tone,
-  @A2uiGenProp(description: 'Label') @override required final String label,
+
+  /// Tone
+  @override final BadgeTone? tone,
+
+  /// Label
+  @override required final String label,
 }) with _$BadgeProps;
 
 /// The `Badge` component: the generator reads static [BadgeComponent.build] and
@@ -95,11 +100,16 @@ class BadgeComponent extends $BadgeComponent {
 /// Same shape and constraints as [BadgeProps] (the flag never reaches the schema).
 @A2uiGenProps()
 abstract class QuietBadgeProps({
-  @A2uiGenProp(description: 'Tags', minItems: 1)
+  /// Tags
+  @A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))
   @override
   required final List<String> tags,
-  @A2uiGenProp(description: 'Tone') @override final BadgeTone? tone,
-  @A2uiGenProp(description: 'Label') @override required final String label,
+
+  /// Tone
+  @override final BadgeTone? tone,
+
+  /// Label
+  @override required final String label,
 }) with _$QuietBadgeProps;
 
 /// Same rendering as [BadgeComponent]; the decoder carries no assert for any
@@ -132,11 +142,19 @@ class QuietBadgeComponent extends $QuietBadgeComponent {
 /// wins over component, the other fields keep their checks.
 @A2uiGenProps()
 abstract class LoudBadgeProps({
-  @A2uiGenProp(description: 'Tags', minItems: 1, validate: false)
+  /// Tags
+  @A2uiGenProp(
+    codec: A2uiConstrainedCodec(stringList, {'minItems': 1}),
+    validate: false,
+  )
   @override
   required final List<String> tags,
-  @A2uiGenProp(description: 'Tone') @override final BadgeTone? tone,
-  @A2uiGenProp(description: 'Label') @override required final String label,
+
+  /// Tone
+  @override final BadgeTone? tone,
+
+  /// Label
+  @override required final String label,
 }) with _$LoudBadgeProps;
 
 /// Same rendering as [BadgeComponent]; only the `tags` decoder check is missing.

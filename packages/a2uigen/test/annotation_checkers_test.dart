@@ -334,7 +334,8 @@ class TableComponent extends \$TableComponent {
         props: '''
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'x') required final String? title,
+  /// x
+  @A2uiGenProp() required final String? title,
 });
 ''',
       ),
@@ -541,7 +542,8 @@ abstract class \$TableComponent extends ComponentImplementation {}
 
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers') required final List<String> columns,
+  /// Column headers
+  @A2uiGenProp() required final List<String> columns,
 });
 
 @A2uiGenComponent('Table', allowedChildren: [])
@@ -602,7 +604,8 @@ abstract class \$TableComponent extends ComponentImplementation {}
 
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers') required final List<String> columns,
+  /// Column headers
+  @A2uiGenProp() required final List<String> columns,
 });
 
 @A2uiGenComponent('Table', allowedChildren: [])

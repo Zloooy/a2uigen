@@ -1,0 +1,57 @@
+Vendored A2UI catalog fixtures
+=============================
+
+This directory holds verbatim copies of two published A2UI catalog documents,
+vendored for the `a2uigen` round-trip suite (`test/round_trip_test.dart`), which
+judges D1 ("catalog JSON in, catalog JSON out, unchanged") against REAL published
+catalogs rather than only against hand-authored fixtures.
+
+  basic_v1_catalog.json      <- a2ui/catalogs/basic/v1/catalog.json
+  basic_v0_9_catalog.json    <- a2ui/catalogs/basic/v0_9/catalog.json
+
+Provenance
+----------
+
+Both documents, and the `LICENSE` file beside them, come from the A2UI project
+(https://github.com/google/A2UI), the checkout of which lives in this workspace
+at `a2ui/`. They are UNMODIFIED copies: not a key, value, or byte has been
+changed. No provenance key was added inside the JSON documents themselves,
+because this suite compares catalog documents structurally (D2 canonical
+equality) and an extra top-level key would alter the very document under test.
+This sidecar is therefore the notice, and it is the only added file.
+
+License
+-------
+
+The vendored documents are licensed under the Apache License, Version 2.0 (the
+"License"); you may not use them except in compliance with the License. The full
+text is in `LICENSE` beside this notice, and also at
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+Copyright 2025 The A2UI Authors (https://github.com/google/A2UI).
+
+How to (re)create these fixtures
+--------------------------------
+
+The copies must be BYTE-EXACT — `test/round_trip_test.dart` compares them with
+the upstream files byte-for-byte, so they are produced by a file copy, never by
+transcription:
+
+  cd packages/a2uigen/test/fixtures/catalogs
+  cp ../../../../a2ui/catalogs/basic/v1/catalog.json    basic_v1_catalog.json
+  cp ../../../../a2ui/catalogs/basic/v0_9/catalog.json  basic_v0_9_catalog.json
+  cp ../../../../a2ui/LICENSE                           LICENSE
+
+Update policy
+-------------
+
+These fixtures are pinned inputs of the wire-fidelity gate. Refresh them only by
+re-running the copy above against a newer `a2ui/` checkout, and expect
+`test/round_trip_test.dart` to report any shape the reverse pipeline then loses:
+a refreshed fixture that makes a new shape fail is a finding, not a reason to
+edit a fixture or relax an assertion.

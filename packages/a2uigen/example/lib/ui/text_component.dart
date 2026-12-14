@@ -45,24 +45,23 @@ enum TextVariant {
 /// enum and classifies as an `enumerated` property.
 @A2uiGenProps()
 abstract class TextProps({
-  @A2uiGenProp(description: 'The text to show')
-  @override
-  required final String text,
-  @A2uiGenProp(description: 'The heading level to style the text with')
-  @override
-  final TextVariant? variant,
+  /// The text to show
+  @A2uiGenProp() @override required final String text,
+
+  /// The heading level to style the text with
+  @A2uiGenProp() @override final TextVariant? variant,
 }) with _$TextProps;
 
 /// The `Text` component's implementation: the generated
 /// [textComponentApi]'s contract paired with the widget that draws it.
 ///
-/// A `Text` has no child property and declares an empty `allowedChildren`, so
-/// [TextComponent.build] takes no `ChildWidgetBuilder`.
-@A2uiGenComponent('Text', allowedChildren: [])
+/// A `Text` has no child property and omits `allowedChildren`, which makes it a
+/// leaf, so [TextComponent.build] takes no `ChildWidgetBuilder`.
+@A2uiGenComponent('Text')
 class TextComponent extends $TextComponent {
   TextComponent();
 
-  /// The catalog entry carrier this class inherits from `$TextComponent`
+  /// The catalog entry carrier this class takes from `$TextComponent`
   /// (`static const ComponentSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(components: [TextComponent.spec])` entry names this class.
   static const ComponentSpec spec = $TextComponent.spec;

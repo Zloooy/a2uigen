@@ -35,41 +35,11 @@ import 'catalog_export_fixture.dart';
 /// (`flutter test` runs from `packages/a2uigen/`).
 final String _packageRoot = io.Directory.current.absolute.path;
 
-/// The Dart SDK `dart` executable.
-///
-/// Under `flutter test` [Platform.resolvedExecutable] is the `flutter_tester`,
-/// not `dart`, so spawning it as `dart run ...` hangs/misbehaves. Derive the
-/// `dart` binary from the running executable by walking up to find a sibling
-/// `dart-sdk/bin/dart`, which works for Flutter SDK layouts on any platform.
-/// Falls back to [Platform.resolvedExecutable] when it is already `dart`, or to
-/// `dart` on PATH as a last resort.
-String _dartExecutable() {
-  final String resolved = io.Platform.resolvedExecutable;
-  final String name = io.File(resolved).uri.pathSegments.last;
-  final bool isWindows = io.Platform.isWindows;
-  final String dartName = isWindows ? 'dart.exe' : 'dart';
-  final String testerName = isWindows ? 'flutter_tester.exe' : 'flutter_tester';
-  if (name == dartName) return resolved;
-  if (name == testerName) {
-    io.Directory dir = io.File(resolved).parent;
-    for (int i = 0; i < 8; i++) {
-      final io.File candidate = io.File(
-        '${dir.path}${io.Platform.pathSeparator}dart-sdk'
-        '${io.Platform.pathSeparator}bin'
-        '${io.Platform.pathSeparator}$dartName',
-      );
-      if (candidate.existsSync()) return candidate.absolute.path;
-      final io.Directory parent = dir.parent;
-      if (parent.path == dir.path) break;
-      dir = parent;
-    }
-  }
-  return dartName;
-}
-
-/// The CLI's executable, invoked directly from the package.
+/// The CLI's executable, invoked directly from the package. The `dart` binary
+/// is located by the shared harness's [dartExecutable] (under `flutter test`
+/// the running executable is the `flutter_tester`, not `dart`).
 final List<String> _cliInvocation = <String>[
-  _dartExecutable(),
+  dartExecutable(),
   'run',
   '$_packageRoot/bin/generate_catalog_json.dart',
 ];
@@ -345,7 +315,8 @@ $kExportSdkShells
 
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$PanelProps;
 
 mixin _\$PanelProps {
@@ -392,7 +363,7 @@ class BrokenCatalogDefinition {}
         'lib/table_catalog.dart': kExportFixtureSource,
       });
       final io.ProcessResult result = await io.Process.run(
-        _dartExecutable(),
+        dartExecutable(),
         <String>[
           'run',
           'a2uigen:generate_catalog_json',

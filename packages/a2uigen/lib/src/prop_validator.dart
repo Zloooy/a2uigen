@@ -37,28 +37,57 @@ class PropValidator {
   /// parameter: the `a2ui_core` context type, matched by *declared name*.
   static const Set<String> _dataContextNames = dataContextNames;
 
-  /// A child / child-list field while the component declares an empty
-  /// `allowedChildren` is inconsistent.
+  /// Child/children conflicts. Each conflict throws [InvalidGenerationSourceError]
+  /// naming the component and both keys.
   void checkChildConsistency(
     InterfaceElement propsClass,
     String propsName,
     List<PropFieldEntry> fields,
-    List<String>? allowedChildren,
-  ) {
-    if (allowedChildren == null || allowedChildren.isNotEmpty) return;
+    List<String>? allowedChildren, {
+    bool allowAnyChild = false,
+    String? componentClassName,
+  }) {
+    final String component = componentClassName ?? propsName;
+    PropFieldEntry? childField;
     for (final PropFieldEntry field in fields) {
-      if (field.kind != PropFieldKind.child &&
-          field.kind != PropFieldKind.childList) {
-        continue;
+      if (field.kind == PropFieldKind.child ||
+          field.kind == PropFieldKind.childList) {
+        childField = field;
+        break;
       }
+    }
+
+    // allowAnyChild true AND allowedChildren is not null (either [] or non-empty).
+    if (allowAnyChild && allowedChildren != null) {
       throw InvalidGenerationSourceError(
-        'Field "${field.name}" of @A2uiGenProps class "$propsName" is a '
-        '${field.kind == PropFieldKind.child ? 'child' : 'child-list'} '
-        'property, but the component declares an empty allowedChildren: it '
-        'may not contain any child, so the props record must not carry one.',
+        'The @A2uiGenComponent "$component" declares allowAnyChild: true but also '
+        'declares allowedChildren: these options are mutually exclusive (name '
+        'both allowAnyChild and allowedChildren).',
         element: propsClass,
       );
     }
+
+    // allowAnyChild true AND a child/childList prop exists.
+    if (allowAnyChild && childField != null) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenComponent "$component" declares allowAnyChild: true but also '
+        'declares a ${childField.kind == PropFieldKind.child ? 'child' : 'child-list'} '
+        'prop "${childField.name}": these options are mutually exclusive (name '
+        'both allowAnyChild and the child property).',
+        element: propsClass,
+      );
+    }
+
+    // allowedChildren is [] AND a child/childList prop exists (keep existing).
+    if (allowedChildren == null || allowedChildren.isNotEmpty) return;
+    if (childField == null) return;
+    throw InvalidGenerationSourceError(
+      'Field "${childField.name}" of @A2uiGenProps class "$propsName" is a '
+      '${childField.kind == PropFieldKind.child ? 'child' : 'child-list'} '
+      'property, but the component declares an empty allowedChildren: it '
+      'may not contain any child, so the props record must not carry one.',
+      element: propsClass,
+    );
   }
 
   /// The static business-logic method named [methodName] on the annotated class
@@ -142,19 +171,31 @@ class PropValidator {
     final List<DartType> positional = type.normalParameterTypes;
     if (positional.length != expected) {
       final String className = builder.enclosingElement?.name ?? '';
+      if (model.takesBuildChild) {
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenComponent builder "$className.$buildMethodName" must '
+          'take exactly '
+          'four positional parameters: (BuildContext, A2uiGenNode, '
+          '<Props>, ChildWidgetBuilder).',
+          element: builder,
+        );
+      }
+      final bool explicitEmptyAllowedChildren =
+          model.allowedChildren != null && model.allowedChildren!.isEmpty;
+      final String reason = explicitEmptyAllowedChildren
+          ? 'The "${model.componentName}" model has no child '
+                'property and declares an empty allowedChildren, so the '
+                'component cannot have children and its builder takes no '
+                'ChildWidgetBuilder.'
+          : 'The "${model.componentName}" model has no child '
+                'property and omitted allowedChildren, so the '
+                'component cannot have children and its builder takes no '
+                'ChildWidgetBuilder.';
       throw InvalidGenerationSourceError(
-        model.takesBuildChild
-            ? 'The @A2uiGenComponent builder "$className.$buildMethodName" must '
-                  'take exactly '
-                  'four positional parameters: (BuildContext, A2uiGenNode, '
-                  '<Props>, ChildWidgetBuilder).'
-            : 'The @A2uiGenComponent builder "$className.$buildMethodName" must '
-                  'take exactly '
-                  'three positional parameters: (BuildContext, A2uiGenNode, '
-                  '<Props>). The "${model.componentName}" model has no child '
-                  'property and declares an empty allowedChildren, so the '
-                  'component cannot have children and its builder takes no '
-                  'ChildWidgetBuilder.',
+        'The @A2uiGenComponent builder "$className.$buildMethodName" must '
+        'take exactly '
+        'three positional parameters: (BuildContext, A2uiGenNode, '
+        '<Props>). $reason',
         element: builder,
       );
     }

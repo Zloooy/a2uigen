@@ -16,12 +16,11 @@ import 'package:source_gen/source_gen.dart';
 import 'package:a2uigen_annotation/annotations.dart'
     show CallContract, FunctionSpec;
 
-import 'annotation_checkers.dart';
 import 'annotation_reader.dart';
 import 'const_eval.dart';
 import 'element_reader.dart';
 import 'props_model.dart';
-import 'schema_introspect.dart';
+import 'common_schema.dart';
 import 'sdk_contract.dart';
 
 /// The reader's "declares a Dart default whose value the constant fold could
@@ -121,47 +120,29 @@ class PropClassifier {
     );
     final PropAnnotation? prop = annotations.prop;
 
-    // Annotation overrides for the schema layer.
-    final String? description = prop?.description;
-    // The default-value contract: the Dart default is authoritative and the
-    // two must agree — a mismatch fails the build naming both values.
-    final Object? annotationDefault = prop?.defaultValue;
-    // A non-null, non-marker [dartDefault] is a folded Dart default; a
-    // `DartDefaultMarker` proves a default clause exists but did not fold;
-    // null means no clause at all.
+    // D18: the doc comment of the field parameter is the source of description.
+    final String? description = _docComment(parameter);
+    // D18: the Dart default is authoritative (no annotation defaultValue).
     final bool hasDartDefault = dartDefault != null;
     final bool foldedDartDefault = dartDefault is! DartDefaultMarker;
-    final Object? defaultValue = _agreedDefault(
-      propsClass,
-      parameter,
-      foldedDartDefault ? dartDefault : null,
-      annotationDefault,
-    );
-    if (!required &&
-        !nullable &&
-        !hasDartDefault &&
-        annotationDefault == null) {
+    final Object? defaultValue = foldedDartDefault ? dartDefault : null;
+    if (!required && !nullable && !hasDartDefault) {
       throw InvalidGenerationSourceError(
         'The @A2uiGenProps class "${propsClass.name}" declares the non-nullable '
-        'optional parameter "$parameter" with no default value: give it a '
-        'Dart default or @A2uiGenProp(defaultValue:).',
+        'optional parameter "$parameter" with no default value: give it a Dart default.',
         element: propsClass,
       );
     }
     final bool effectiveRequired = prop?.required ?? required;
-    // The verbatim passthrough options: contract data the Dart type cannot
-    // carry, threaded onto the entry for emitArgs to emit.
-    final num? minimum = prop?.minimum;
-    final int? minItems = prop?.minItems;
-    final String? format = prop?.format;
+    // Verbatim passthrough options kept for now where still supported.
+    final num? minimum = null;
+    // minItems may come from a child-list carrier or a codec schema.
+    final int? minItems =
+        prop?.minItems ?? (prop?.codec?.schema['minItems'] as num?)?.toInt();
+    final String? format = null;
     final List<Object?>? oneOf = prop?.oneOf;
-    // When set on a scalar field, emitArgs emits the plain {'type': <plain>}
-    // map instead of the Dynamic* union.
-    final String? plainType = prop?.type;
-    // The *explicit* `@A2uiGenProp(type:)` declaration, kept distinct from
-    // plainType so the schema emitter can tell an annotated wire type from a
-    // Dart type that merely happens to be a scalar.
-    final String? declaredType = prop?.type;
+    final String? plainType = null;
+    final String? declaredType = null;
     // The resolved codegen-assert switch: field wins over component, either
     // `false` suppresses, both null → enabled.
     final bool validate =
@@ -169,6 +150,31 @@ class PropClassifier {
     final calls = prop?.calls;
     final contract = prop?.contract;
     _validateCallWhitelist(propsClass, parameter, calls, contract);
+
+    // D11: role carriers keep their current form and cannot be combined with
+    // codec:. action/child/children are classified as their own kinds; `call` is
+    // the call-carrier form (carries calls/contract).
+    final bool callCarrier = calls != null || contract != null;
+    if (prop?.codec != null &&
+        (annotations.action ||
+            annotations.child ||
+            annotations.childList ||
+            callCarrier)) {
+      final String role = annotations.action
+          ? 'action'
+          : annotations.child
+          ? 'child'
+          : annotations.childList
+          ? 'children'
+          : 'call';
+      throw InvalidGenerationSourceError(
+        'Field "${parameter.name}" of @A2uiGenProps class "${propsClass.name}" '
+        'is a $role role carrier and cannot be combined with codec: '
+        '${prop!.codec!.runtimeExpression}. Remove the codec: argument; role '
+        'carriers keep their current form and are not A2uiCodec instances.',
+        element: propsClass,
+      );
+    }
 
     // 1. Explicit marker annotations decide the kind first.
     if (annotations.writable) {
@@ -198,6 +204,7 @@ class PropClassifier {
           bindable: prop?.bindable ?? false,
           calls: calls,
           contract: contract,
+          codec: prop?.codec,
         );
       }
       // A writable STRUCTURAL enum class (A2UIGEN_ISSUE #4): a two-way
@@ -227,6 +234,7 @@ class PropClassifier {
           bindable: prop?.bindable ?? false,
           calls: calls,
           contract: contract,
+          codec: prop?.codec,
         );
       }
       throw unknownType(propsClass, parameter);
@@ -251,6 +259,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     if (annotations.childList) {
@@ -273,6 +282,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     if (annotations.action) {
@@ -296,6 +306,7 @@ class PropClassifier {
         calls: calls,
         contract: contract,
         actionContract: annotations.actionContract,
+        codec: prop?.codec,
       );
     }
 
@@ -332,6 +343,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     if (_isStringList(type)) {
@@ -353,6 +365,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     if (_isBoolList(type)) {
@@ -376,6 +389,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     if (_isNumberList(type)) {
@@ -402,6 +416,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     if (type case final InterfaceType list when _isListType(list)) {
@@ -427,6 +442,7 @@ class PropClassifier {
           bindable: prop?.bindable ?? false,
           calls: calls,
           contract: contract,
+          codec: prop?.codec,
         );
       }
       final InterfaceElement? nestedClass = propsClassOf(element);
@@ -450,6 +466,7 @@ class PropClassifier {
           bindable: prop?.bindable ?? false,
           calls: calls,
           contract: contract,
+          codec: prop?.codec,
         );
       }
       throw unknownType(propsClass, parameter);
@@ -475,6 +492,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
 
@@ -503,6 +521,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     // 4. The untyped carriers, decided by the declared type's name
@@ -528,6 +547,7 @@ class PropClassifier {
         bindable: prop?.bindable ?? false,
         calls: calls,
         contract: contract,
+        codec: prop?.codec,
       );
     }
     throw unknownType(propsClass, parameter);
@@ -573,69 +593,20 @@ class PropClassifier {
   }
 
   /// Fails the build with the writable-spelling message for the rejected
-  /// `@A2uiGenWritable()` parameter [parameter] of [propsClass].
+  /// writable-carrier parameter [parameter] of [propsClass].
   void checkWritableParameterForm(
     InterfaceElement propsClass,
     FormalParameterElement parameter,
   ) {
     throw InvalidGenerationSourceError(
       'The @A2uiGenProps class "${propsClass.name}" declares the parameter '
-      '"${parameter.name}" with @A2uiGenWritable() but not as a plain named '
-      'parameter: a @A2uiGenWritable() parameter must be declared without the '
+      '"${parameter.name}" with writable: A2uiWritable() but not as a plain named '
+      'parameter: a writable: A2uiWritable() parameter must be declared without the '
       'final, var or const keyword and without a this./super. prefix, '
       'because the generated mixin supplies the getter, the setter, and '
       'canWrite${_capitalize(parameter.name ?? '')}.',
       element: propsClass,
     );
-  }
-
-  /// The default value [parameter] carries, with the Dart default as the
-  /// authoritative one. When both defaults are present they must agree — a
-  /// mismatch fails the build naming the field and **both** values.
-  Object? _agreedDefault(
-    InterfaceElement propsClass,
-    FormalParameterElement parameter,
-    Object? dartDefault,
-    Object? annotationDefault,
-  ) {
-    // The presence sentinel proves a default clause exists but carries no
-    // value, so it never reaches the agreement check.
-    final bool hasDartDefault =
-        dartDefault != null && dartDefault is! DartDefaultMarker;
-    if (!hasDartDefault || annotationDefault == null) {
-      return dartDefault ?? annotationDefault;
-    }
-    if (!_defaultsAgree(dartDefault, annotationDefault)) {
-      throw InvalidGenerationSourceError(
-        'Field "${parameter.name}" of @A2uiGenProps class "${propsClass.name}" '
-        'declares a Dart default of $dartDefault and a @A2uiGenProp '
-        'defaultValue of $annotationDefault; the two must agree.',
-        element: propsClass,
-      );
-    }
-    return dartDefault;
-  }
-
-  /// Whether the folded Dart default and the annotation default denote the
-  /// same value: numbers compare by value (`1` and `1.0` agree), everything
-  /// else by `==`; collections and maps compare deeply.
-  bool _defaultsAgree(Object? a, Object? b) {
-    if (a is num && b is num) return a == b;
-    if (a is List && b is List) {
-      return a.length == b.length &&
-          List.generate(
-            a.length,
-            (int i) => i,
-          ).every((int i) => _defaultsAgree(a[i], b[i]));
-    }
-    if (a is Map && b is Map) {
-      return a.length == b.length &&
-          a.entries.every(
-            (MapEntry<Object?, Object?> e) =>
-                b.containsKey(e.key) && _defaultsAgree(e.value, b[e.key]),
-          );
-    }
-    return a == b;
   }
 
   void _validateCallWhitelist(
@@ -1017,6 +988,40 @@ class PropClassifier {
     return null;
   }
 
+  /// The doc comment of [parameter], stripped of `///` markers, or null when
+  /// absent/empty. D18: this is the source of a property's `description`.
+  static String? _docComment(FormalParameterElement parameter) {
+    String? raw = parameter.documentationComment;
+    // Field formal parameters sometimes carry the doc on the backing field.
+    if ((raw == null || raw.isEmpty) &&
+        parameter is FieldFormalParameterElement) {
+      final FieldElement? field = parameter.field;
+      raw = field?.documentationComment;
+    }
+    if (raw == null) return null;
+    // Preserve line breaks so multiline schema descriptions round-trip (the
+    // emitter writes one `///` line per source line). Trim trailing whitespace
+    // per line and drop a single leading space after `///` when present.
+    final List<String> lines = raw
+        .split('\n')
+        .map((String line) => line.trimLeft())
+        .map((String line) => line.startsWith('///') ? line.substring(3) : line)
+        .map((String line) {
+          final String trimmed = line.trimRight();
+          return trimmed.startsWith(' ') ? trimmed.substring(1) : trimmed;
+        })
+        .toList();
+    // Trim leading/trailing empty lines.
+    while (lines.isNotEmpty && lines.first.isEmpty) {
+      lines.removeAt(0);
+    }
+    while (lines.isNotEmpty && lines.last.isEmpty) {
+      lines.removeLast();
+    }
+    final String text = lines.join('\n');
+    return text.isEmpty ? null : text;
+  }
+
   bool _isString(DartType type) => type.isDartCoreString;
 
   bool _isBool(DartType type) => type.isDartCoreBool;
@@ -1133,49 +1138,6 @@ class PropClassifier {
     }
     if (rendered == 'dart:core') return true;
     return rendered == _sdkUri || rendered.startsWith(_sdkPackageUriPrefix);
-  }
-
-  /// The [classElement]'s class-level `@A2uiGenProp(anyOf:)` escape hatch: the
-  /// args class's top-level required-branch list (the published `length`
-  /// validator's two `{'required': [...]}` branches, or a
-  /// `List<A2uiGenRef>` that folds to the wire-form `{'$ref': ...}` maps). The
-  /// constant is preferred; when it cannot be computed — the synthetic-stand-in
-  /// case — the argument is read from the declaration AST, the same route
-  /// [_hasAnnotationAst] takes. Null when the class carries no `@A2uiGenProp`
-  /// or no `anyOf` argument.
-  List<Object?>? readClassAnyOf(InterfaceElement classElement) {
-    DartObject? value;
-    for (final Fragment fragment in classElement.fragments) {
-      for (final ElementAnnotation meta in fragment.metadata.annotations) {
-        final InterfaceElement? marker = annotationClassOf(meta);
-        if (marker == null || !a2uiPropChecker.isExactly(marker)) continue;
-        value = meta.computeConstantValue();
-        if (value != null) break;
-      }
-      if (value != null) break;
-    }
-    if (value != null) {
-      // The typed `List<A2uiGenRef>` folds through refFromObject (each
-      // member carries its `$ref` string and nothing else); a malformed ref
-      // fails the build naming the args class. A stand-in whose `A2uiGenProp`
-      // still declares the legacy `List<Object?>` keeps the verbatim
-      // map-literal passthrough (the discriminator is the declared field
-      // type, the same structural recognition as the field route).
-      if (isTypedRefListField(value, 'anyOf')) {
-        return refListFromObject(value.getField('anyOf'), classElement.name!);
-      }
-      return plainList(value.getField('anyOf'));
-    }
-    final AnnotationArgs? args = AnnotationReader.annotationArguments(
-      _reader.declarationNode(classElement),
-      'A2uiGenProp',
-    );
-    if (args == null) return null;
-    // The AST fallback cannot see the declared field type, so a list literal
-    // whose members are all `A2uiGenRef` creations/named constants folds through
-    // the typed route; anything else keeps the verbatim literal fold.
-    return args.refs('anyOf', classElement.name!) ??
-        args.fields['anyOf'] as List<Object?>?;
   }
 
   /// The [InterfaceElement] [type] names when it is an `@A2uiGenProps()` class;

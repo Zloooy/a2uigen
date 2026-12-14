@@ -71,8 +71,8 @@ void main() {
   test('a Text bound with the bare "path" key is rejected', () {
     // The pin for the countdown-timer bug: protocol 1.0 spells a data
     // binding {"@path": ...}, and the bare "path" object matches none of the
-    // DynamicString oneOf branches. The catalog instructions teach the
-    // @path spelling; this pins the rejection the old wording produced.
+    // DynamicString oneOf branches. The assembled instructions state the
+    // @path rule; this pins the rejection the old spelling produces.
     final (renderer, agent) = _agent();
     final error = _runTurn(agent, renderer, 'clock', [
       {
@@ -85,15 +85,143 @@ void main() {
     expect(error!.message, contains("does not match the 'Text' schema"));
   });
 
-  test('the catalog instructions teach the @path binding spelling', () {
-    // The instructions are the model's only guide beyond the schema: they
-    // must never show a bare {"path": ...} as a binding example.
-    final String instructions = tableCatalogDefinition.instructions;
-    expect(instructions, contains('{"@path": "/a/b"}'));
-    expect(instructions, contains('{"value": {"@path": "/form/agreed"}}'));
-    expect(instructions, contains('{"@path": "/timers/stopwatch-clock"}'));
-    // The only bare "path" left is setData's plain string argument, which is
-    // not a binding.
-    expect(instructions, contains('"args": {"path": "/form/name"'));
+  test(
+    'the catalog definition carries no hand-written instructions getter',
+    () {
+      // §1 moved instructions assembly into the generator: the definition
+      // exposes only the `preamble` annotation argument, so an `instructions`
+      // getter on TableCatalogDefinition must not come back.
+      expect(
+        () => (tableCatalogDefinition as dynamic).instructions,
+        throwsA(isA<NoSuchMethodError>()),
+        reason:
+            'TableCatalogDefinition must not declare an instructions getter',
+      );
+    },
+  );
+
+  test('the generated catalog assembles instructions from the registered '
+      'contracts', () {
+    // The agent-facing text is the generator's assembly, not a hand-written
+    // prompt: read it off the composed catalog (the same
+    // tableCatalogFrom(...) the renderer registers, surfaced via
+    // surface_renderer.dart).
+    final String instructions = tableCatalogFrom(
+      tableCatalogDefinition,
+      a2uiTableCatalogComponents,
+      a2uiTableCatalogFunctions,
+    ).instructions!;
+
+    // 1. The preamble from the @A2uiGenCatalog annotation leads.
+    expect(
+      instructions,
+      startsWith(
+        'Build mobile-app screens from Text, Table, Button, CheckBox, '
+        'TextField, and DurationPicker, laid out with Column, Row, and Card, '
+        'and made reactive with the setData, startTimer, stopTimer, and '
+        'formatTime functions.',
+      ),
+    );
+
+    // 2. The generator-owned Protocol block: the @path rule stated
+    // explicitly, the old bare {"path": ...} example spelling gone.
+    expect(
+      instructions,
+      contains(
+        'Protocol:\n'
+        '- A data binding uses the `@path` key (not `path`).\n'
+        '- A function call uses the `@call` form.\n'
+        '- A bound prop re-renders the component when the path changes.',
+      ),
+    );
+    expect(instructions, isNot(contains('{"path":')));
+
+    // 3. A "Component: ..." block per registered component, in annotation
+    // order, before any "Function: ..." block, in function annotation order.
+    final List<String> headers = RegExp(
+      r'^(Component|Function): \S+$',
+      multiLine: true,
+    ).allMatches(instructions).map((Match m) => m.group(0)!).toList();
+    expect(headers, <String>[
+      'Component: Table',
+      'Component: Button',
+      'Component: Column',
+      'Component: Row',
+      'Component: Card',
+      'Component: Text',
+      'Component: CheckBox',
+      'Component: TextField',
+      'Component: DurationPicker',
+      'Function: alert',
+      'Function: setData',
+      'Function: startTimer',
+      'Function: stopTimer',
+      'Function: formatTime',
+    ]);
+
+    // 4. Each block carries the contract lines generated from the props /
+    // args classes.
+    expect(
+      instructions,
+      contains(
+        'Component: Text\n'
+        'Properties:\n'
+        '- text (required, string): The text to show',
+      ),
+    );
+    expect(
+      instructions,
+      contains(
+        '- value (optional, boolean, writable): '
+        'The data path the box reads and writes',
+      ),
+    );
+    expect(
+      instructions,
+      contains(
+        'Function: setData\n'
+        'Description: Writes a value to a path in the surface data model. '
+        'Every component bound to that path updates. Use it from a '
+        'component action such as a Button\'s onPress to change what the '
+        'surface shows. This function has no return value.\n'
+        'Return type: void\n'
+        'Arguments:\n'
+        '- path (required, string): The data path to write, e.g. '
+        '"/form/name"',
+      ),
+    );
+    expect(
+      instructions,
+      contains(
+        '- name (required, string): The timer name; its ticks write '
+        '/timers/<name>',
+      ),
+    );
+    expect(instructions, contains('Function: formatTime'));
+    expect(
+      instructions,
+      contains(
+        '- seconds (required, integer): The whole seconds to format, '
+        'e.g. the data path a timer ticks into',
+      ),
+    );
   });
+
+  test(
+    'the renderer catalog and a fresh composition agree on instructions',
+    () {
+      // surface_renderer.dart composes tableCatalog from the same three pieces;
+      // the instructions are deterministic assembly of the registered
+      // contracts.
+      final composed = tableCatalogFrom(
+        tableCatalogDefinition,
+        a2uiTableCatalogComponents,
+        a2uiTableCatalogFunctions,
+      );
+      expect(composed.instructions, tableCatalog.instructions);
+      expect(tableCatalog.instructions, isNotNull);
+      expect(tableCatalog.instructions, contains('Component: Table'));
+      expect(tableCatalog.instructions, contains('Function: alert'));
+    },
+  );
 }

@@ -109,6 +109,38 @@ class ElementReader {
     return null;
   }
 
+  /// The exact source text of [expression] as it appears in its source file.
+  ///
+  /// `Expression.toSource()` pretty-prints (normalizing spacing), so the
+  /// original bytes are sliced from the parsed unit's content by offset/length.
+  String verbatimSource(Expression expression) {
+    final AstNode root = expression.root;
+    if (root is CompilationUnit) {
+      final LibraryFragment? fragment = root.declaredFragment;
+      final String? content = fragment?.source.contents.data;
+      if (content != null &&
+          expression.offset >= 0 &&
+          expression.end <= content.length) {
+        return content.substring(expression.offset, expression.end);
+      }
+      // Parsed (non-resolved) units may not carry a declaredFragment; look up
+      // the content from the parsed library results cached for this reader.
+      for (final ParsedLibraryResult? parsed in _parsedLibraries.values) {
+        if (parsed == null) continue;
+        for (final ParsedUnitResult unit in parsed.units) {
+          if (identical(unit.unit, root)) {
+            final String unitContent = unit.content;
+            if (expression.offset >= 0 &&
+                expression.end <= unitContent.length) {
+              return unitContent.substring(expression.offset, expression.end);
+            }
+          }
+        }
+      }
+    }
+    return expression.toSource();
+  }
+
   /// The parsed declaration node of [element], or `null` when its library
   /// cannot be parsed.
   AstNode? declarationNode(Element element) {

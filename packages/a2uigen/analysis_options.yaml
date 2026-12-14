@@ -1,1 +1,10 @@
 include: package:lints/recommended.yaml
+
+analyzer:
+  exclude:
+    - build/**
+
+linter:
+  rules:
+    - no_dynamic_casts
+    - avoid_dynamic_calls

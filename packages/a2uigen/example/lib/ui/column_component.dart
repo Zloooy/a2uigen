@@ -8,14 +8,14 @@ part 'column_component.a2ui.g.dart';
 
 /// The `Column` component's props: the single source of truth for its contract.
 ///
-/// `children` carries `@A2uiGenChildList()` and classifies as a `ChildList`
+/// `children` carries an [A2uiChildList] and classifies as a `ChildList`
 /// property. This is what makes the `Column` the one component in the catalog
 /// that can hold others: without a container, a second top-level component is an
 /// orphan the graph validator rejects.
 @A2uiGenProps()
 abstract class ColumnProps({
-  @A2uiGenChildList()
-  @A2uiGenProp(description: 'The child components, stacked top to bottom')
+  /// The child components, stacked top to bottom
+  @A2uiGenProp(children: A2uiChildList())
   @override
   final List<ComponentNode<ComponentImplementation>>? children,
 }) with _$ColumnProps;
@@ -34,7 +34,7 @@ abstract class ColumnProps({
 class ColumnComponent extends $ColumnComponent {
   ColumnComponent();
 
-  /// The catalog entry carrier this class inherits from `$ColumnComponent`
+  /// The catalog entry carrier this class takes from `$ColumnComponent`
   /// (`static const ComponentSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(components: [ColumnComponent.spec])` entry names this class.
   static const ComponentSpec spec = $ColumnComponent.spec;

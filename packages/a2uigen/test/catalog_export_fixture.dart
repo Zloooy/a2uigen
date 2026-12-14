@@ -13,38 +13,50 @@
 ///
 /// ## The package_config trick
 ///
-/// [writeProjectFixture] copies THIS package's own resolved
-/// `.dart_tool/package_config.json` into the temp project and rewrites only
-/// the `a2uigen` entry's `rootUri` to the temp project root. Every
-/// other entry — `a2uigen_annotation`, `a2ui_core`, `analyzer`, … — keeps
-/// pointing at the real pub cache / path packages the generator resolves
-/// against, so the fixture needs no network and no `pub get`.
+/// The temp project's `.dart_tool/package_config.json` is THIS package's own
+/// resolved config with only the `a2uigen` entry repointed at the temp root
+/// (see `support/analyzer_harness.dart`). Every other entry —
+/// `a2uigen_annotation`, `a2ui_core`, `analyzer`, … — keeps pointing at the
+/// real pub cache / path packages the generator resolves against, so the
+/// fixture needs no network and no `pub get`. The SDK locator, the
+/// package-config copy, the project writer, and the resolver all live in
+/// `support/analyzer_harness.dart`; this file only re-exports them and holds
+/// the fixture sources.
 ///
 /// ## `$`-escaping
 ///
 /// Fixture sources are `'''` strings interpolated into the templates below, so
 /// every generated `$` spelling (`$TableComponent`, `#/$defs/...`) must be
 /// written `\$` in the fixture, exactly as `props_generator_test.dart` does.
+///
+/// ## Step 2 carrier surface (hard switch)
+///
+/// These sources are analyzed against the REAL `package:a2uigen_annotation`,
+/// so they use the Step 2 carrier syntax: a property's role is a const carrier
+/// held by an `@A2uiGenProp(...)` named parameter (`children: A2uiChildList()`,
+/// `child: A2uiChild()`, `writable: A2uiWritable()`, `action: A2uiAction(...)`,
+/// `call: A2uiCall(...)`) — never a separate `@A2uiGenChildList()` /
+/// `@A2uiGenChild()` / `@A2uiGenWritable()` / `@A2uiGenAction()` marker
+/// annotation, and never the removed flat `bindable:` key.
 library;
 
 import 'dart:convert';
 import 'dart:io' as io;
 
+import 'package:analyzer/dart/element/element.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// The Dart SDK root the analyzer reads (same walk-up as
-/// `synthetic_library.dart`'s `dartSdkPath`).
-String exportSdkPath() {
-  io.Directory dir = io.File(io.Platform.resolvedExecutable).parent;
-  for (int i = 0; i < 8; i++) {
-    final String candidate = '${dir.path}/bin/cache/dart-sdk';
-    if (io.File('$candidate/version').existsSync()) return candidate;
-    dir = dir.parent;
-  }
-  throw StateError(
-    'cannot locate a Dart SDK from ${io.Platform.resolvedExecutable}',
-  );
-}
+import 'support/analyzer_harness.dart';
+
+export 'support/analyzer_harness.dart'
+    show
+        dartSdkPath,
+        dartExecutable,
+        copyPackageConfig,
+        writeRealPackageProject,
+        packageUriFor,
+        analysisContextCollection,
+        resolveProjectLibrary;
 
 /// A minimal host package for the CLI's
 /// `dart run a2uigen:generate_catalog_json` invocation: a
@@ -82,36 +94,14 @@ dependencies:
 /// `package_config.json` copied from THIS package with the `a2uigen`
 /// entry repointed at the temp root (see the library doc comment).
 ///
+/// Thin wrapper over the shared harness's [writeRealPackageProject].
+///
 /// The directory is deleted in `addTearDown`.
 io.Directory writeProjectFixture(
   Map<String, String> sources, {
   String name = 'my_app',
 }) {
-  final io.Directory temp = io.Directory.systemTemp.createTempSync(
-    'a2ui_export_project_',
-  );
-  addTearDown(() => temp.deleteSync(recursive: true));
-  sources.forEach((String relative, String source) {
-    final io.File file = io.File('${temp.path}/$relative')
-      ..createSync(recursive: true)
-      ..writeAsStringSync(source);
-    assert(file.existsSync());
-  });
-  io.File('${temp.path}/pubspec.yaml').writeAsStringSync('''
-name: $name
-environment:
-  sdk: ^3.14.0
-dependencies:
-  a2uigen_annotation: any
-  a2ui_core: any
-  a2uigen: any
-''');
-  copyPackageConfig(
-    projectRoot: temp.path,
-    rewritePackageName: 'a2uigen',
-    rewriteRootUri: temp.path,
-  );
-  return temp;
+  return writeRealPackageProject(sources, name: name);
 }
 
 /// Creates a temp project directory like [writeProjectFixture] but WITHOUT a
@@ -120,66 +110,15 @@ io.Directory writeProjectFixtureWithoutPackageConfig(
   Map<String, String> sources, {
   String name = 'my_app',
 }) {
-  final io.Directory temp = writeProjectFixture(sources, name: name);
-  io.File('${temp.path}/.dart_tool/package_config.json').deleteSync();
-  return temp;
+  return writeRealPackageProject(sources, name: name, withPackageConfig: false);
 }
 
-/// Copies THIS package's resolved `.dart_tool/package_config.json` into
-/// [projectRoot]/.dart_tool/, repointing the entry named
-/// [rewritePackageName] at [rewriteRootUri] (as a `file://` URI with
-/// `packageUri: lib/`).
-///
-/// This is how a fixture gets the REAL `a2uigen_annotation` / `a2ui_core`
-/// packages without a `pub get`: this package is already resolved, so its
-/// config lists every dependency at its real on-disk root.
-void copyPackageConfig({
-  required String projectRoot,
-  required String rewritePackageName,
-  required String rewriteRootUri,
-}) {
-  final io.File ownConfig = io.File('.dart_tool/package_config.json');
-  if (!ownConfig.existsSync()) {
-    throw StateError(
-      'the a2uigen package itself is not resolved: no '
-      '.dart_tool/package_config.json relative to ${io.Directory.current.path}',
-    );
+/// The `@A2uiGenCatalog`-annotated class named [className] in [library].
+InterfaceElement catalogClassNamed(LibraryElement library, String className) {
+  for (final InterfaceElement klass in library.classes) {
+    if (klass.name == className) return klass;
   }
-  final Map<String, Object?> decoded =
-      jsonDecode(ownConfig.readAsStringSync())! as Map<String, Object?>;
-  final List<Object?> packages = (decoded['packages']! as List<Object?>)
-      .toList();
-  bool rewrote = false;
-  for (int i = 0; i < packages.length; i++) {
-    final Map<String, Object?> entry = Map<String, Object?>.from(
-      packages[i]! as Map,
-    );
-    if (entry['name'] != rewritePackageName) {
-      packages[i] = entry;
-      continue;
-    }
-    entry['rootUri'] = _fileUri(rewriteRootUri);
-    entry['packageUri'] = 'lib/';
-    packages[i] = entry;
-    rewrote = true;
-  }
-  if (!rewrote) {
-    throw StateError(
-      'the copied package_config.json declares no "$rewritePackageName" entry',
-    );
-  }
-  io.Directory('$projectRoot/.dart_tool').createSync(recursive: true);
-  io.File('$projectRoot/.dart_tool/package_config.json').writeAsStringSync(
-    jsonEncode(<String, Object?>{'configVersion': 2, 'packages': packages}),
-  );
-}
-
-String _fileUri(String path) {
-  final String absolute = io.File(path).absolute.path;
-  final String normalized = absolute.replaceAll(r'\', '/');
-  return normalized.startsWith('/')
-      ? 'file://$normalized'
-      : 'file:///$normalized';
+  throw StateError('the fixture library declares no $className class');
 }
 
 // -----------------------------------------------------------------------------
@@ -255,7 +194,8 @@ $kExportSdkShells
 
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$PanelProps;
 
 mixin _\$PanelProps {
@@ -272,8 +212,10 @@ class PanelComponent extends \$PanelComponent {
 
 @A2uiGenProps()
 abstract class CardProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
-  @A2uiGenChildList() final List<ComponentNode<ComponentApi>>? children,
+  /// Heading
+  @A2uiGenProp() required final String? title,
+  @A2uiGenProp(children: A2uiChildList())
+  final List<ComponentNode<ComponentApi>>? children,
 }) with _\$CardProps;
 
 mixin _\$CardProps {
@@ -295,7 +237,8 @@ class CardComponent extends \$CardComponent {
 
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet') required final String? name,
+  /// Who to greet
+  @A2uiGenProp() required final String? name,
 }) with _\$GreetArgs;
 
 mixin _\$GreetArgs {
@@ -313,7 +256,8 @@ class GreetFunction extends \$GreetFunction {
 
 @A2uiGenProps()
 abstract class OpenUrlArgs({
-  @A2uiGenProp(description: 'The URL to open') required final String? url,
+  /// The URL to open
+  @A2uiGenProp() required final String? url,
 }) with _\$OpenUrlArgs;
 
 mixin _\$OpenUrlArgs {
@@ -330,7 +274,7 @@ class OpenUrlFunction extends \$OpenUrlFunction {
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/table/v1/catalog.json',
-  instructions: 'Emit Panel and Card components.',
+  preamble: 'Emit Panel and Card components.',
   components: [PanelComponent.spec, CardComponent.spec],
   functions: [GreetFunction.spec, OpenUrlFunction.spec],
 )
@@ -346,7 +290,8 @@ $kExportSdkShells
 
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$PanelProps;
 
 mixin _\$PanelProps {
@@ -363,7 +308,8 @@ class PanelComponent extends \$PanelComponent {
 
 @A2uiGenProps()
 abstract class CardProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$CardProps;
 
 mixin _\$CardProps {
@@ -380,14 +326,14 @@ class CardComponent extends \$CardComponent {
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/table/v1/catalog.json',
-  instructions: 'Emit Panel components.',
+  preamble: 'Emit Panel components.',
   components: [PanelComponent.spec],
 )
 class TableCatalogDefinition {}
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/card/v1/catalog.json',
-  instructions: 'Emit Card components.',
+  preamble: 'Emit Card components.',
   components: [CardComponent.spec],
 )
 class CardCatalogDefinition {}
@@ -411,7 +357,8 @@ $kExportSdkShells
 
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$PanelProps;
 
 mixin _\$PanelProps {
@@ -428,7 +375,7 @@ class PanelComponent extends \$PanelComponent {
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/alpha/v1/catalog.json',
-  instructions: 'Emit Panel components.',
+  preamble: 'Emit Panel components.',
   components: [PanelComponent.spec],
 )
 class CardCatalogDefinition {}
@@ -446,7 +393,8 @@ $kExportSdkShells
 
 @A2uiGenProps()
 abstract class CardProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$CardProps;
 
 mixin _\$CardProps {
@@ -463,7 +411,7 @@ class CardComponent extends \$CardComponent {
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/beta/v1/catalog.json',
-  instructions: 'Emit Card components.',
+  preamble: 'Emit Card components.',
   components: [CardComponent.spec],
 )
 class CardCatalogDefinition {}
@@ -486,7 +434,7 @@ String catalogDefinition(
   return '''
 @A2uiGenCatalog(
   id: '$id',
-  instructions: '$instructions',
+  preamble: '$instructions',
   components: [PanelComponent.spec, CardComponent.spec],
   functions: [GreetFunction.spec, OpenUrlFunction.spec],
 )
@@ -511,7 +459,7 @@ String catalogDefinitionWithLiteralGetters(
   return '''
 @A2uiGenCatalog(
   id: '$id',
-  instructions: 'Emit Panel and Card components.',
+  preamble: 'Emit Panel and Card components.',
   components: [PanelComponent.spec, CardComponent.spec],
   functions: [GreetFunction.spec, OpenUrlFunction.spec],
 )

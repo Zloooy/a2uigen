@@ -21,9 +21,8 @@ typedef AlertDialogHandler = void Function(String text);
 /// a function decodes its arguments from a raw map.
 @A2uiGenProps()
 abstract class AlertArgs({
-  @A2uiGenProp(description: 'The text to show in the alert')
-  @override
-  required final String text,
+  /// The text to show in the alert
+  @A2uiGenProp() @override required final String text,
 }) with _$AlertArgs;
 
 /// The `alert` function's implementation: shows [AlertArgs.text] in a modal
@@ -46,7 +45,7 @@ abstract class AlertArgs({
 class AlertFunction extends $AlertFunction {
   AlertFunction();
 
-  /// The catalog entry carrier this class inherits from `$AlertFunction`
+  /// The catalog entry carrier this class takes from `$AlertFunction`
   /// (`static const FunctionSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(functions: [AlertFunction.spec])` entry names this class.
   static const FunctionSpec spec = $AlertFunction.spec;

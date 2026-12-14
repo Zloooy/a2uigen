@@ -13,26 +13,34 @@ packages:
     dependency: "direct main"
     description:
       name: a2ui_agent
-      sha256: "55ffc5cbec1ce75771a1a6b09db167c70a10dda4059e45b76cbefdfb56178988"
+      sha256: "8e0e685d6e054d5446e7d9f785b0a1970e5d5673e93cd28d46d52c392d9fa1c8"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.7.0"
+  a2ui_cli:
+    dependency: transitive
+    description:
+      name: a2ui_cli
+      sha256: "645c17e81c53d8212311554bff149e20ff39ef64c76fcfdf4a337b1db9a44852"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.7.0"
   a2ui_core:
     dependency: "direct main"
     description:
       name: a2ui_core
-      sha256: "5eb67023359fd8f2662ee2cf44778018223e43991d107e1b5c131245e42f1e92"
+      sha256: "1c9a39716dedc8e964f6e5e792894e28166985737fe93621499953f8a40467bc"
       url: "https://pub.dev"
     source: hosted
-    version: "0.9.0"
+    version: "0.11.0"
   a2ui_flutter:
     dependency: "direct main"
     description:
       name: a2ui_flutter
-      sha256: "3936ca1acd56e7a05f72eb647b95969acc750b8e45229a8c22785fda7ca87fc7"
+      sha256: f1cd1fb27eb677603a26e3a47cf4599b146247d94c220acc086cbdd835e31124
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.7.0"
   a2uigen:
     dependency: "direct main"
     description:

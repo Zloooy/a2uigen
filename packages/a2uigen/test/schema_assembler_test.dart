@@ -1,9 +1,17 @@
-/// Contract tests for `SchemaEmitter` (`lib/src/schema_emitter.dart`).
+/// Contract tests for `SchemaAssembler` (`lib/src/schema_assembler.dart`).
 ///
-/// The emitter turns a [PropsModel] into the JSON-Schema map a
-/// `ComponentApi.schema` holds, mirroring `a2ui_core` 0.7.0's `CommonSchemasV1`
-/// shapes. These tests **define** that contract; nothing here is relaxed to
-/// make a missing feature pass.
+/// The assembler turns a [PropsModel] / [FunctionModel] into the JSON-Schema map
+/// a `ComponentApi.schema` / `ComponentSpec.schemaMap` holds, mirroring
+/// `a2ui_core` 0.7.0's `CommonSchemasV1` shapes. These tests **define** that
+/// contract; nothing here is relaxed to make a missing feature pass.
+///
+/// S2.3 renamed the surface (`SchemaEmitter` → `SchemaAssembler`) and made the
+/// assembler the single owner of the D16/D17/D18 merge rules; the `traits`
+/// parameter on `emit` / `emitWire` / `emitArgs` / `emitArgsWire` and the static
+/// `splitAllOf` are the new contract, pinned by the
+/// `D16 traits merge and conflicts`, `D17 the allOf convention` and
+/// `D18 the codec base wins` groups at the end of this file. Everything above
+/// them is the pre-S2.3 wire contract, unchanged.
 ///
 /// ## The API contract these tests assume
 ///
@@ -11,12 +19,13 @@
 /// the published barrel is sealed to the builder factory plus the annotation
 /// re-export. The barrel must provide:
 ///
-/// * `class SchemaEmitter` with a no-argument constructor and
-///   `Map<String, Object?> emit(PropsModel model)` — the returned map is the
+/// * `class SchemaAssembler` with a no-argument constructor and
+///   `Map<String, Object?> emit(PropsModel model, {Map<String, Object?>? traits})`
+///   — the returned map is the
 ///   component's **authored marker form** (`commonTypesRef`/`catalogDefRef`
 ///   markers, not `$ref`s), ready for `Schema.fromMap`. **Weight is emitted
 ///   by default**: every published SDK component carries the shared `weight`
-///   property, so the emitter appends it as the last property of every emitted
+///   property, so the assembler appends it as the last property of every emitted
 ///   map. There is no `includeWeight` flag.
 /// * `Map<String, Object?> emitWire(PropsModel model)` on the same instance —
 ///   the **unbundled wire form**: what `Catalog._unbundleMarkers` would
@@ -27,7 +36,7 @@
 ///   `catalogDefRef` markers (e.g. `{'Weight': {...}}`), or null when the last
 ///   `emit`/`emitWire` needed none (both reset it).
 /// * Component-level description: `PropsModel` must gain `String? description`
-///   sourced from `@A2uiGenComponent(description:)`; the emitter emits it as the
+///   sourced from `@A2uiGenComponent(description:)`; the assembler emits it as the
 ///   top-level `description` (between `type` and `properties`).
 ///
 /// Emission rules the fixtures below pin down:
@@ -39,9 +48,13 @@
 ///   and `'component'` is always the first name in `required`;
 /// * `required` lists `component` first, then the model's required fields in
 ///   declaration order;
-/// * `@A2uiGenProp(description:)` → the property's `description`;
-///   `@A2uiGenProp(defaultValue:)` → `default`; a field with neither emits
-///   neither key;
+/// * the field's **doc comment** → the property's `description` (D18: the
+///   annotation `description:` keyword is not read), and the parameter's
+///   **Dart default** → `default` (D18: the annotation `defaultValue:` is gone);
+///   a field with neither emits neither key;
+/// * `@A2uiGenProp(codec:)` → the codec's `schema` map is the field's wire base
+///   verbatim (D18: the flat `minimum:` / `minItems:` / `format:` / `type:`
+///   keys moved from the annotation into codecs);
 /// * a hand-written enum class field (`PropFieldKind.enumerated`, recognized
 ///   structurally) → `{'type': 'string', 'description': ..., 'enum': [...],
 ///   'default': ...}` with `field.enumWireValues` in declaration order;
@@ -88,10 +101,13 @@ library;
 
 import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_reader.dart';
-import 'package:a2uigen/src/schema_emitter.dart';
-import 'package:a2uigen/src/schema_introspect.dart' show ScalarType;
+import 'package:a2uigen/src/schema_assembler.dart';
+import 'package:a2uigen/src/common_schema.dart' show ScalarType;
+import 'package:a2uigen_annotation/annotations.dart'
+    show ActionContract, CallContract, FunctionSpec;
 import 'package:analyzer/dart/element/element.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:source_gen/source_gen.dart';
 
 import 'synthetic_library.dart';
 
@@ -129,12 +145,338 @@ enum AllowedCallers {
 }
 ''';
 
-/// Resolves a fixture host beside the canonical-URI annotation stand-ins with
-/// the `a2ui_core` enums declared in the host (see [_kCoreEnums]).
-Future<LibraryElement> _resolveHost(String hostSource, String hostUri) {
-  return resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefs(
-    hostSource,
-    hostUri: hostUri,
+// -----------------------------------------------------------------------------
+// The Step 2 canonical annotation stand-ins (local to this file)
+// -----------------------------------------------------------------------------
+
+/// The canonical `package:a2uigen_annotation/src/annotations.dart` stand-in in
+/// the **Step 2 carrier shape** every fixture below spells:
+///
+/// * one `@A2uiGenProp` per property; its ROLE rides a nested const carrier
+///   (`action:` / `call:` / `writable:` / `child:` / `children:`), never a second
+///   marker — the four role markers are gone from the recognized set;
+/// * `@A2uiGenProps(anyOf: ...)` — the class-level branch list sits on the props
+///   marker, not on a field `@A2uiGenProp`;
+/// * the flat `oneOf` / `anyOf` / `bindable` / `calls` / `contract` keys stay
+///   *declared* on `A2uiGenProp` only so the reader's migration rejections are
+///   reachable (a key the host cannot spell is an analyzer error the reader
+///   never sees). Nothing in the fixtures below uses them.
+///
+/// It lives here because the harness-owned stand-ins in `synthetic_library.dart`
+/// (`kCanonicalAnnotationStandInsWithoutCoreEnums`, which [_resolveHost] used)
+/// still declare the pre-Step 2 flat shape — an arg-less `A2uiGenProps`, no
+/// carriers, and the four role markers — so the spellings this step requires
+/// would not compile against them. Widening those shared stand-ins is
+/// `synthetic_library.dart`'s own migration; until then this file carries the
+/// shape it tests, exactly as `const_eval_test.dart` forks its own.
+///
+/// Like the stand-in it replaces, this file omits the two `a2ui_core` enums: the
+/// fixtures declare them in the host through [_kCoreEnums].
+///
+/// Two deliberate widenings, local to this file, keep every wire pin identical
+/// rather than re-pinning it:
+///
+/// * `A2uiGenProp` keeps the removed value keys (`description`, `defaultValue`,
+///   `minimum`, `minItems`, `format`, `type`) DECLARED only so the reader's
+///   migration rejections stay reachable (a key the host cannot spell is an
+///   analyzer error the reader never sees). Nothing below spells them on a field
+///   that emits: D18 re-sources them from the doc comment, the Dart default, and
+///   the new `codec:` carrier (whose `A2uiCodec` base is the [_kCodecStandIn]
+///   file).
+/// * the carriers' `oneOf` is `List<Object?>?` rather than the published
+///   `List<A2uiGenRef>?`, so the `openUrl.url` fixture keeps its mixed member
+///   list (a plain `{'type': 'string', 'format': 'uri'}` map beside the two
+///   `$ref` maps) and folds through the same passthrough arm. The typed
+///   `List<A2uiGenRef>` carrier spelling is pinned in `props_reader_test.dart`.
+const String _kStep2Annotations =
+    '''
+import 'package:a2uigen_annotation/src/codec.dart';
+
+$a2uiActionContractStandIn
+$a2uiCallContractStandIn
+/// The args-class marker. `anyOf` lives HERE (Step 2): the class-level branch
+/// list is read off the `@A2uiGenProps` marker, never off a field's
+/// `@A2uiGenProp`.
+class A2uiGenProps {
+  const A2uiGenProps({this.anyOf});
+
+  final List<Object?>? anyOf;
+}
+
+class A2uiGenProp {
+  // FLAT keys that stay: they describe the value, not the role.
+  final String? description;
+  final Object? defaultValue;
+  final bool? required;
+  final num? minimum;
+  final int? minItems;
+  final String? format;
+  final String? type;
+  final bool? validate;
+  // The role carriers (at most one per annotation).
+  final A2uiAction? action;
+  final A2uiCall? call;
+  final A2uiWritable? writable;
+  final A2uiChild? child;
+  final A2uiChildList? children;
+  // Spellable ONLY so the reader can reject them: `oneOf` belongs to a carrier,
+  // `bindable` is gated off (a2ui_core 0.10.0), `calls`/`contract` moved into
+  // `A2uiCall`, and `anyOf` moved to the args-class marker above.
+  final List<Object?>? oneOf;
+  final List<Object?>? anyOf;
+  final bool bindable;
+  final List<FunctionSpec>? calls;
+  final CallContract? contract;
+  // The D18 codec carrier: a const `A2uiCodec` value (declared in the sibling
+  // `src/codec.dart` stand-in) whose `schema` map is the field's wire base.
+  final A2uiCodec? codec;
+  const A2uiGenProp({
+    this.description,
+    this.defaultValue,
+    this.required,
+    this.minimum,
+    this.minItems,
+    this.format,
+    this.type,
+    this.validate,
+    this.action,
+    this.call,
+    this.writable,
+    this.child,
+    this.children,
+    this.oneOf,
+    this.anyOf,
+    this.bindable = false,
+    this.calls,
+    this.contract,
+    this.codec,
+  });
+}
+
+/// The action-role carrier: `@A2uiGenProp(action: A2uiAction(...))`. A const
+/// value, not an annotation.
+class A2uiAction {
+  const A2uiAction({this.contract, this.oneOf});
+
+  final ActionContract? contract;
+  final List<Object?>? oneOf;
+}
+
+/// The call-role carrier: `@A2uiGenProp(call: A2uiCall(...))`.
+class A2uiCall {
+  const A2uiCall({this.calls, this.contract, this.oneOf});
+
+  final List<FunctionSpec>? calls;
+  final CallContract? contract;
+  final List<Object?>? oneOf;
+}
+
+/// The writable-role carrier: `@A2uiGenProp(writable: A2uiWritable())`.
+class A2uiWritable {
+  const A2uiWritable();
+}
+
+/// The single-child carrier: `@A2uiGenProp(child: A2uiChild())`.
+class A2uiChild {
+  const A2uiChild();
+}
+
+/// The child-list carrier: `@A2uiGenProp(children: A2uiChildList(minItems: 1))`.
+class A2uiChildList {
+  const A2uiChildList({this.minItems});
+
+  final int? minItems;
+}
+
+class A2uiGenComponent {
+  final String name;
+  final String? description;
+  final List<String>? allowedParents;
+  final List<String>? allowedChildren;
+  final bool? validate;
+  const A2uiGenComponent(
+    this.name, {
+    this.description,
+    this.allowedParents,
+    this.allowedChildren,
+    this.validate,
+  });
+}
+
+class A2uiGenFunction {
+  final String name;
+  final A2uiReturnType? returnType;
+  final String? description;
+  final AllowedCallers? allowedCallers;
+  final bool? requiresUserActivation;
+  const A2uiGenFunction(
+    this.name, {
+    this.returnType,
+    this.description,
+    this.allowedCallers,
+    this.requiresUserActivation,
+  });
+}
+
+class A2uiGenCatalog {
+  final String id;
+  final String instructions;
+  final List<ComponentSpec> components;
+  final List<FunctionSpec> functions;
+  final String? title;
+  final String? description;
+  final String? protocolVersion;
+  const A2uiGenCatalog({
+    required this.id,
+    required this.instructions,
+    required this.components,
+    this.functions = const [],
+    this.title,
+    this.description,
+    this.protocolVersion,
+  });
+}
+
+class A2uiGenRef {
+  final String _ref;
+  const A2uiGenRef.def(this._ref);
+  static const A2uiGenRef dataBinding = A2uiGenRef.def(
+    'common_types.json#/\$defs/DataBinding',
+  );
+  static const A2uiGenRef functionCall = A2uiGenRef.def(
+    'common_types.json#/\$defs/FunctionCall',
+  );
+}
+
+class ComponentSpec {
+  const ComponentSpec(
+    this.name,
+    this.schemaMap, {
+    this.allowedParents,
+    this.allowedChildren,
+  });
+
+  final String name;
+  final Map<String, Object?> schemaMap;
+  final List<String>? allowedParents;
+  final List<String>? allowedChildren;
+}
+
+class FunctionSpec {
+  const FunctionSpec(
+    this.name,
+    this.argumentSchemaMap, {
+    this.returnType,
+    this.description,
+    this.allowedCallers,
+    this.requiresUserActivation,
+  });
+
+  final String name;
+  final Map<String, Object?> argumentSchemaMap;
+  final A2uiReturnType? returnType;
+  final String? description;
+  final AllowedCallers? allowedCallers;
+  final bool? requiresUserActivation;
+}
+''';
+
+/// The canonical URI of the `A2uiCodec` base class — the URL
+/// `annotation_checkers.dart`'s `a2uiCodecChecker` pins
+/// (`package:a2uigen_annotation/src/codec.dart#A2uiCodec`).
+const String kA2uiCodecCanonicalUri =
+    'package:a2uigen_annotation/src/codec.dart';
+
+/// The `src/codec.dart` stand-in: the `A2uiCodec` base the codec reader resolves
+/// the supertype against (`_a2uiCodecSupertype`). A codec class declared in a
+/// fixture host that extends this base resolves as a `userLeaf`, so its
+/// `schema` must be a final field set by a const constructor — the shape the
+/// fixtures below spell. The decode/encode half of the published contract is
+/// runtime-only and never read by the generator, so it is omitted here.
+const String _kCodecStandIn = '''
+abstract base class A2uiCodec<T> {
+  const A2uiCodec();
+
+  Map<String, Object?> get schema;
+}
+''';
+
+/// [_kStep2Annotations] with the `A2uiGenProp` constructor made **non-`const`** —
+/// the AST-route trigger `resolveAstFoldPropsHost` reaches for, restated on the
+/// Step 2 shape: the annotation element still resolves and the canonical-URI
+/// checker still matches, but `computeConstantValue()` is null, so every argument
+/// (including a nested carrier) has to be folded off the declaration AST.
+final String _kStep2AnnotationsAstRoute = _kStep2Annotations.replaceFirst(
+  '  const A2uiGenProp({',
+  '  A2uiGenProp({',
+);
+
+/// The barrel for [_kStep2Annotations]: the surviving annotations, the five
+/// carriers, both contracts, the spec carriers and the refs. The shared
+/// `kCanonicalAnnotationBarrelWithoutCoreEnums` cannot be reused: its `show` list
+/// predates the carriers and names none of `A2uiAction` / `A2uiCall` /
+/// `A2uiWritable` / `A2uiChild` / `A2uiChildList`, so a fixture could not spell a
+/// carrier. The four removed markers are deliberately ABSENT — this step's
+/// fixtures never spell them, and their migration diagnostic is pinned in
+/// `props_reader_test.dart`.
+const String _kStep2Barrel = '''
+export 'src/a2ui_node.dart' show A2uiGenNode;
+export 'src/annotations.dart'
+    show
+        ActionContract,
+        A2uiAction,
+        A2uiCall,
+        A2uiChild,
+        A2uiChildList,
+        A2uiGenCatalog,
+        A2uiGenComponent,
+        A2uiGenFunction,
+        A2uiGenProp,
+        A2uiGenProps,
+        A2uiGenRef,
+        A2uiWritable,
+        CallContract,
+        ComponentSpec,
+        FunctionSpec;
+export 'src/codec.dart' show A2uiCodec;
+''';
+
+/// Resolves a fixture host beside the Step 2 canonical-URI stand-ins, with the
+/// `a2ui_core` enums declared in the host (see [_kCoreEnums]) and the ref shells
+/// registered under the trusted `package:a2ui_core` URI.
+///
+/// The layout is the one
+/// `resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefs` builds — only
+/// the annotations file and its barrel differ.
+///
+/// [astRoute] swaps in [_kStep2AnnotationsAstRoute] so every `@A2uiGenProp`
+/// constant is uncomputable and the reader must take its declaration-AST
+/// fallback (the route `resolveAstFoldPropsHost` pins, restated for Step 2).
+Future<LibraryElement> _resolveHost(
+  String hostSource,
+  String hostUri, {
+  bool astRoute = false,
+}) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        astRoute ? _kStep2AnnotationsAstRoute : _kStep2Annotations,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        _kStep2Barrel,
+      ),
+      const SyntheticFile(kA2uiCodecCanonicalUri, _kCodecStandIn),
+      const SyntheticFile(kA2uiCoreUri, kA2uiCoreRefStandIns),
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
   );
 }
 
@@ -144,15 +486,43 @@ Future<LibraryElement> _resolveHost(String hostSource, String hostUri) {
 /// [extraFiles] lets a fixture declare the carrier classes in **their own
 /// library** (and part files) — the layout the Step 3 aliased-spec fixture needs
 /// to look like real generated code.
+///
+/// [astRoute] swaps in [_kStep2AnnotationsAstRoute] (an uncomputable
+/// `@A2uiGenProp` constant) and registers the shared `$`-base shells under the
+/// trusted core URI as well — the layout `resolveAstFoldPropsHost` builds,
+/// restated for the Step 2 carrier surface.
 Future<LibraryElement> _resolveArgsHost(
   String hostSource,
   String hostUri, {
   List<SyntheticFile> extraFiles = const <SyntheticFile>[],
+  bool astRoute = false,
 }) {
-  return resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefsAndObjectCarrier(
-    hostSource,
-    hostUri: hostUri,
-    extraFiles: extraFiles,
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        astRoute ? _kStep2AnnotationsAstRoute : _kStep2Annotations,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        _kStep2Barrel,
+      ),
+      const SyntheticFile(kA2uiCodecCanonicalUri, _kCodecStandIn),
+      SyntheticFile(
+        kA2uiCoreUri,
+        astRoute
+            ? '$kA2uiCoreRefStandIns\n$a2uiBaseStandIns\n$kA2uiCoreObjectCarrierStandIn'
+            : '$kA2uiCoreRefStandIns\n$kA2uiCoreObjectCarrierStandIn',
+      ),
+      ...extraFiles,
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
   );
 }
 
@@ -199,7 +569,8 @@ abstract class \$EnumComponent extends ComponentImplementation {}
 abstract class \$RefComponent extends ComponentImplementation {}
 abstract class \$EventActionComponent extends ComponentImplementation {}
 abstract class \$NestedComponent extends ComponentImplementation {}
-abstract class \$BindableNestedComponent extends ComponentImplementation {}
+abstract class \$BindableTrueComponent extends ComponentImplementation {}
+abstract class \$BindableFalseComponent extends ComponentImplementation {}
 abstract class \$DefaultsComponent extends ComponentImplementation {}
 
 abstract class \$StructuralFunction extends FunctionImplementation {}
@@ -372,16 +743,11 @@ $_kSdkStandIns
 $_kTextVariantEnum
 @A2uiGenProps()
 abstract class TextProps({
-  @A2uiGenProp(
-    description:
-        'The text content to display. While simple Markdown formatting is supported (i.e. without HTML, images, or links), utilizing dedicated UI components is generally preferred for a richer and more structured presentation.',
-  )
+  /// The text content to display. While simple Markdown formatting is supported (i.e. without HTML, images, or links), utilizing dedicated UI components is generally preferred for a richer and more structured presentation.
+  @A2uiGenProp()
   required final String? text,
-  @A2uiGenProp(
-    description: 'A hint for the base text style.',
-    defaultValue: 'body',
-  )
-  final TextVariant? variant,
+  /// A hint for the base text style.
+  final TextVariant? variant = TextVariant.body,
 });
 @A2uiGenComponent('Text', allowedChildren: [])
 class TextComponent extends \$TextComponent {
@@ -403,24 +769,14 @@ $_kMainAxisAlignmentEnum
 $_kCrossAxisAlignmentEnum
 @A2uiGenProps()
 abstract class ColumnProps({
-  @A2uiGenProp(
-    description:
-        'Defines the children. Use an array of strings for a fixed set of children, or a template object to generate children from a data list. Children cannot be defined inline, they must be referred to by ID.',
+  /// Defines the children. Use an array of strings for a fixed set of children, or a template object to generate children from a data list. Children cannot be defined inline, they must be referred to by ID.
+  @A2uiGenProp(children: A2uiChildList(),
   )
-  @A2uiGenChildList()
   required final List<A2uiGenNodeRef>? children,
-  @A2uiGenProp(
-    description:
-        "Defines the arrangement of children along the main axis (vertically). Use 'spaceBetween' to push items to the edges (e.g. header at top, footer at bottom), or 'start'/'end'/'center' to pack them together.",
-    defaultValue: 'start',
-  )
-  final MainAxisAlignment? justify,
-  @A2uiGenProp(
-    description:
-        "Defines the alignment of children along the cross axis (horizontally). This is similar to the CSS 'align-items' property.",
-    defaultValue: 'stretch',
-  )
-  final CrossAxisAlignment? align,
+  /// Defines the arrangement of children along the main axis (vertically). Use 'spaceBetween' to push items to the edges (e.g. header at top, footer at bottom), or 'start'/'end'/'center' to pack them together.
+  final MainAxisAlignment? justify = MainAxisAlignment.start,
+  /// Defines the alignment of children along the cross axis (horizontally). This is similar to the CSS 'align-items' property.
+  final CrossAxisAlignment? align = CrossAxisAlignment.stretch,
 });
 @A2uiGenComponent(
   'Column',
@@ -447,12 +803,11 @@ $_kCoreEnums
 $_kSdkStandIns
 @A2uiGenProps()
 abstract class CheckBoxProps({
-  @A2uiGenProp(description: 'The text to display next to the checkbox.')
+  /// The text to display next to the checkbox.
+  @A2uiGenProp()
   required final String? label,
-  @A2uiGenWritable()
-  @A2uiGenProp(
-    description:
-        'The current state of the checkbox (true for checked, false for unchecked).',
+  /// The current state of the checkbox (true for checked, false for unchecked).
+  @A2uiGenProp(writable: A2uiWritable(),
   )
   required bool? value,
 });
@@ -479,13 +834,17 @@ $_kTextAlignEnum
 $_kFiveEnum
 @A2uiGenProps()
 abstract class ScalarProps({
-  @A2uiGenProp(description: 'A string')
+  /// A string
+  @A2uiGenProp()
   required final String? text,
-  @A2uiGenProp(description: 'A number')
+  /// A number
+  @A2uiGenProp()
   required final double? ratio,
-  @A2uiGenProp(description: 'A flag')
+  /// A flag
+  @A2uiGenProp()
   required final bool? enabled,
-  @A2uiGenProp(description: 'Tags')
+  /// Tags
+  @A2uiGenProp()
   required final List<String> tags,
 });
 @A2uiGenComponent('Scalar', allowedChildren: [])
@@ -497,14 +856,14 @@ class ScalarComponent extends \$ScalarComponent {
 }
 @A2uiGenProps()
 abstract class WritableProps({
-  @A2uiGenWritable()
-  @A2uiGenProp(description: 'Two-way string')
+  /// Two-way string
+  @A2uiGenProp(writable: A2uiWritable())
   String? query,
-  @A2uiGenWritable()
-  @A2uiGenProp(description: 'Two-way number')
+  /// Two-way number
+  @A2uiGenProp(writable: A2uiWritable())
   double? amount,
-  @A2uiGenWritable()
-  @A2uiGenProp(description: 'Two-way flag')
+  /// Two-way flag
+  @A2uiGenProp(writable: A2uiWritable())
   bool? agreed,
 });
 @A2uiGenComponent('Writable', allowedChildren: [])
@@ -519,8 +878,8 @@ class WritableComponent extends \$WritableComponent {
 }
 @A2uiGenProps()
 abstract class EnumProps({
-  @A2uiGenProp(description: 'How to align', defaultValue: 'right')
-  final TextAlign? align,
+  /// How to align
+  final TextAlign? align = TextAlign.right,
   final FiveChoice? five,
 });
 @A2uiGenComponent('Enum', allowedChildren: [])
@@ -532,14 +891,14 @@ class EnumComponent extends \$EnumComponent {
 }
 @A2uiGenProps()
 abstract class RefProps({
-  @A2uiGenProp(description: 'The single child')
-  @A2uiGenChild()
+  /// The single child
+  @A2uiGenProp(child: A2uiChild())
   final A2uiGenNodeRef? body,
-  @A2uiGenProp(description: 'The children')
-  @A2uiGenChildList()
+  /// The children
+  @A2uiGenProp(children: A2uiChildList())
   final List<A2uiGenNodeRef>? items,
-  @A2uiGenProp(description: 'What to do')
-  @A2uiGenAction()
+  /// What to do
+  @A2uiGenProp(action: A2uiAction())
   final A2uiGenActionRef? onPress,
 });
 @A2uiGenComponent('Ref')
@@ -555,9 +914,11 @@ class RefComponent extends \$RefComponent {
 }
 @A2uiGenProps()
 abstract class NestedProps({
-  @A2uiGenProp(description: 'The header row')
+  /// The header row
+  @A2uiGenProp()
   final HeaderProps? header,
-  @A2uiGenProp(description: 'The tabs')
+  /// The tabs
+  @A2uiGenProp()
   final List<HeaderProps>? tabs,
 });
 @A2uiGenComponent('Nested', allowedChildren: [])
@@ -569,23 +930,18 @@ class NestedComponent extends \$NestedComponent {
 }
 @A2uiGenProps()
 abstract class HeaderProps({
-  @A2uiGenProp(description: 'The title')
+  /// The title
+  @A2uiGenProp()
   required final String? title,
-  @A2uiGenProp(defaultValue: 1)
-  final int? span,
+  final int? span = 1,
 });
 @A2uiGenProps()
 abstract class DefaultsProps({
-  @A2uiGenProp(defaultValue: 'body')
-  final String? variant,
-  @A2uiGenProp(defaultValue: 3)
-  final int? count,
-  @A2uiGenProp(defaultValue: 1.5)
-  final double? ratio,
-  @A2uiGenProp(defaultValue: false)
-  final bool? striped,
-  @A2uiGenProp(defaultValue: <String>['a', 'b'])
-  final List<String>? tags,
+  final String? variant = 'body',
+  final int? count = 3,
+  final double? ratio = 1.5,
+  final bool? striped = false,
+  final List<String>? tags = <String>['a', 'b'],
 });
 @A2uiGenComponent('Defaults', allowedChildren: [])
 class DefaultsComponent extends \$DefaultsComponent {
@@ -597,21 +953,41 @@ class DefaultsComponent extends \$DefaultsComponent {
     DefaultsProps props,
   ) => throw UnimplementedError();
 }
+// The §4 GATE fixture: `bindable` is not part of the new surface (a2ui_core
+// 0.10.0 does not shape-recurse whole-value unions), so BOTH spellings are a
+// build error. The key stays spellable on the stand-in `A2uiGenProp` only so the
+// rejection message is reachable — a key the host cannot spell is an analyzer
+// error the reader never sees.
 @A2uiGenProps()
-abstract class BindableNestedProps({
-  @A2uiGenProp(description: 'The header row', bindable: true)
+abstract class BindableTrueProps({
+  /// The header row
+  @A2uiGenProp(bindable: true)
   final HeaderProps? header,
-  @A2uiGenProp(description: 'The tabs', bindable: true)
-  final List<HeaderProps>? tabs,
 });
-@A2uiGenComponent('BindableNested', allowedChildren: [])
-class BindableNestedComponent extends \$BindableNestedComponent {
-  const BindableNestedComponent();
+@A2uiGenComponent('BindableTrue', allowedChildren: [])
+class BindableTrueComponent extends \$BindableTrueComponent {
+  const BindableTrueComponent();
 
   static Widget build(
     BuildContext context,
     A2uiGenNode node,
-    BindableNestedProps props,
+    BindableTrueProps props,
+  ) => throw UnimplementedError();
+}
+@A2uiGenProps()
+abstract class BindableFalseProps({
+  /// The tabs
+  @A2uiGenProp(bindable: false)
+  final List<HeaderProps>? tabs,
+});
+@A2uiGenComponent('BindableFalse', allowedChildren: [])
+class BindableFalseComponent extends \$BindableFalseComponent {
+  const BindableFalseComponent();
+
+  static Widget build(
+    BuildContext context,
+    A2uiGenNode node,
+    BindableFalseProps props,
   ) => throw UnimplementedError();
 }
 ''';
@@ -619,7 +995,7 @@ class BindableNestedComponent extends \$BindableNestedComponent {
 /// The `emitArgs` fixtures: args classes read through
 /// `PropsReader.readFunction` (the same `_readField` classifier as the
 /// component fixtures above), plus the `@A2uiGenProp` passthrough shapes the
-/// function schemas need and the component emitter never emits.
+/// function schemas need and the component assembler never emits.
 ///
 /// ## The assumptions these fixtures pin for the code writer
 ///
@@ -650,28 +1026,34 @@ $_kTextAlignEnum
 // compares emitArgs against emit property by property.
 @A2uiGenProps()
 abstract class StructuralArgs({
-  @A2uiGenProp(description: 'A string')
+  /// A string
+  @A2uiGenProp()
   required final String? text,
-  @A2uiGenProp(description: 'A number')
+  /// A number
+  @A2uiGenProp()
   required final double? ratio,
-  @A2uiGenProp(description: 'A flag')
+  /// A flag
+  @A2uiGenProp()
   required final bool? enabled,
-  @A2uiGenProp(description: 'Tags')
+  /// Tags
+  @A2uiGenProp()
   required final List<String> tags,
-  @A2uiGenProp(description: 'How to align', defaultValue: 'right')
-  final TextAlign? align,
-  @A2uiGenProp(description: 'The header row')
+  /// How to align
+  final TextAlign? align = TextAlign.right,
+  /// The header row
+  @A2uiGenProp()
   final HeaderProps? header,
-  @A2uiGenProp(description: 'The tabs')
+  /// The tabs
+  @A2uiGenProp()
   final List<HeaderProps>? tabs,
-  @A2uiGenWritable()
-  @A2uiGenProp(description: 'Two-way string')
+  /// Two-way string
+  @A2uiGenProp(writable: A2uiWritable())
   String? query,
-  @A2uiGenProp(description: 'The single child')
-  @A2uiGenChild()
+  /// The single child
+  @A2uiGenProp(child: A2uiChild())
   final A2uiGenNodeRef? body,
-  @A2uiGenProp(description: 'What to do')
-  @A2uiGenAction()
+  /// What to do
+  @A2uiGenProp(action: A2uiAction())
   final A2uiGenActionRef? onPress,
 });
 @A2uiGenFunction('structural', returnType: A2uiReturnType.string,
@@ -687,9 +1069,11 @@ class StructuralFunction extends \$StructuralFunction {
 // (a component's would carry at least `component`).
 @A2uiGenProps()
 abstract class NoRequiredArgs({
-  @A2uiGenProp(description: 'Optional one')
+  /// Optional one
+  @A2uiGenProp()
   final String? one,
-  @A2uiGenProp(description: 'Optional two')
+  /// Optional two
+  @A2uiGenProp()
   final double? two,
 });
 
@@ -700,10 +1084,10 @@ abstract class NoRequiredArgs({
 // type a fixture references must be declared here.
 @A2uiGenProps()
 abstract class HeaderProps({
-  @A2uiGenProp(description: 'The title')
+  /// The title
+  @A2uiGenProp()
   required final String? title,
-  @A2uiGenProp(defaultValue: 1)
-  final int? span,
+  final int? span = 1,
 });
 @A2uiGenFunction('noRequired')
 class NoRequiredFunction extends \$NoRequiredFunction {
@@ -713,7 +1097,7 @@ class NoRequiredFunction extends \$NoRequiredFunction {
       throw UnimplementedError();
 }
 
-// The passthrough fixture: every function-specific key the component emitter
+// The passthrough fixture: every function-specific key the component assembler
 // never emits (see the per-field citations beside each fixture).
 
 // The Dart default that lets the non-nullable `Object` DynamicValue carrier
@@ -724,31 +1108,72 @@ class NoRequiredFunction extends \$NoRequiredFunction {
 // dynamicValue kind, so the golden stays verbatim.
 const Object _kDateValueDefault = Object();
 
+// The D18 codec carriers for the keys that no longer spell flat on the
+// annotation: `MinCodec.schema` is the published `required.min` shape
+// (integer + minimum 0) and `TwoBoolListCodec.schema` the published
+// `and.values` shape (array + DynamicBoolean items + minItems 2). Each
+// `schema` is a final field set by a const constructor — the D13 shape the
+// reader requires of a user-leaf codec (these classes live in the host).
+final class MinCodec extends A2uiCodec<int> {
+  const MinCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{
+    'type': 'integer',
+    'minimum': 0,
+  };
+}
+
+final class TwoBoolListCodec extends A2uiCodec<List<bool>> {
+  const TwoBoolListCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{
+    'type': 'array',
+    // The dollar-key and dollar-defs text is split with the adjacent-literal
+    // trick (see [_kOneOfUrlMembers]): a bare dollar sign inside this
+    // interpolated fixture literal would re-read as an interpolation of the
+    // TEST file, not the host.
+    'items': <String, Object?>{
+      'commonTypesRef': r'common_types.json#/\$defs/DynamicBoolean',
+    },
+    'minItems': 2,
+  };
+}
+
 @A2uiGenProps()
 abstract class PassthroughArgs({
   // required's `value`: untyped/any — the bare {description} map.
-  @A2uiGenProp(description: 'The value to check')
+  /// The value to check
+  @A2uiGenProp()
   final Object? value,
-  // length's `min`/`max`: integer + minimum.
-  @A2uiGenProp(description: 'The minimum length', minimum: 0)
+  // length's `min`: integer + minimum — now the codec's schema verbatim.
+  /// The minimum length
+  @A2uiGenProp(codec: MinCodec())
   final int? min,
-  // and/or's `values`: array of DynamicBoolean items with minItems: 2.
-  @A2uiGenProp(
-    description: 'The values to combine',
-    minItems: 2,
-  )
+  // and/or's `values`: array of DynamicBoolean items with minItems: 2 — the
+  // codec carries the whole array shape.
+  /// The values to combine
+  @A2uiGenProp(codec: TwoBoolListCodec())
   required final List<bool> values,
   // openUrl's `url`: oneOf of a format:uri string, a DataBinding ref, and a
   // FunctionCall ref — the member maps sit inside the property map. The
   // member list is spliced from _kOneOfUrlMembers (the dollar keys cannot be
   // typed literally inside a const-interpolated fixture).
-  @A2uiGenProp(
-    description: 'The URL to open',
-    oneOf: <Object?>$_kOneOfUrlMembers,
+  //
+  // Step 2 leaves a branch list nowhere but a carrier, and the CALL carrier is
+  // the only one that keeps this fixture's pin: the action carrier's field must
+  // name an action ref (prop_classifier's `_isActionRef`), which would re-classify
+  // the `Object?` field, while the call carrier leaves the field type
+  // unconstrained — so `url` stays the `any` kind and the member list still
+  // reaches the property verbatim.
+  /// The URL to open
+  @A2uiGenProp(call: A2uiCall(oneOf: <Object?>$_kOneOfUrlMembers),
   )
   required final Object? url,
   // formatDate's `value`: the DynamicValue union.
-  @A2uiGenProp(description: 'The date value', required: true)
+  /// The date value
+  @A2uiGenProp(required: true)
   final Object dateValue = _kDateValueDefault,
 });
 @A2uiGenFunction('passthrough')
@@ -759,20 +1184,23 @@ class PassthroughFunction extends \$PassthroughFunction {
 }
 
 // The top-level anyOf required-branch escape hatch (length's two branches):
-// declared on the args class itself, not a field.
-@A2uiGenProps()
-@A2uiGenProp(
+// declared on the args class itself, not a field — Step 2 moved it from a
+// class-level `@A2uiGenProp(anyOf:)` to the `@A2uiGenProps` marker.
+@A2uiGenProps(
   anyOf: <Object?>[
     <String, Object?>{'required': <Object?>['min']},
     <String, Object?>{'required': <Object?>['max']},
   ],
 )
 abstract class LengthArgs({
-  @A2uiGenProp(description: 'The value to validate')
+  /// The value to validate
+  @A2uiGenProp()
   required final String? value,
-  @A2uiGenProp(description: 'The minimum length', minimum: 0)
+  /// The minimum length
+  @A2uiGenProp(codec: MinCodec())
   final int? min,
-  @A2uiGenProp(description: 'The maximum length', minimum: 0)
+  /// The maximum length
+  @A2uiGenProp(codec: MinCodec())
   final int? max,
 });
 @A2uiGenFunction('length', returnType: A2uiReturnType.validationResult,
@@ -795,28 +1223,50 @@ class LengthFunction extends \$LengthFunction {
 ///   [_kGreetArgsEntries]).
 ///   `GreetFunction.spec` is the hand-written stand-in for the
 ///   `static const FunctionSpec spec` `CodeEmitter._emitFunctionImpl` generates
-///   for a function base, whose map literal comes from `SchemaEmitter.emitArgs`;
-///   the test "the fixture's spec is the emitter's own args schema" checks the
+///   for a function base, whose map literal comes from `SchemaAssembler.emitArgs`;
+///   the test "the fixture's spec is the assembler's own args schema" checks the
 ///   two stay equal, so the def's `args` member is pinned exactly.
 /// * `CommandComponent.command` — the `Object?` carrier (the `any` kind: the
 ///   annotation, not the Dart type, decides the wire shape) annotated
-///   `calls: <FunctionSpec>[GreetFunction.spec]` plus
-///   `contract: CallContract.callOnly`.
-/// * `PlainCommandComponent.command` — the same carrier with NO `calls:` /
-///   `contract:`: the no-regression pin (it keeps the bare `any` shape).
+///   `call: A2uiCall(calls: [GreetFunction.spec], contract:
+///   CallContract.callOnly)`.
+/// * `PlainCommandComponent.command` — the same carrier with NO `call:`
+///   carrier: the no-regression pin (it keeps the bare `any` shape).
 const String _kCallWhitelistSource =
     '''
 $_kCoreEnums
 $_kSdkStandIns
 
+// The D18 codec carriers for the two plain-scalar args (see
+// [_kGreetArgsEntries]): each `schema` is a final field set by a const
+// constructor, the D13 shape a user-leaf codec requires.
+final class MinCodec extends A2uiCodec<int> {
+  const MinCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{
+    'type': 'integer',
+    'minimum': 0,
+  };
+}
+
+final class PlainStringCodec extends A2uiCodec<String> {
+  const PlainStringCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{'type': 'string'};
+}
+
 @A2uiGenProps()
 abstract class GreetArgs({
-  // The plain-scalar spellings (the published `length.min` and `regex.pattern`
+  // The codec spellings (the published `length.min` and `regex.pattern`
   // shapes): the args schema carries no commonTypesRef marker, so the authored
   // and wire forms coincide and the def's `args` pin is unambiguous.
-  @A2uiGenProp(description: 'How many times to greet', minimum: 0)
+  /// How many times to greet
+  @A2uiGenProp(codec: MinCodec())
   required final int? times,
-  @A2uiGenProp(description: 'The greeting to use', format: 'string')
+  /// The greeting to use
+  @A2uiGenProp(codec: PlainStringCodec())
   final String? greeting,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string,
@@ -842,10 +1292,12 @@ $_kGreetArgsEntries
 
 @A2uiGenProps()
 abstract class CommandProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: <FunctionSpec>[GreetFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: [GreetFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
 });
@@ -862,7 +1314,8 @@ class CommandComponent extends \$CommandComponent {
 
 @A2uiGenProps()
 abstract class PlainCommandProps({
-  @A2uiGenProp(description: 'The command') final Object? command,
+  /// The command
+  @A2uiGenProp() final Object? command,
 });
 @A2uiGenComponent('PlainCommand', allowedChildren: [])
 class PlainCommandComponent extends \$PlainCommandComponent {
@@ -881,15 +1334,15 @@ class PlainCommandComponent extends \$PlainCommandComponent {
 /// survives into the fixture source verbatim (an interpolated `'''` literal
 /// would re-read every `$` as an interpolation).
 ///
-/// Both args are the plain-scalar spellings (`minimum:` on an `int`,
-/// `format: 'string'` on a `String` — the published `length.min` and
-/// `regex.pattern` shapes), so the map carries no `commonTypesRef` marker: the
+/// Both args are plain-scalar **codec** spellings (`MinCodec` /
+/// `PlainStringCodec` — the published `length.min` and `regex.pattern` shapes),
+/// so the map carries no `commonTypesRef` marker: the
 /// authored marker form and the wire form coincide. That keeps this step's
 /// `args` pin unambiguous while the marker-unbundling question for a def's
 /// args (which `catalog_json_export` merges into `$defs` verbatim) stays a
 /// later step's. The literal otherwise matches what
 /// `CodeEmitter._emitFunctionImpl` writes — whose map comes from
-/// `SchemaEmitter.emitArgs` — and the test "the fixture's spec is the emitter's
+/// `SchemaAssembler.emitArgs` — and the test "the fixture's spec is the assembler's
 /// own args schema" checks the two stay equal.
 const String _kGreetArgsEntries = r'''
         'times': <String, Object?>{
@@ -910,7 +1363,8 @@ const String _kGreetArgsEntries = r'''
 /// impl class. It emits `static const FunctionSpec spec = $<Pascal>Function.spec;`
 /// in the impl class and the `FunctionSpec(...)` construction on the generated
 /// `$`-base (the map literal lives in the generated part). So every real
-/// `calls: <FunctionSpec>[Foo.spec]` names an ALIAS field whose initializer is
+/// `call: A2uiCall(calls: <FunctionSpec>[Foo.spec])` names an ALIAS field whose
+/// initializer is
 /// a `PrefixedIdentifier` to another class's const — never a direct
 /// `FunctionSpec(...)` creation. The existing fixtures spell the direct
 /// construction, which is why they stayed green while the example's emitted
@@ -923,8 +1377,8 @@ const String _kGreetArgsEntries = r'''
 ///   It must fold to the SAME `name` / `argumentSchemaMap`; nothing here reads
 ///   the declaring class, so the alias is transparent to the whitelist.
 /// * `AliasedCommandComponent.command` — the `Object?` carrier annotated
-///   `calls: <FunctionSpec>[AliasedGreetFunction.spec]` + `contract:
-///   CallContract.callOnly`: must emit the `catalogDefRef` whitelist marker, and
+///   `call: A2uiCall(calls: [AliasedGreetFunction.spec],
+///   contract: CallContract.callOnly)`: must emit the `catalogDefRef` marker, and
 ///   NOT the bare `{description}` any shape.
 ///
 /// The args class is the same `GreetArgs` spelling as
@@ -942,10 +1396,12 @@ $_kSdkStandIns
 // the regression case.
 @A2uiGenProps()
 abstract class AliasedCommandProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: <FunctionSpec>[AliasedGreetFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: [AliasedGreetFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
 });
@@ -965,10 +1421,12 @@ class AliasedCommandComponent extends \$AliasedCommandComponent {
 // is not one-level-only.
 @A2uiGenProps()
 abstract class ChainedCommandProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: <FunctionSpec>[ChainedGreetFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: <FunctionSpec>[ChainedGreetFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
 });
@@ -1019,7 +1477,8 @@ class ChainedGreetFunction extends \$ChainedGreetFunction {
 /// The `part` file of [_kAliasedGreetLibrary]: the generated `$`-base stand-in,
 /// which carries the DIRECT `FunctionSpec` construction — the shape
 /// `CodeEmitter._emitFunctionBase` writes into `<file>.a2ui.g.dart`.
-const String _kAliasedGreetPart = '''
+const String _kAliasedGreetPart =
+    '''
 part of 'greet_function.dart';
 
 abstract class \$AliasedGreetFunction {
@@ -1070,12 +1529,11 @@ const String _kAliasedGreetArgsEntries = r'''
 /// whose `@A2uiGenProp` constant the reader cannot compute.
 ///
 /// The trigger is the **non-`const` `A2uiGenProp` constructor** of
-/// `kCanonicalAnnotationStandInsUnresolvablePropConst` (see
-/// `resolveAstFoldPropsHost`): the annotation element resolves and the canonical
-/// URI checker matches, but `computeConstantValue()` is null — the one
-/// legitimate AST-fold trigger this harness can produce. (`validate:` with a
-/// non-const variable is NOT a route in: `validateFlag` fails the build outright
-/// rather than falling back.)
+/// [_kStep2AnnotationsAstRoute] (see [_resolveArgsHost]'s `astRoute`): the
+/// annotation element resolves and the canonical URI checker matches, but
+/// `computeConstantValue()` is null — the one legitimate AST-fold trigger this
+/// harness can produce. (`validate:` with a non-const variable is NOT a route
+/// in: `validateFlag` fails the build outright rather than falling back.)
 const String _kAstFoldWhitelistSource =
     '''
 import 'package:my_app/lib/greet_function.dart';
@@ -1085,10 +1543,12 @@ $_kSdkStandIns
 
 @A2uiGenProps()
 abstract class AstWhitelistProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: <FunctionSpec>[AliasedGreetFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: [AliasedGreetFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
 });
@@ -1112,12 +1572,13 @@ const Map<String, Object?> kExpectedAstGreetArgsSchema =
 /// The `ActionContract.eventOnly` fixture (Step 2 of the whitelist prop
 /// contract, item 3 — the **separate action axis**):
 ///
-/// * `EventActionComponent.onPress` — `@A2uiGenAction(contract:
-///   ActionContract.eventOnly)` on an `A2uiGenActionRef?`: the Action schema
-///   must carry ONLY the event branch (no functionCall branch).
-/// * `EventActionComponent.onTap` — the same marker with NO `contract:`: the
+/// * `EventActionComponent.onPress` — `@A2uiGenProp(action:
+///   A2uiAction(contract: ActionContract.eventOnly))` on an
+///   `A2uiGenActionRef?`: the Action schema must carry ONLY the event branch (no
+///   functionCall branch).
+/// * `EventActionComponent.onTap` — the carrier with NO `contract:`: the
 ///   no-regression pin (the published two-branch Action union, unchanged).
-/// * `EventActionComponent.onLongPress` — `@A2uiGenAction(contract:
+/// * `EventActionComponent.onLongPress` — `action: A2uiAction(contract:
 ///   ActionContract.any)`: the explicit spelling of the default, so the test
 ///   pins that `any` is the current behaviour rather than an accident of the
 ///   null branch.
@@ -1131,16 +1592,22 @@ $_kSdkStandIns
 
 @A2uiGenProps()
 abstract class EventActionProps({
-  @A2uiGenProp(description: 'Event only')
-  @A2uiGenAction(contract: ActionContract.eventOnly)
+  /// Event only
+  @A2uiGenProp(action: A2uiAction(contract: ActionContract.eventOnly),
+  )
   final A2uiGenActionRef? onPress,
-  @A2uiGenProp(description: 'What to do')
-  @A2uiGenAction()
+  /// What to do
+  @A2uiGenProp(action: A2uiAction())
   final A2uiGenActionRef? onTap,
-  @A2uiGenProp(description: 'Explicitly both branches')
-  @A2uiGenAction(contract: ActionContract.any)
+  /// Explicitly both branches
+  @A2uiGenProp(action: A2uiAction(contract: ActionContract.any),
+  )
   final A2uiGenActionRef? onLongPress,
 });
+/// The three action props sit on a component with **no child property**, so
+/// section 3 reads the omitted `allowedChildren:` as a leaf and the `build`
+/// method takes three positional parameters (before section 3, silence meant
+/// "any child" and the fixture needed the fourth).
 @A2uiGenComponent('EventAction')
 class EventActionComponent extends \$EventActionComponent {
   const EventActionComponent();
@@ -1149,14 +1616,13 @@ class EventActionComponent extends \$EventActionComponent {
     BuildContext context,
     A2uiGenNode node,
     EventActionProps props,
-    ChildWidgetBuilder buildChild,
   ) => throw UnimplementedError();
 }
 ''';
 
 /// The `Action` union's published **event** branch — the one member an
-/// `@A2uiGenAction(contract: ActionContract.eventOnly)` prop must keep. Read out
-/// of [action] rather than re-spelled, so the two cannot drift apart.
+/// `action: A2uiAction(contract: ActionContract.eventOnly)` prop must keep. Read
+/// out of [action] rather than re-spelled, so the two cannot drift apart.
 Map<String, Object?> eventBranch() =>
     ((action()['anyOf']! as List<Object?>)[0])! as Map<String, Object?>;
 
@@ -1181,7 +1647,8 @@ const Map<String, Object?> kExpectedShoutArgsSchema = <String, Object?>{
 /// 2). Every component whitelists the same two specs, in one of two orders, so
 /// the only thing that varies between the fixtures is the order and the set:
 ///
-/// * `MultiCommandProps.command` — a two-entry `calls:` list (`GreetFunction.spec`
+/// * `MultiCommandProps.command` — a two-entry `calls:` list on the `call:`
+///   carrier (`GreetFunction.spec`
 ///   then `ShoutFunction.spec`) + `contract: CallContract.callOnly`: the def's
 ///   `oneOf`
 ///   must have exactly 2 entries, one per call, each discriminated by its own
@@ -1208,11 +1675,42 @@ const String _kMultiCallSource =
 $_kCoreEnums
 $_kSdkStandIns
 
+// The D18 codec carriers for the plain-scalar args (see
+// [_kGreetArgsEntries] and kExpectedShoutArgsSchema).
+final class MinCodec extends A2uiCodec<int> {
+  const MinCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{
+    'type': 'integer',
+    'minimum': 0,
+  };
+}
+
+final class MinOneCodec extends A2uiCodec<int> {
+  const MinOneCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{
+    'type': 'integer',
+    'minimum': 1,
+  };
+}
+
+final class PlainStringCodec extends A2uiCodec<String> {
+  const PlainStringCodec();
+
+  @override
+  final Map<String, Object?> schema = const <String, Object?>{'type': 'string'};
+}
+
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'How many times to greet', minimum: 0)
+  /// How many times to greet
+  @A2uiGenProp(codec: MinCodec())
   required final int? times,
-  @A2uiGenProp(description: 'The greeting to use', format: 'string')
+  /// The greeting to use
+  @A2uiGenProp(codec: PlainStringCodec())
   final String? greeting,
 });
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string,
@@ -1238,7 +1736,8 @@ $_kGreetArgsEntries
 
 @A2uiGenProps()
 abstract class ShoutArgs({
-  @A2uiGenProp(description: 'How loud', minimum: 1)
+  /// How loud
+  @A2uiGenProp(codec: MinOneCodec())
   required final int? volume,
 });
 @A2uiGenFunction('shout', returnType: A2uiReturnType.string,
@@ -1276,10 +1775,8 @@ const List<FunctionSpec> kSwappedPair = <FunctionSpec>[
 
 @A2uiGenProps()
 abstract class MultiCommandProps({
-  @A2uiGenProp(
-    description: 'The command',
-    calls: kPair,
-    contract: CallContract.callOnly,
+  /// The command
+  @A2uiGenProp(call: A2uiCall(calls: kPair, contract: CallContract.callOnly),
   )
   final Object? command,
 });
@@ -1296,10 +1793,12 @@ class MultiCommandComponent extends \$MultiCommandComponent {
 
 @A2uiGenProps()
 abstract class SwappedCommandProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: kSwappedPair,
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: kSwappedPair,
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
 });
@@ -1316,16 +1815,12 @@ class SwappedCommandComponent extends \$SwappedCommandComponent {
 
 @A2uiGenProps()
 abstract class PairCommandProps({
-  @A2uiGenProp(
-    description: 'The left command',
-    calls: kPair,
-    contract: CallContract.callOnly,
+  /// The left command
+  @A2uiGenProp(call: A2uiCall(calls: kPair, contract: CallContract.callOnly),
   )
   final Object? left,
-  @A2uiGenProp(
-    description: 'The right command',
-    calls: kPair,
-    contract: CallContract.callOnly,
+  /// The right command
+  @A2uiGenProp(call: A2uiCall(calls: kPair, contract: CallContract.callOnly),
   )
   final Object? right,
 });
@@ -1342,10 +1837,12 @@ class PairCommandComponent extends \$PairCommandComponent {
 
 @A2uiGenProps()
 abstract class SingleCommandProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: <FunctionSpec>[GreetFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: [GreetFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
 });
@@ -1362,16 +1859,16 @@ class SingleCommandComponent extends \$SingleCommandComponent {
 
 @A2uiGenProps()
 abstract class FormCommandProps({
-  @A2uiGenProp(
-    description: 'Either command',
-    calls: kPair,
-    contract: CallContract.callOnly,
+  /// Either command
+  @A2uiGenProp(call: A2uiCall(calls: kPair, contract: CallContract.callOnly),
   )
   final Object? send,
+  /// Only the shout
   @A2uiGenProp(
-    description: 'Only the shout',
-    calls: <FunctionSpec>[ShoutFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: <FunctionSpec>[ShoutFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? shoutOnly,
 });
@@ -1387,19 +1884,22 @@ class FormCommandComponent extends \$FormCommandComponent {
 }
 
 /// The two axes in ONE model (the orthogonality fixture): `command` rides the
-/// value-form axis (`calls:` + `CallContract.callOnly`), `onPress` rides the
-/// action axis (`@A2uiGenAction(contract: ActionContract.eventOnly)`). Neither
-/// may disturb the other.
+/// value-form axis (`call: A2uiCall(calls:, contract: callOnly)`), `onPress`
+/// rides the action axis (`action: A2uiAction(contract:
+/// ActionContract.eventOnly)`). Neither may disturb the other.
 @A2uiGenProps()
 abstract class MixedAxisProps({
+  /// The command
   @A2uiGenProp(
-    description: 'The command',
-    calls: <FunctionSpec>[GreetFunction.spec],
-    contract: CallContract.callOnly,
+    call: A2uiCall(
+      calls: [GreetFunction.spec],
+      contract: CallContract.callOnly,
+    ),
   )
   final Object? command,
-  @A2uiGenProp(description: 'Event only')
-  @A2uiGenAction(contract: ActionContract.eventOnly)
+  /// Event only
+  @A2uiGenProp(action: A2uiAction(contract: ActionContract.eventOnly),
+  )
   final A2uiGenActionRef? onPress,
 });
 @A2uiGenComponent('MixedAxis', allowedChildren: [])
@@ -1416,7 +1916,7 @@ class MixedAxisComponent extends \$MixedAxisComponent {
 
 /// The args schema [_kCallWhitelistSource]'s `GreetFunction.spec` declares —
 /// the value the `@call` whitelist def must hand to its `args` member verbatim,
-/// and the value `SchemaEmitter` produces for `GreetArgs` in either form.
+/// and the value `SchemaAssembler` produces for `GreetArgs` in either form.
 const Map<String, Object?> kExpectedGreetArgsSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1530,11 +2030,11 @@ const Map<String, Object?> kExpectedColumnSchema = <String, Object?>{
 /// declaration begins at line 675).
 ///
 /// The published `CheckBox` is `{'type': 'object', 'allOf': [{'$ref':`
-/// `'common_types.json#/$defs/Checkable'}, &lt;this map&gt;]}`. The `Checkable`
+/// `r'common_types.json#/$defs/Checkable'}, &lt;this map&gt;]}`. The `Checkable`
 /// mixin contributes only the `checks` property (see
 /// `a2ui_core/lib/src/validation/common_types.g.dart` lines 620–632), which the
 /// props class does not model, so the golden compares against the component's
-/// own branch: the emitter's output must equal this map, and the `allOf`
+/// own branch: the assembler's output must equal this map, and the `allOf`
 /// envelope is the SDK's authored choice, not something a props class can
 /// express.
 const Map<String, Object?> kExpectedCheckBoxSchema = <String, Object?>{
@@ -1605,7 +2105,7 @@ const Set<String> _annotationKeywords = <String>{
 /// `_lookupDefInMap` (2203–2231, simplified: the fixtures use plain,
 /// non-chained defs), `_deepCopyValue` (3415–3430, without the inlining
 /// bookkeeping), and `_jsonEquals` (3433–3452). Used by the golden round-trip
-/// to prove the emitter's marker spelling is wire-equivalent to the published
+/// to prove the assembler's marker spelling is wire-equivalent to the published
 /// `$ref` maps.
 Object? _unbundleMarkers(
   Object? node,
@@ -1877,12 +2377,12 @@ bool _containsCommonRef(Object? node, String name) {
 }
 
 /// The union an emitted action property actually offers, resolved through
-/// whichever channel the emitter chose: the inline `anyOf` on the property, or
+/// whichever channel the assembler chose: the inline `anyOf` on the property, or
 /// the catalog `$defs` entry its authored-form `catalogDefRef` marker (or
 /// wire-form local `$ref`) points at.
 ///
 /// The ACTION axis pins its shape this way on purpose. The channel is the
-/// emitter's business — but `_unbundleMarkers` **drops** any union sitting
+/// assembler's business — but `_unbundleMarkers` **drops** any union sitting
 /// beside a `commonTypesRef` (only the annotation keywords survive that rewrite:
 /// see the weight and DynamicString goldens), so a restriction expressed next to
 /// the shared `Action` marker is void on the wire. The wire-form test below
@@ -1892,7 +2392,8 @@ Map<String, Object?> resolveActionUnion(
   Map<String, Object?> property,
   Map<String, Object?>? definitions,
 ) {
-  if (property['anyOf'] is List<Object?> || property['oneOf'] is List<Object?>) {
+  if (property['anyOf'] is List<Object?> ||
+      property['oneOf'] is List<Object?>) {
     return property;
   }
   for (final Object? marker in <Object?>[
@@ -1987,7 +2488,7 @@ const Map<String, Object?> kExpectedWireWeight = <String, Object?>{
 /// Both golden assertions therefore compare against `wireFormOf(fixture)`:
 /// every NON-weight property is still compared verbatim (that is where wire
 /// fidelity lives), and weight is compared in the published authored
-/// spelling — which is exactly what the emitter authors (the marker form) and
+/// spelling — which is exactly what the assembler authors (the marker form) and
 /// what `emitWire` re-serializes. The exemption is pinned honestly by the test
 /// "weight round-trips to a bare local ref like the SDK's unbundler".
 Map<String, Object?> wireFormOf(Map<String, Object?> fixture) {
@@ -1998,28 +2499,14 @@ Map<String, Object?> wireFormOf(Map<String, Object?> fixture) {
   return <String, Object?>{...fixture, 'properties': props};
 }
 
-/// `[entry]`'s `calls` member, failing the test with [whenMissing] when the
-/// model does not declare it. Dynamic: the model surface is read through a
-/// bridge so this file keeps compiling even if the field is renamed or removed
-/// (a plain `entry.calls` would not compile, and this file must keep compiling
-/// so the wire-fidelity goldens stay runnable). The bridge turns "field
-/// missing" into a named failure instead of a raw NoSuchMethodError.
+/// `[entry]`'s `calls` member.
 Object? callsOf(PropFieldEntry entry, String whenMissing) {
-  try {
-    return (entry as dynamic).calls;
-  } on NoSuchMethodError {
-    fail(whenMissing);
-  }
+  return entry.calls;
 }
 
-/// `[entry]`'s `contract` member, failing the test with [whenMissing] when the
-/// model does not declare it. Dynamic for the same reason as [callsOf].
+/// `[entry]`'s `contract` member.
 Object? contractOf(PropFieldEntry entry, String whenMissing) {
-  try {
-    return (entry as dynamic).contract;
-  } on NoSuchMethodError {
-    fail(whenMissing);
-  }
+  return entry.contract;
 }
 
 void main() {
@@ -2074,7 +2561,10 @@ void main() {
           'package:my_app/lib/greet_function.dart',
           _kAliasedGreetLibrary,
         ),
-        SyntheticFile('package:my_app/lib/greet_function.g.dart', _kAliasedGreetPart),
+        SyntheticFile(
+          'package:my_app/lib/greet_function.g.dart',
+          _kAliasedGreetPart,
+        ),
       ],
     );
     // The multi-call / dedup fixtures ride the same args-host route: their
@@ -2107,7 +2597,7 @@ void main() {
 
   /// The schema map the component [componentClass] emits, read from [library].
   Map<String, Object?> emit(LibraryElement library, String componentClass) =>
-      SchemaEmitter().emit(read(library, componentClass));
+      SchemaAssembler().emit(read(library, componentClass));
 
   /// The `properties` map of an emitted [schema].
   Map<String, Object?> properties(Map<String, Object?> schema) {
@@ -2120,7 +2610,7 @@ void main() {
   }
 
   /// The property named [name] of an emitted [schema], failing the test when
-  /// the emitter dropped it.
+  /// the assembler dropped it.
   Map<String, Object?> property(Map<String, Object?> schema, String name) {
     final Map<String, Object?> props = properties(schema);
     expect(
@@ -2160,31 +2650,31 @@ void main() {
   FunctionModel readFn(LibraryElement library, String functionClass) =>
       reader.readFunction(classNamed(library, functionClass));
 
-  /// The args schema map the function [functionClass] emits through [emitter]
+  /// The args schema map the function [functionClass] emits through [assembler]
   /// (marker form), read from [library].
   Map<String, Object?> emitArgsWith(
-    SchemaEmitter emitter,
+    SchemaAssembler assembler,
     LibraryElement library,
     String functionClass,
-  ) => emitter.emitArgs(readFn(library, functionClass));
+  ) => assembler.emitArgs(readFn(library, functionClass));
 
   /// The args schema map the function [functionClass] emits (marker form),
   /// read from [library].
   Map<String, Object?> emitArgs(LibraryElement library, String functionClass) =>
-      emitArgsWith(SchemaEmitter(), library, functionClass);
+      emitArgsWith(SchemaAssembler(), library, functionClass);
 
   /// The **wire form** of the args schema the function [functionClass] emits,
   /// read from [library].
   Map<String, Object?> emitArgsWire(
     LibraryElement library,
     String functionClass,
-  ) => SchemaEmitter().emitArgsWire(readFn(library, functionClass));
+  ) => SchemaAssembler().emitArgsWire(readFn(library, functionClass));
 
   group('golden wire tests', () {
     test('Text re-declared as a props class emits the SDK Text schema', () {
       final PropsModel model = read(textLibrary, 'TextComponent');
       expectSchema(
-        SchemaEmitter().emitWire(model),
+        SchemaAssembler().emitWire(model),
         wireFormOf(kExpectedTextSchema),
         reason:
             'the wire form must deep-equal catalog.g.dart lines 31-61 '
@@ -2192,7 +2682,7 @@ void main() {
       );
       expectSchema(
         _unbundleMarkers(
-          SchemaEmitter().emit(model),
+          SchemaAssembler().emit(model),
           kExpectedCatalogDefinitions,
         ) as Map<String, Object?>,
         wireFormOf(kExpectedTextSchema),
@@ -2206,7 +2696,7 @@ void main() {
     test('Column re-declared as a props class emits the SDK Column schema', () {
       final PropsModel model = read(columnLibrary, 'ColumnComponent');
       expectSchema(
-        SchemaEmitter().emitWire(model),
+        SchemaAssembler().emitWire(model),
         wireFormOf(kExpectedColumnSchema),
         reason:
             'the wire form must deep-equal catalog.g.dart lines 341-391 '
@@ -2216,7 +2706,7 @@ void main() {
       );
       expectSchema(
         _unbundleMarkers(
-          SchemaEmitter().emit(model),
+          SchemaAssembler().emit(model),
           kExpectedCatalogDefinitions,
         ) as Map<String, Object?>,
         wireFormOf(kExpectedColumnSchema),
@@ -2232,7 +2722,7 @@ void main() {
       () {
         final PropsModel model = read(checkBoxLibrary, 'CheckBoxComponent');
         expectSchema(
-          SchemaEmitter().emitWire(model),
+          SchemaAssembler().emitWire(model),
           wireFormOf(kExpectedCheckBoxSchema),
           reason:
               'the wire form must deep-equal the inline allOf branch of '
@@ -2242,7 +2732,7 @@ void main() {
         );
         expectSchema(
           _unbundleMarkers(
-            SchemaEmitter().emit(model),
+            SchemaAssembler().emit(model),
             kExpectedCatalogDefinitions,
           ) as Map<String, Object?>,
           wireFormOf(kExpectedCheckBoxSchema),
@@ -2257,8 +2747,8 @@ void main() {
 
     test('the weight property is emitted by default and reports its catalog '
         'definition', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> withWeight = emitter.emit(
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> withWeight = assembler.emit(
         read(textLibrary, 'TextComponent'),
       );
       expect(
@@ -2270,7 +2760,7 @@ void main() {
       );
       expectSchema(property(withWeight, 'weight'), weightProperty());
       expect(
-        emitter.lastCatalogDefinitions,
+        assembler.lastCatalogDefinitions,
         equals(<String, Object?>{'Weight': kExpectedWeightDefinition}),
         reason:
             'the Weight definition the catalogDefRef marker points at '
@@ -2329,7 +2819,7 @@ void main() {
 
     test('the golden fixtures keep the published required lists', () {
       // Guards the fixtures themselves: `required` is compared as a list, so
-      // the emitter must reproduce the published order.
+      // the assembler must reproduce the published order.
       expect(
         properties(kExpectedTextSchema).keys,
         containsAllInOrder(<String>['component', 'text', 'variant', 'weight']),
@@ -2403,7 +2893,7 @@ void main() {
     test(
       'the component name comes from @A2uiGenComponent, not the class name',
       () {
-        // `RefProps` is annotated `@A2uiGenComponent('Ref')`: the emitter uses the
+        // `RefProps` is annotated `@A2uiGenComponent('Ref')`: the assembler uses the
         // model's componentName, never the props class name.
         final Map<String, Object?> schema = emit(
           fieldKindLibrary,
@@ -2448,7 +2938,7 @@ void main() {
       });
     });
 
-    test('@A2uiGenWritable emits the matching Dynamic* union', () {
+    test('writable: A2uiWritable() emits the matching Dynamic* union', () {
       // The SDK spells a two-way prop (CheckBox.value, TextField.value,
       // Slider.value, ChoicePicker.value) as a plain Dynamic* union: the
       // write-back is a decoder concern (raw.writable(k)), not a schema one.
@@ -2521,7 +3011,7 @@ void main() {
       });
     });
 
-    test('@A2uiGenChild emits the bare Child marker', () {
+    test('child: A2uiChild() emits the bare Child marker', () {
       final Map<String, Object?> schema = emit(
         fieldKindLibrary,
         'RefComponent',
@@ -2535,7 +3025,7 @@ void main() {
       );
     });
 
-    test('@A2uiGenChildList emits the ChildList union', () {
+    test('children: A2uiChildList() emits the ChildList union', () {
       final Map<String, Object?> schema = emit(
         fieldKindLibrary,
         'RefComponent',
@@ -2546,7 +3036,7 @@ void main() {
       });
     });
 
-    test('@A2uiGenAction emits the Action union', () {
+    test('action: A2uiAction() emits the Action union', () {
       final Map<String, Object?> schema = emit(
         fieldKindLibrary,
         'RefComponent',
@@ -2567,9 +3057,9 @@ void main() {
         header['oneOf'],
         isNull,
         reason:
-            'nested props are literal-only by default; whole-value '
-            'DataBinding/FunctionCall requires bindable: true '
-            '(A2UIGEN_ISSUE #2, gated by a2ui_core 0.9.0 binder limitation)',
+            'nested props are literal-only; whole-value '
+            'DataBinding/FunctionCall unions are not supported by a2ui_core '
+            '0.10.0 (A2UIGEN_ISSUE #2, §4 — the bindable opt-in is gone)',
       );
       expectSchema(header, <String, Object?>{
         'type': 'object',
@@ -2595,8 +3085,8 @@ void main() {
         tabs['oneOf'],
         isNull,
         reason:
-            'array-of-nested-props is literal-only by default; '
-            'whole-value binding requires bindable: true (A2UIGEN_ISSUE #2)',
+            'array-of-nested-props is literal-only; whole-value binding is '
+            'not supported by a2ui_core 0.10.0 (A2UIGEN_ISSUE #2, §4)',
       );
       expectSchema(tabs, <String, Object?>{
         'type': 'array',
@@ -2615,65 +3105,68 @@ void main() {
       });
     });
 
-    test('a nested props class emits a bindable object union when opted in '
-        '(A2UIGEN_ISSUE #2)', () {
-      final Map<String, Object?> schema = emit(
-        fieldKindLibrary,
-        'BindableNestedComponent',
+    // §4 GATE (Step 2 hard switch): `bindable` is not part of the new surface —
+    // a2ui_core 0.10.0 still does not shape-recurse a whole-value
+    // `[literal, DataBinding, FunctionCall]` union, so the opt-in is gone rather
+    // than defaulted off. The two tests that pinned the opted-in wire shape are
+    // replaced by the rejection pins in the `bindable is not supported` group:
+    // a prop that spells the key must fail the build, not emit a union.
+  });
+
+  group('bindable is not supported (§4 GATE)', () {
+    // The assembler's own stake in the gate: the pre-S2.3 `SchemaEmitter`
+    // (`schema_emitter.dart`) used to read
+    // `field.bindable` to build the three-member object/array unions pinned by
+    // the two tests this group replaces. With the key rejected at read time, no
+    // model can ever reach the assembler carrying it — the rejection is the wire
+    // guarantee, so it is asserted here (not only in `props_reader_test.dart`)
+    // to pin the layering: the assembler cannot emit a bindable union because the
+    // build never gets that far.
+    test('bindable: true on a nested prop fails the build, names the field and '
+        'a2ui_core 0.10.0', () {
+      expect(
+        () => read(fieldKindLibrary, 'BindableTrueComponent'),
+        throwsA(
+          isA<InvalidGenerationSourceError>().having(
+            (InvalidGenerationSourceError e) => e.message,
+            'message',
+            allOf(
+              contains('BindableTrueProps'),
+              contains('header'),
+              contains('bindable'),
+              contains('not supported by a2ui_core 0.10.0'),
+            ),
+          ),
+        ),
       );
-      final Map<String, Object?> header = property(schema, 'header');
-      final List<Object?> members = header['oneOf']! as List<Object?>;
-      expect(members, hasLength(3));
-      expectSchema(members[0]! as Map<String, Object?>, <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'title': <String, Object?>{
-            ...dynamicString(),
-            'description': 'The title',
-          },
-          'span': <String, Object?>{...dynamicNumber(), 'default': 1},
-        },
-        'required': <Object?>['title'],
-      });
-      expectSchema(members[1]! as Map<String, Object?>, binding());
-      expectSchema(members[2]! as Map<String, Object?>, call());
-      expect(header['description'], 'The header row');
     });
 
-    test('List<NestedProps> emits a bindable array union when opted in '
-        '(A2UIGEN_ISSUE #2)', () {
-      final Map<String, Object?> schema = emit(
-        fieldKindLibrary,
-        'BindableNestedComponent',
+    test('bindable: false fails too — the key is gone, not defaulted off', () {
+      // A reader that only rejects `true` leaves the key legal and the assembler
+      // keeps dead code to service it; the array-of-nested spelling is the other
+      // half of the shape the removed feature produced.
+      expect(
+        () => read(fieldKindLibrary, 'BindableFalseComponent'),
+        throwsA(
+          isA<InvalidGenerationSourceError>().having(
+            (InvalidGenerationSourceError e) => e.message,
+            'message',
+            allOf(
+              contains('BindableFalseProps'),
+              contains('tabs'),
+              contains('bindable'),
+              contains('not supported by a2ui_core 0.10.0'),
+            ),
+          ),
+        ),
       );
-      final Map<String, Object?> tabs = property(schema, 'tabs');
-      final List<Object?> members = tabs['oneOf']! as List<Object?>;
-      expect(members, hasLength(3));
-      final Map<String, Object?> array = members[0]! as Map<String, Object?>;
-      expect(array['type'], 'array');
-      expectSchema(members[1]! as Map<String, Object?>, binding());
-      expectSchema(members[2]! as Map<String, Object?>, call());
-      final List<Object?> itemMembers =
-          (array['items']! as Map<String, Object?>)['oneOf']! as List<Object?>;
-      expect(itemMembers, hasLength(3));
-      expectSchema(itemMembers[0]! as Map<String, Object?>, <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'title': <String, Object?>{
-            ...dynamicString(),
-            'description': 'The title',
-          },
-          'span': <String, Object?>{...dynamicNumber(), 'default': 1},
-        },
-        'required': <Object?>['title'],
-      });
-      expectSchema(itemMembers[1]! as Map<String, Object?>, binding());
-      expectSchema(itemMembers[2]! as Map<String, Object?>, call());
     });
   });
 
   group('description and default passthrough', () {
-    test('defaultValue becomes the schema default per scalar kind', () {
+    test('the Dart default becomes the schema default per scalar kind', () {
+      // D18: the annotation `defaultValue:` is gone — the parameter's Dart
+      // default is the sole source, folded by the facade.
       final Map<String, Object?> schema = emit(
         fieldKindLibrary,
         'DefaultsComponent',
@@ -2726,7 +3219,7 @@ void main() {
           ),
         ],
       );
-      final Map<String, Object?> schema = SchemaEmitter().emit(model);
+      final Map<String, Object?> schema = SchemaAssembler().emit(model);
       final List<Object?> members =
           property(schema, 'values')['oneOf']! as List<Object?>;
       expect(members, hasLength(3));
@@ -2768,7 +3261,7 @@ void main() {
             ),
           ],
         );
-        final Map<String, Object?> schema = SchemaEmitter().emit(model);
+        final Map<String, Object?> schema = SchemaAssembler().emit(model);
         final List<Object?> members =
             property(schema, 'range')['oneOf']! as List<Object?>;
         expect(members, hasLength(3));
@@ -2782,7 +3275,7 @@ void main() {
     );
 
     test('emits from a model constructed without the analyzer', () {
-      // The emitter must work on the public PropsModel/PropFieldEntry
+      // The assembler must work on the public PropsModel/PropFieldEntry
       // constructors alone — the registry composition and the
       // CLI round-trip depend on that.
       final PropsModel model = PropsModel(
@@ -2824,7 +3317,7 @@ void main() {
         ],
       );
 
-      expectSchema(SchemaEmitter().emit(model), <String, Object?>{
+      expectSchema(SchemaAssembler().emit(model), <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
           'component': <String, Object?>{'const': 'Badge'},
@@ -2890,7 +3383,7 @@ void main() {
       );
 
       // The top-level spelling, as the component route emits it.
-      final Map<String, Object?> topLevel = SchemaEmitter().emit(chart);
+      final Map<String, Object?> topLevel = SchemaAssembler().emit(chart);
       final List<Object?> topMembers =
           property(topLevel, 'values')['oneOf']! as List<Object?>;
 
@@ -2898,7 +3391,7 @@ void main() {
         PropFieldKind.nestedProps,
         PropFieldKind.arrayOfNestedProps,
       ]) {
-        final Map<String, Object?> schema = SchemaEmitter().emit(host(kind));
+        final Map<String, Object?> schema = SchemaAssembler().emit(host(kind));
         final String hostName = kind == PropFieldKind.nestedProps
             ? 'chart'
             : 'charts';
@@ -2975,7 +3468,7 @@ void main() {
           ),
         ],
       );
-      final Map<String, Object?> schema = SchemaEmitter().emit(model);
+      final Map<String, Object?> schema = SchemaAssembler().emit(model);
       expectSchema(property(schema, 'tabs'), <String, Object?>{
         'type': 'array',
         'items': <String, Object?>{
@@ -3015,9 +3508,9 @@ void main() {
     test(
       'emits no weight property and records no Weight catalog definition',
       () {
-        final SchemaEmitter emitter = SchemaEmitter();
+        final SchemaAssembler assembler = SchemaAssembler();
         final Map<String, Object?> schema = emitArgsWith(
-          emitter,
+          assembler,
           argsLibrary,
           'StructuralFunction',
         );
@@ -3029,7 +3522,7 @@ void main() {
               'function argument never carries it',
         );
         expect(
-          emitter.lastCatalogDefinitions,
+          assembler.lastCatalogDefinitions,
           isNot(contains('Weight')),
           reason:
               'an args emit must not record the Weight def (null, or a map '
@@ -3044,16 +3537,16 @@ void main() {
       // emit/emitWire reset lastCatalogDefinitions at the start of every call;
       // emitArgs must do the same, or a stale Weight def leaks into the
       // catalog composition through the function route.
-      final SchemaEmitter emitter = SchemaEmitter();
-      emitter.emit(read(textLibrary, 'TextComponent'));
+      final SchemaAssembler assembler = SchemaAssembler();
+      assembler.emit(read(textLibrary, 'TextComponent'));
       expect(
-        emitter.lastCatalogDefinitions,
+        assembler.lastCatalogDefinitions,
         contains('Weight'),
         reason: 'precondition: the component emit records Weight',
       );
-      emitArgsWith(emitter, argsLibrary, 'NoRequiredFunction');
+      emitArgsWith(assembler, argsLibrary, 'NoRequiredFunction');
       expect(
-        emitter.lastCatalogDefinitions,
+        assembler.lastCatalogDefinitions,
         isNot(contains('Weight')),
         reason: 'the args emit resets the recording: no Weight survives it',
       );
@@ -3224,9 +3717,9 @@ void main() {
           'description': 'The minimum length',
         },
         reason:
-            '@A2uiGenProp(minimum:) on an int field emits integer + '
-            'minimum (NOT the DynamicNumber union): the published length '
-            'args are plain integers',
+            'the codec schema is the field base (D18): MinCodec\'s schema on '
+            'an int field emits integer + minimum (NOT the DynamicNumber '
+            'union): the published length args are plain integers',
       );
     });
 
@@ -3250,10 +3743,10 @@ void main() {
           'description': 'The values to combine',
         },
         reason:
-            '@A2uiGenProp(minItems:) on a List<bool> field emits the array '
-            'shape with items as the BARE commonTypesRef marker (the '
-            'published and/or shape, catalog.g.dart:1294) and minItems '
-            'verbatim',
+            'the codec schema is the field base (D18): TwoBoolListCodec on a '
+            'List<bool> field emits the array shape with items as the BARE '
+            'commonTypesRef marker (the published and/or shape, '
+            'catalog.g.dart:1294) and minItems verbatim',
       );
     });
 
@@ -3278,7 +3771,7 @@ void main() {
           'description': 'The URL to open',
         },
         reason:
-            '@A2uiGenProp(oneOf:) emits the declared member list verbatim '
+            'call: A2uiCall(oneOf:) emits the declared member list verbatim '
             '(the members are wire-form \$refs authored by the developer)',
       );
     });
@@ -3319,13 +3812,56 @@ void main() {
     );
 
     test('the anyOf escape hatch emits at the args-schema top level', () {
-      // length's two required branches (catalog.g.dart): the args schema's
-      // top-level anyOf, declared via the @A2uiGenProp(anyOf:) escape hatch on
-      // the args class (see _kArgsSource for the placement assumption).
-      final Map<String, Object?> schema = emitArgs(
-        argsLibrary,
-        'LengthFunction',
+      // Assembler-level coverage (D20 removed annotation anyOf; model field
+      // retained for schema assembly). Build a FunctionModel directly.
+      final FunctionModel model = FunctionModel(
+        functionName: 'length',
+        argsClassName: 'LengthArgs',
+        functionClassName: 'LengthFunction',
+        functionBaseName: r'$LengthFunction',
+        bodyName: 'call',
+        bodyReturnType: 'ValidationResult',
+        fields: <PropFieldEntry>[
+          PropFieldEntry(
+            name: 'value',
+            kind: PropFieldKind.string,
+            scalar: ScalarType.string,
+            required: true,
+            description: 'The value to validate',
+            nullable: true,
+          ),
+          PropFieldEntry(
+            name: 'min',
+            kind: PropFieldKind.number,
+            scalar: ScalarType.number,
+            required: false,
+            description: 'The minimum length',
+            nullable: true,
+            isInteger: true,
+          ),
+          PropFieldEntry(
+            name: 'max',
+            kind: PropFieldKind.number,
+            scalar: ScalarType.number,
+            required: false,
+            description: 'The maximum length',
+            nullable: true,
+            isInteger: true,
+          ),
+        ],
+        returnType: A2uiReturnType.validationResult,
+        description: 'Checks that the value is within a range.',
+        topAnyOf: <Object?>[
+          <String, Object?>{
+            'required': <Object?>['min'],
+          },
+          <String, Object?>{
+            'required': <Object?>['max'],
+          },
+        ],
       );
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emitArgs(model);
       expect(
         schema['anyOf'],
         equals(<Object?>[
@@ -3340,11 +3876,7 @@ void main() {
             'the declared anyOf branch list must reach the top level '
             'verbatim',
       );
-      // The branch list sits outside any marker, so it survives unbundling.
-      final Map<String, Object?> wire = emitArgsWire(
-        argsLibrary,
-        'LengthFunction',
-      );
+      final Map<String, Object?> wire = assembler.emitArgsWire(model);
       expect(
         wire['anyOf'],
         equals(schema['anyOf']),
@@ -3360,7 +3892,7 @@ void main() {
       // published functions — that is function_golden_test.dart):
       // _unbundleMarkers(emitArgs(model)) deep-equals emitArgsWire(model),
       // so a mis-spelled commonTypesRef marker fails.
-      final SchemaEmitter markerEmitter = SchemaEmitter();
+      final SchemaAssembler markerEmitter = SchemaAssembler();
       final Map<String, Object?> markers = emitArgsWith(
         markerEmitter,
         argsLibrary,
@@ -3375,7 +3907,7 @@ void main() {
         equals(wire),
         reason:
             'the args marker form, run through the _unbundleMarkers '
-            'replica, must equal the emitter\'s own wire form',
+            'replica, must equal the assembler\'s own wire form',
       );
       // And the wire form is the published function shape: every Dynamic*
       // property is a bare $ref + description, the schema closes with
@@ -3419,7 +3951,7 @@ void main() {
           ),
         ],
       );
-      expectSchema(SchemaEmitter().emitArgs(model), <String, Object?>{
+      expectSchema(SchemaAssembler().emitArgs(model), <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
           'value': <String, Object?>{
@@ -3437,21 +3969,21 @@ void main() {
   // ===========================================================================
   // The `@call` whitelist prop contract (Step 1).
   //
-  // A prop annotated `calls: <FunctionSpec>[X.spec]` plus
-  // `contract: CallContract.callOnly` emits a `catalogDefRef` marker to a
+  // A prop annotated `call: A2uiCall(calls: <FunctionSpec>[X.spec], contract:
+  // CallContract.callOnly)` emits a `catalogDefRef` marker to a
   // catalog `$defs/<Name>` entry whose body is a `oneOf` of the closed call
   // shapes — one per whitelisted function — and NOTHING else: no literal
   // branch, no `@path` DataBinding branch, no free-form FunctionCall branch,
   // no `commonTypesRef` marker. The prop's own map keeps only the annotation
   // keywords (`description`/`default`).
   //
-  // The def is recorded in `SchemaEmitter.lastCatalogDefinitions` (the same
+  // The def is recorded in `SchemaAssembler.lastCatalogDefinitions` (the same
   // channel `weight` uses), so `emitWire` unbundles the marker to
   // `{'$ref': '#/$defs/<Name>'}`.
   //
   // The def NAME is deliberately not pinned: the design doc's
   // `#/$defs/CommandCall` is an example. Every assertion here resolves the
-  // marker the emitter actually chose and asserts against the def recorded
+  // marker the assembler actually chose and asserts against the def recorded
   // under that same key.
   //
   // ## The API contract this group assumes
@@ -3459,12 +3991,12 @@ void main() {
   // * `package:a2uigen_annotation` gains `CallContract` — the closed const set
   //   `callOnly` / `literalOrCall` / `dynamicValue` / `literalOnly`, each
   //   carrying `allowLiteral` / `allowBinding` / `allowCall` plus
-  //   `additionalProperties` — and `A2uiGenProp` gains
+  //   `additionalProperties` — and the `call:` carrier (`A2uiCall`) carries
   //   `final List<FunctionSpec>? calls;` plus `final CallContract? contract;`.
   //   Both null by default, so every existing prop keeps its kind's own shape.
   // * `PropFieldEntry` gains the same two fields and
   //   `PropClassifier.readField` threads them.
-  // * `SchemaEmitter` renders a `calls:`-bearing field as the `catalogDefRef`
+  // * `SchemaAssembler` renders a `call:`-carrier field as the `catalogDefRef`
   //   marker (instead of the kind's own shape) and records the def through
   //   `_recordCatalogDef`, the channel `weight` already uses.
   // ===========================================================================
@@ -3477,7 +4009,8 @@ void main() {
         commandProperty.containsKey('catalogDefRef'),
         isTrue,
         reason:
-            'a calls:+callOnly prop must emit a catalogDefRef marker, got '
+            'a call: A2uiCall(calls:, callOnly) prop must emit a catalogDefRef '
+            'marker, got '
             '${commandProperty.keys}',
       );
       final Object? marker = commandProperty['catalogDefRef'];
@@ -3496,16 +4029,16 @@ void main() {
     }
 
     /// The catalog definition the `command` property of the emitted
-    /// [schema] references, taken from the emitter's [emitter]'s
-    /// [SchemaEmitter.lastCatalogDefinitions] under the same key the marker
+    /// [schema] references, taken from the assembler's [assembler]'s
+    /// [SchemaAssembler.lastCatalogDefinitions] under the same key the marker
     /// names.
     Map<String, Object?> defFor(
-      SchemaEmitter emitter,
+      SchemaAssembler assembler,
       Map<String, Object?> schema,
     ) {
       final Map<String, Object?> commandProperty = property(schema, 'command');
       final String ref = defRefOf(commandProperty);
-      final Map<String, Object?>? defs = emitter.lastCatalogDefinitions;
+      final Map<String, Object?>? defs = assembler.lastCatalogDefinitions;
       expect(
         defs,
         isA<Map<String, Object?>>(),
@@ -3531,10 +4064,10 @@ void main() {
       return def! as Map<String, Object?>;
     }
 
-    test('the fixture\'s spec is the emitter\'s own args schema', () {
+    test('the fixture\'s spec is the assembler\'s own args schema', () {
       // The hand-written GreetFunction.spec stands in for the literal
       // CodeEmitter._emitFunctionImpl generates, whose map comes from
-      // SchemaEmitter.emitArgs. If this drifts, every args assertion below
+      // SchemaAssembler.emitArgs. If this drifts, every args assertion below
       // pins a schema the generator would never produce. The plain-scalar
       // args make the authored and wire forms coincide, so both are checked.
       expectSchema(
@@ -3548,9 +4081,10 @@ void main() {
     });
 
     test('the whitelist prop emits a catalogDefRef marker and no union', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(callWhitelistLibrary, 'CommandComponent'));
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(callWhitelistLibrary, 'CommandComponent'),
+      );
       final Map<String, Object?> command = property(schema, 'command');
       final String ref = defRefOf(command);
 
@@ -3581,7 +4115,7 @@ void main() {
       );
 
       // The def itself: a oneOf of exactly the whitelisted call shapes.
-      final Map<String, Object?> def = defFor(emitter, schema);
+      final Map<String, Object?> def = defFor(assembler, schema);
       final Map<String, Object?> callShape = kExpectedCallShape(
         'greet',
         kExpectedGreetArgsSchema,
@@ -3596,10 +4130,11 @@ void main() {
     });
 
     test('the call shape is closed and discriminates on the const name', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(callWhitelistLibrary, 'CommandComponent'));
-      final Map<String, Object?> def = defFor(emitter, schema);
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(callWhitelistLibrary, 'CommandComponent'),
+      );
+      final Map<String, Object?> def = defFor(assembler, schema);
       expect(
         def['oneOf'],
         isA<List<Object?>>(),
@@ -3653,8 +4188,8 @@ void main() {
 
     test('the whitelist prop unbundles to a bare local ref on the wire', () {
       final PropsModel model = read(callWhitelistLibrary, 'CommandComponent');
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> markerForm = emitter.emit(model);
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> markerForm = assembler.emit(model);
       final String ref = defRefOf(property(markerForm, 'command'));
 
       // emitWire unbundles the marker the same way the SDK's unbundler does:
@@ -3663,26 +4198,22 @@ void main() {
       // so the prop's description survives (unlike weight, whose description
       // _jsonEquals the Weight definition and is dropped — see
       // kExpectedWireWeight).
-      expectSchema(
-        SchemaEmitter().emitWire(model),
-        <String, Object?>{
-          'type': 'object',
-          'properties': <String, Object?>{
-            'component': <String, Object?>{'const': 'Command'},
-            'command': <String, Object?>{
-              r'$ref': ref,
-              'description': 'The command',
-            },
-            'weight': kExpectedWireWeight,
+      expectSchema(SchemaAssembler().emitWire(model), <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'component': <String, Object?>{'const': 'Command'},
+          'command': <String, Object?>{
+            r'$ref': ref,
+            'description': 'The command',
           },
-          'required': <Object?>['component'],
+          'weight': kExpectedWireWeight,
         },
-        reason: 'the wire form unbundles catalogDefRef to $ref',
-      );
+        'required': <Object?>['component'],
+      }, reason: 'the wire form unbundles catalogDefRef to $ref');
 
       // Cross-check against the local replica of a2ui_core's unbundler.
       expectSchema(
-        _unbundleMarkers(markerForm, emitter.lastCatalogDefinitions!)
+        _unbundleMarkers(markerForm, assembler.lastCatalogDefinitions!)
             as Map<String, Object?>,
         <String, Object?>{
           'type': 'object',
@@ -3702,30 +4233,27 @@ void main() {
       );
     });
 
-    test(
-      'a carrier prop without calls:/contract: keeps the bare any shape',
-      () {
-        // The no-regression pin: the same Object? carrier with no
-        // calls:/contract: stays the {description}-only map, and no extra def
-        // is recorded.
-        final SchemaEmitter emitter = SchemaEmitter();
-        final Map<String, Object?> schema = emitter.emit(
-          read(callWhitelistLibrary, 'PlainCommandComponent'),
-        );
-        expectSchema(
-          property(schema, 'command'),
-          <String, Object?>{'description': 'The command'},
-          reason:
-              'without calls:/contract: the any carrier keeps its published '
-              'bare {description} shape',
-        );
-        expect(
-          emitter.lastCatalogDefinitions,
-          equals(kExpectedCatalogDefinitions),
-          reason: 'no whitelist def is recorded for a plain any prop',
-        );
-      },
-    );
+    test('a prop without a call: carrier keeps the bare any shape', () {
+      // The no-regression pin: the same Object? carrier with no
+      // `call: A2uiCall(...)` stays the {description}-only map, and no extra
+      // def is recorded.
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(callWhitelistLibrary, 'PlainCommandComponent'),
+      );
+      expectSchema(
+        property(schema, 'command'),
+        <String, Object?>{'description': 'The command'},
+        reason:
+            'without a call: carrier the any carrier keeps its published '
+            'bare {description} shape',
+      );
+      expect(
+        assembler.lastCatalogDefinitions,
+        equals(kExpectedCatalogDefinitions),
+        reason: 'no whitelist def is recorded for a plain any prop',
+      );
+    });
 
     test('the whitelist def carries no per-prop annotation keyword', () {
       // Dedup invariant (§5.3): two props with the same contract + calls set
@@ -3733,10 +4261,11 @@ void main() {
       // body. If the def carried the prop's `description`, a second prop with
       // the same whitelist but a different description would have to be given
       // its own def (or silently borrow the first one's text).
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(callWhitelistLibrary, 'CommandComponent'));
-      final Map<String, Object?> def = defFor(emitter, schema);
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(callWhitelistLibrary, 'CommandComponent'),
+      );
+      final Map<String, Object?> def = defFor(assembler, schema);
       for (final String keyword in _annotationKeywords) {
         expect(
           def.containsKey(keyword),
@@ -3749,7 +4278,8 @@ void main() {
     });
 
     // ---------------------------------------------------------------------
-    // The reader half: `calls:` / `contract:` reach PropFieldEntry.
+    // The reader half: the `call:` carrier's `calls:` / `contract:` reach
+    // PropFieldEntry.
     //
     // PropFieldEntry does not declare the two fields yet, so the model surface
     // is read through a dynamic bridge (a plain `entry.calls` would not
@@ -3762,19 +4292,16 @@ void main() {
     test(
       'the reader threads the whitelist and the contract onto the entry',
       () {
-        final PropsModel model = read(
-          callWhitelistLibrary,
-          'CommandComponent',
-        );
+        final PropsModel model = read(callWhitelistLibrary, 'CommandComponent');
         final PropFieldEntry entry = model.fields.singleWhere(
           (PropFieldEntry f) => f.name == 'command',
         );
 
         final Object? calls = callsOf(
           entry,
-          'calls: <FunctionSpec>[GreetFunction.spec] must reach '
-              'PropFieldEntry.calls: add `final List<FunctionSpec>? calls;` to '
-              'PropFieldEntry and thread it in PropClassifier.readField',
+          'calls: [GreetFunction.spec] must reach '
+          'PropFieldEntry.calls: add `final List<FunctionSpec>? calls;` to '
+          'PropFieldEntry and thread it in PropClassifier.readField',
         );
         expect(
           calls,
@@ -3788,9 +4315,9 @@ void main() {
           hasLength(1),
           reason: 'the fixture whitelists exactly one function',
         );
-        final Object? spec = whitelist.single;
+        final FunctionSpec spec = whitelist.single as FunctionSpec;
         expect(
-          (spec as dynamic).name,
+          spec.name,
           equals('greet'),
           reason:
               'the whitelist entry is the FunctionSpec read off the annotation '
@@ -3798,12 +4325,12 @@ void main() {
               'String and not a Type token',
         );
 
-        final dynamic contract = contractOf(
+        final CallContract contract = contractOf(
           entry,
           'contract: CallContract.callOnly must reach '
-              'PropFieldEntry.contract: add `final CallContract? contract;` '
-              'to PropFieldEntry and thread it in PropClassifier.readField',
-        );
+          'PropFieldEntry.contract: add `final CallContract? contract;` '
+          'to PropFieldEntry and thread it in PropClassifier.readField',
+        ) as CallContract;
         expect(
           <Object?>[
             contract.allowLiteral,
@@ -3819,7 +4346,7 @@ void main() {
       },
     );
 
-    test('a prop with no calls:/contract: reports them as null', () {
+    test('a prop with no call: carrier reports them as null', () {
       final PropsModel model = read(
         callWhitelistLibrary,
         'PlainCommandComponent',
@@ -3828,12 +4355,12 @@ void main() {
         (PropFieldEntry f) => f.name == 'command',
       );
       final String missing =
-          'a prop with no calls:/contract: must still report both keys on '
-          'PropFieldEntry (null) — the emitter branches on them';
+          'a prop with no call: carrier must still report both keys on '
+          'PropFieldEntry (null) — the assembler branches on them';
       expect(
         callsOf(entry, missing),
         isNull,
-        reason: 'no calls: => no whitelist',
+        reason: 'no call: carrier => no whitelist',
       );
       expect(
         contractOf(entry, missing),
@@ -3899,10 +4426,10 @@ void main() {
     String defNameOf(String ref) => ref.substring(r'#/$defs/'.length);
 
     /// The catalog definition the `command` property of [schema] references,
-    /// resolved through the marker the emitter actually chose (def names are not
+    /// resolved through the marker the assembler actually chose (def names are not
     /// pinned — same ruling as Step 1/2).
     Map<String, Object?> aliasedDefFor(
-      SchemaEmitter emitter,
+      SchemaAssembler assembler,
       Map<String, Object?> schema,
     ) {
       final Map<String, Object?> command = property(schema, 'command');
@@ -3911,7 +4438,7 @@ void main() {
         marker,
         isA<String>(),
         reason:
-            'calls: <FunctionSpec>[AliasedGreetFunction.spec] must emit a '
+            'calls: [AliasedGreetFunction.spec] must emit a '
             'catalogDefRef marker, not the bare any shape. Got keys '
             '${command.keys} — the spec did not survive the reader fold. On the '
             'constant route the suspect is const_eval.functionSpecFromObject '
@@ -3925,7 +4452,7 @@ void main() {
         startsWith(r'#/$defs/'),
         reason: 'the marker must reference a catalog definition: $ref',
       );
-      final Map<String, Object?>? defs = emitter.lastCatalogDefinitions;
+      final Map<String, Object?>? defs = assembler.lastCatalogDefinitions;
       expect(
         defs,
         isA<Map<String, Object?>>(),
@@ -3943,7 +4470,7 @@ void main() {
     /// The catalog definition the direct-construction fixture's `command`
     /// property references — the comparison target for the aliased def.
     Map<String, Object?> directDefFor(
-      SchemaEmitter emitter,
+      SchemaAssembler assembler,
       Map<String, Object?> schema,
     ) {
       final Object? marker = property(schema, 'command')['catalogDefRef'];
@@ -3952,7 +4479,7 @@ void main() {
         isA<String>(),
         reason: 'the direct-construction fixture must emit the marker: $marker',
       );
-      final Map<String, Object?>? defs = emitter.lastCatalogDefinitions;
+      final Map<String, Object?>? defs = assembler.lastCatalogDefinitions;
       expect(
         defs,
         isA<Map<String, Object?>>(),
@@ -3967,80 +4494,78 @@ void main() {
       return def! as Map<String, Object?>;
     }
 
-    test(
-      'the reader folds the aliased spec into a non-empty calls list',
-      () {
-        // The critical regression pin. The direct-construction fixture passes
-        // this exact assertion; the alias must not behave differently.
-        final PropsModel model = read(
-          aliasedCallWhitelistLibrary,
-          'AliasedCommandComponent',
-        );
-        final PropFieldEntry entry = model.fields.singleWhere(
-          (PropFieldEntry f) => f.name == 'command',
-        );
+    test('the reader folds the aliased spec into a non-empty calls list', () {
+      // The critical regression pin. The direct-construction fixture passes
+      // this exact assertion; the alias must not behave differently.
+      final PropsModel model = read(
+        aliasedCallWhitelistLibrary,
+        'AliasedCommandComponent',
+      );
+      final PropFieldEntry entry = model.fields.singleWhere(
+        (PropFieldEntry f) => f.name == 'command',
+      );
 
-        final Object? calls = callsOf(
-          entry,
-          'calls: <FunctionSpec>[AliasedGreetFunction.spec] must reach '
-              'PropFieldEntry.calls: add the field and thread it in '
-              'PropClassifier.readField',
-        );
-        expect(
-          calls,
-          isA<List<Object?>>(),
-          reason:
-              'calls: <FunctionSpec>[AliasedGreetFunction.spec] must reach '
-              'PropFieldEntry.calls — an alias to another class\'s const field '
-              'is not a reason to fold the whole list to null',
-        );
-        final List<Object?> whitelist = calls! as List<Object?>;
-        expect(
-          whitelist,
-          hasLength(1),
-          reason: 'the fixture whitelists exactly one function',
-        );
+      final Object? calls = callsOf(
+        entry,
+        'calls: [AliasedGreetFunction.spec] must reach '
+        'PropFieldEntry.calls: add the field and thread it in '
+        'PropClassifier.readField',
+      );
+      expect(
+        calls,
+        isA<List<Object?>>(),
+        reason:
+            'calls: [AliasedGreetFunction.spec] must reach '
+            'PropFieldEntry.calls — an alias to another class\'s const field '
+            'is not a reason to fold the whole list to null',
+      );
+      final List<Object?> whitelist = calls! as List<Object?>;
+      expect(
+        whitelist,
+        hasLength(1),
+        reason: 'the fixture whitelists exactly one function',
+      );
 
-        final Object? spec = whitelist.single;
-        expect(
-          (spec as dynamic).name,
-          equals('greet'),
-          reason:
-              "the aliased spec's FunctionSpec.name must fold to 'greet' — it is "
-              "the @call discriminator's source. A null here means the alias "
-              'resolved to nothing',
-        );
-        expect(
-          (spec as dynamic).argumentSchemaMap,
-          equals(kExpectedGreetArgsSchema),
-          reason:
-              'the aliased spec must carry the declaring base\'s '
-              'argumentSchemaMap INTACT (every key, nested properties included) '
-              '— not an empty or partial map',
-        );
+      final FunctionSpec spec = whitelist.single as FunctionSpec;
+      expect(
+        spec.name,
+        equals('greet'),
+        reason:
+            "the aliased spec's FunctionSpec.name must fold to 'greet' — it is "
+            "the @call discriminator's source. A null here means the alias "
+            'resolved to nothing',
+      );
+      expect(
+        spec.argumentSchemaMap,
+        equals(kExpectedGreetArgsSchema),
+        reason:
+            'the aliased spec must carry the declaring base\'s '
+            'argumentSchemaMap INTACT (every key, nested properties included) '
+            '— not an empty or partial map',
+      );
 
-        final Object? contract = contractOf(
-          entry,
-          'contract: CallContract.callOnly must reach PropFieldEntry.contract '
-              'for an aliased spec too',
-        );
-        expect(
-          contract,
-          isNotNull,
-          reason: 'contract: CallContract.callOnly must survive the alias too',
-        );
-        expect(
-          <Object?>[
-            (contract as dynamic).allowLiteral,
-            (contract as dynamic).allowBinding,
-            (contract as dynamic).allowCall,
-            (contract as dynamic).additionalProperties,
-          ],
-          equals(<Object?>[false, false, true, false]),
-          reason: 'the folded contract is callOnly',
-        );
-      },
-    );
+      final Object? contract = contractOf(
+        entry,
+        'contract: CallContract.callOnly must reach PropFieldEntry.contract '
+        'for an aliased spec too',
+      );
+      expect(
+        contract,
+        isNotNull,
+        reason: 'contract: CallContract.callOnly must survive the alias too',
+      );
+      final CallContract typedContract = contract as CallContract;
+      expect(
+        <Object?>[
+          typedContract.allowLiteral,
+          typedContract.allowBinding,
+          typedContract.allowCall,
+          typedContract.additionalProperties,
+        ],
+        equals(<Object?>[false, false, true, false]),
+        reason: 'the folded contract is callOnly',
+      );
+    });
 
     test(
       'the aliased whitelist emits the catalogDefRef marker, not bare any',
@@ -4048,22 +4573,21 @@ void main() {
         // The wire-visible half of the regression: before the fix this property
         // was exactly {'description': 'The command'} and no def was recorded —
         // indistinguishable from a prop that never declared calls: at all.
-        final SchemaEmitter emitter = SchemaEmitter();
-        final Map<String, Object?> schema =
-            emitter.emit(read(aliasedCallWhitelistLibrary, 'AliasedCommandComponent'));
+        final SchemaAssembler assembler = SchemaAssembler();
+        final Map<String, Object?> schema = assembler.emit(
+          read(aliasedCallWhitelistLibrary, 'AliasedCommandComponent'),
+        );
         final Map<String, Object?> command = property(schema, 'command');
 
         expect(
           command,
-          isNot(
-            equals(<String, Object?>{'description': 'The command'}),
-          ),
+          isNot(equals(<String, Object?>{'description': 'The command'})),
           reason:
               'the bare any shape is the regression: an aliased FunctionSpec '
               'must not silently degrade the prop to {description} only',
         );
 
-        final Map<String, Object?> def = aliasedDefFor(emitter, schema);
+        final Map<String, Object?> def = aliasedDefFor(assembler, schema);
         expect(
           def['oneOf'],
           equals(<Object?>[
@@ -4077,95 +4601,90 @@ void main() {
       },
     );
 
-    test(
-      'an alias chain several fields deep folds to the same spec',
-      () {
-        // `spec` -> `baseSpec` -> the direct construction on the base. Pins that
-        // alias resolution is not one-level-only: a fix that peels exactly one
-        // hop still fails here.
-        final SchemaEmitter emitter = SchemaEmitter();
-        final Map<String, Object?> schema =
-            emitter.emit(
-              read(aliasedCallWhitelistLibrary, 'ChainedCommandComponent'),
-            );
-        final Map<String, Object?> def = aliasedDefFor(emitter, schema);
-        expect(
-          def['oneOf'],
-          equals(<Object?>[
-            kExpectedCallShape('greet', kExpectedGreetArgsSchema),
-          ]),
-          reason: 'the chained alias must reach the same closed call shape',
-        );
-      },
-    );
+    test('an alias chain several fields deep folds to the same spec', () {
+      // `spec` -> `baseSpec` -> the direct construction on the base. Pins that
+      // alias resolution is not one-level-only: a fix that peels exactly one
+      // hop still fails here.
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(aliasedCallWhitelistLibrary, 'ChainedCommandComponent'),
+      );
+      final Map<String, Object?> def = aliasedDefFor(assembler, schema);
+      expect(
+        def['oneOf'],
+        equals(<Object?>[
+          kExpectedCallShape('greet', kExpectedGreetArgsSchema),
+        ]),
+        reason: 'the chained alias must reach the same closed call shape',
+      );
+    });
 
-    test(
-      'the aliased def is byte-for-byte the direct-construction def',
-      () {
-        // The two fixtures differ ONLY in how the spec field is spelled, so every
-        // part of the def the direct fixture emits must be identical here. Def
-        // NAMES are allowed to differ (not pinned by design); the def BODIES must
-        // not.
-        final SchemaEmitter aliased = SchemaEmitter();
-        final Map<String, Object?> aliasedSchema =
-            aliased.emit(read(aliasedCallWhitelistLibrary, 'AliasedCommandComponent'));
-        final SchemaEmitter direct = SchemaEmitter();
-        final Map<String, Object?> directSchema =
-            direct.emit(read(callWhitelistLibrary, 'CommandComponent'));
-        expect(
-          aliasedDefFor(aliased, aliasedSchema),
-          equals(directDefFor(direct, directSchema)),
-          reason:
-              'an aliased FunctionSpec and a direct construction of the same '
-              'spec must emit the same whitelist def body',
-        );
-      },
-    );
+    test('the aliased def is byte-for-byte the direct-construction def', () {
+      // The two fixtures differ ONLY in how the spec field is spelled, so every
+      // part of the def the direct fixture emits must be identical here. Def
+      // NAMES are allowed to differ (not pinned by design); the def BODIES must
+      // not.
+      final SchemaAssembler aliased = SchemaAssembler();
+      final Map<String, Object?> aliasedSchema = aliased.emit(
+        read(aliasedCallWhitelistLibrary, 'AliasedCommandComponent'),
+      );
+      final SchemaAssembler direct = SchemaAssembler();
+      final Map<String, Object?> directSchema = direct.emit(
+        read(callWhitelistLibrary, 'CommandComponent'),
+      );
+      expect(
+        aliasedDefFor(aliased, aliasedSchema),
+        equals(directDefFor(direct, directSchema)),
+        reason:
+            'an aliased FunctionSpec and a direct construction of the same '
+            'spec must emit the same whitelist def body',
+      );
+    });
 
-    test(
-      'the AST-fold route emits the same whitelist def for the aliased spec',
-      () async {
-        // The second half of the Step 3 regression, on the OTHER reader route.
-        // `annotation_reader.dart`'s declaration-AST fallback builds a
-        // PropAnnotation that sets neither calls: nor contract:, so a prop whose
-        // @A2uiGenProp constant cannot be computed loses the whitelist the same
-        // way — and the emitter then has nothing to branch on.
-        //
-        // The AST route is forced by `kCanonicalAnnotationStandInsUnresolvablePropConst`
-        // (see `resolveAstFoldPropsHost`): `A2uiGenProp`'s constructor is non-`const`,
-        // so every `@A2uiGenProp(...)` application is an unresolvable constant and the
-        // reader must fold its arguments off the declaration AST. The spec the whitelist
-        // names is the const ALIAS shape, declared in an imported library.
-        final LibraryElement astLibrary = await resolveAstFoldPropsHost(
-          _kAstFoldWhitelistSource,
-          hostUri: 'package:my_app/lib/ast_fold_command.dart',
-          extraFiles: <SyntheticFile>[
-            SyntheticFile(
-              'package:my_app/lib/greet_function.dart',
-              _kAliasedGreetLibrary,
-            ),
-            SyntheticFile(
-              'package:my_app/lib/greet_function.g.dart',
-              _kAliasedGreetPart,
-            ),
-          ],
-        );
-        final SchemaEmitter emitter = SchemaEmitter();
-        final Map<String, Object?> schema = emitter.emit(
-          read(astLibrary, 'AstWhitelistComponent'),
-        );
-        final Map<String, Object?> def = aliasedDefFor(emitter, schema);
-        expect(
-          def['oneOf'],
-          equals(<Object?>[
-            kExpectedCallShape('greet', kExpectedAstGreetArgsSchema),
-          ]),
-          reason:
-              'the declaration-AST fallback must thread calls:/contract: so the '
-              'whitelist def is emitted there too, not just on the constant route',
-        );
-      },
-    );
+    test('the AST-fold route emits the same whitelist def for the aliased spec', () async {
+      // The second half of the Step 3 regression, on the OTHER reader route.
+      // `annotation_reader.dart`'s declaration-AST fallback builds a
+      // PropAnnotation that sets neither calls: nor contract:, so a prop whose
+      // @A2uiGenProp constant cannot be computed loses the whitelist the same
+      // way — and the assembler then has nothing to branch on.
+      //
+      // The AST route is forced by [_kStep2AnnotationsAstRoute] (see
+      // [_resolveArgsHost]'s `astRoute`): `A2uiGenProp`'s constructor is
+      // non-`const`, so every `@A2uiGenProp(...)` application is an unresolvable
+      // constant and the reader must fold its arguments — including the NESTED
+      // `call: A2uiCall(...)` carrier — off the declaration AST. The spec the
+      // whitelist names is the const ALIAS shape, declared in an imported library.
+      final LibraryElement astLibrary = await _resolveArgsHost(
+        _kAstFoldWhitelistSource,
+        'package:my_app/lib/ast_fold_command.dart',
+        astRoute: true,
+        extraFiles: <SyntheticFile>[
+          SyntheticFile(
+            'package:my_app/lib/greet_function.dart',
+            _kAliasedGreetLibrary,
+          ),
+          SyntheticFile(
+            'package:my_app/lib/greet_function.g.dart',
+            _kAliasedGreetPart,
+          ),
+        ],
+      );
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(astLibrary, 'AstWhitelistComponent'),
+      );
+      final Map<String, Object?> def = aliasedDefFor(assembler, schema);
+      expect(
+        def['oneOf'],
+        equals(<Object?>[
+          kExpectedCallShape('greet', kExpectedAstGreetArgsSchema),
+        ]),
+        reason:
+            'the declaration-AST fallback must fold the nested call: carrier '
+            'and thread calls:/contract: so the '
+            'whitelist def is emitted there too, not just on the constant route',
+      );
+    });
   });
 
   // ===========================================================================
@@ -4175,19 +4694,19 @@ void main() {
   // the parts that only show up at N > 1, the $defs dedup, and the separate
   // ACTION axis:
   //
-  // 1. a prop with `calls: <FunctionSpec>[A.spec, B.spec]` +
-  //    `contract: CallContract.callOnly` emits a def whose `oneOf` has exactly
+  // 1. a prop with `call: A2uiCall(calls: <FunctionSpec>[A.spec, B.spec],
+  //    contract: CallContract.callOnly)` emits a def whose `oneOf` has exactly
   //    one entry per call, in the calls-list (declaration) order, each
   //    discriminated by its own `@call` const and carrying THAT function's
   //    `argumentSchemaMap`;
   // 2. two props with the same (contract + calls list) share ONE `$defs` entry
   //    under the same def name; a different calls set/contract gets its own;
-  // 3. `ActionContract.eventOnly` on `@A2uiGenAction` restricts the Action
+  // 3. `ActionContract.eventOnly` on the `action:` carrier restricts the Action
   //    schema to the event branch — a separate, orthogonal axis to
   //    `CallContract` and to writable.
   //
   // The def NAMES are deliberately not pinned (same ruling as Step 1): every
-  // assertion resolves the marker the emitter actually chose. What IS pinned is
+  // assertion resolves the marker the assembler actually chose. What IS pinned is
   // that the names two identically-contracted props get are EQUAL — that is
   // what dedup means on the wire.
   //
@@ -4195,12 +4714,13 @@ void main() {
   //
   // * `package:a2uigen_annotation` gains `ActionContract` — the closed const set
   //   `any` / `eventOnly`, each carrying `allowEvent` / `allowFunctionCall` —
-  //   and `A2uiGenAction` gains `final ActionContract? contract;` (null = the
+  //   and the `action: A2uiAction(...)` carrier carries
+  //   `final ActionContract? contract;` (null = the
   //   published two-branch union). Nothing new lands on `CallContract`.
   // * `PropFieldEntry` gains the action-contract read (surfaced as
   //   `actionContract`; read through a dynamic bridge below so this file keeps
   //   compiling before it lands).
-  // * `SchemaEmitter._callDefinition` iterates the whole calls list;
+  // * `SchemaAssembler._callDefinition` iterates the whole calls list;
   //   `_callDefName` keys on the full ordered list; `_recordCatalogDef` dedups
   //   identical (contract + calls) entries; the action kind consults the
   //   contract before returning the published union.
@@ -4227,7 +4747,8 @@ void main() {
         property.containsKey('catalogDefRef'),
         isTrue,
         reason:
-            'a calls:+callOnly prop must emit a catalogDefRef marker, got '
+            'a call: A2uiCall(calls:, callOnly) prop must emit a catalogDefRef '
+            'marker, got '
             '${property.keys}',
       );
       final Object? marker = property['catalogDefRef'];
@@ -4246,15 +4767,15 @@ void main() {
     }
 
     /// The catalog definition the property [name] of [schema] references,
-    /// resolved through [emitter]'s [SchemaEmitter.lastCatalogDefinitions]
+    /// resolved through [assembler]'s [SchemaAssembler.lastCatalogDefinitions]
     /// under the key the marker names.
     Map<String, Object?> defOf(
-      SchemaEmitter emitter,
+      SchemaAssembler assembler,
       Map<String, Object?> schema,
       String name,
     ) {
       final String ref = defRef(schema, name);
-      final Map<String, Object?>? defs = emitter.lastCatalogDefinitions;
+      final Map<String, Object?>? defs = assembler.lastCatalogDefinitions;
       expect(
         defs,
         isA<Map<String, Object?>>(),
@@ -4276,11 +4797,11 @@ void main() {
     /// The `oneOf` member list of the whitelist def the property [name] of
     /// [schema] references, failing the test when the def carries none.
     List<Object?> oneOfOf(
-      SchemaEmitter emitter,
+      SchemaAssembler assembler,
       Map<String, Object?> schema,
       String name,
     ) {
-      final Map<String, Object?> def = defOf(emitter, schema, name);
+      final Map<String, Object?> def = defOf(assembler, schema, name);
       expect(
         def['oneOf'],
         isA<List<Object?>>(),
@@ -4309,9 +4830,9 @@ void main() {
       return props['args'];
     }
 
-    test('the fixture\'s second spec is the emitter\'s own args schema', () {
+    test('the fixture\'s second spec is the assembler\'s own args schema', () {
       // Same discipline as Step 1's pin, for the NEW spec: if the hand-written
-      // ShoutFunction.spec drifts from SchemaEmitter.emitArgs, the multi-call
+      // ShoutFunction.spec drifts from SchemaAssembler.emitArgs, the multi-call
       // args assertion below pins a schema the generator would never produce.
       expectSchema(
         emitArgs(multiCallLibrary, 'ShoutFunction'),
@@ -4324,10 +4845,11 @@ void main() {
     });
 
     test('two whitelisted calls emit a oneOf with exactly two entries', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'MultiCommandComponent'));
-      final List<Object?> members = oneOfOf(emitter, schema, 'command');
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'MultiCommandComponent'),
+      );
+      final List<Object?> members = oneOfOf(assembler, schema, 'command');
 
       expect(
         members,
@@ -4345,10 +4867,7 @@ void main() {
       );
       expect(
         members.map(argsOf).toList(),
-        equals(<Object?>[
-          kExpectedGreetArgsSchema,
-          kExpectedShoutArgsSchema,
-        ]),
+        equals(<Object?>[kExpectedGreetArgsSchema, kExpectedShoutArgsSchema]),
         reason:
             'each entry carries THAT function\'s own argumentSchemaMap '
             'verbatim — not one shared args schema, not the union of both',
@@ -4356,10 +4875,11 @@ void main() {
     });
 
     test('each multi-call entry is its own closed call shape', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'MultiCommandComponent'));
-      final List<Object?> members = oneOfOf(emitter, schema, 'command');
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'MultiCommandComponent'),
+      );
+      final List<Object?> members = oneOfOf(assembler, schema, 'command');
 
       expect(
         members,
@@ -4378,10 +4898,11 @@ void main() {
       // Discriminating against an implementation that keys the branches by name
       // (or sorts them): the same two specs, spelled in the opposite order,
       // must yield the opposite branch order.
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'SwappedCommandComponent'));
-      final List<Object?> members = oneOfOf(emitter, schema, 'command');
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'SwappedCommandComponent'),
+      );
+      final List<Object?> members = oneOfOf(assembler, schema, 'command');
 
       expect(
         members.map(callNameOf).toList(),
@@ -4394,9 +4915,10 @@ void main() {
     });
 
     test('the multi-call prop\'s own map stays marker plus annotations', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'MultiCommandComponent'));
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'MultiCommandComponent'),
+      );
       final Map<String, Object?> command = prop(schema, 'command');
       final String ref = defRef(schema, 'command');
 
@@ -4415,9 +4937,10 @@ void main() {
     test('two props with the same contract and calls share ONE def', () {
       // $defs dedup: the same (contract + calls list) on two props of one model
       // must produce ONE def entry, referenced by the SAME name from both.
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'PairCommandComponent'));
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'PairCommandComponent'),
+      );
 
       final String leftRef = defRef(schema, 'left');
       final String rightRef = defRef(schema, 'right');
@@ -4430,7 +4953,8 @@ void main() {
       );
 
       // The Weight def every component carries, plus exactly ONE whitelist def.
-      final Map<String, Object?>? emittedDefs = emitter.lastCatalogDefinitions;
+      final Map<String, Object?>? emittedDefs =
+          assembler.lastCatalogDefinitions;
       expect(
         emittedDefs,
         isA<Map<String, Object?>>(),
@@ -4459,12 +4983,14 @@ void main() {
     test('a different calls set gets its own def', () {
       // The dedup key cannot be the contract alone: the same contract with a
       // SUBSET of the calls must not borrow the pair's def.
-      final SchemaEmitter pairEmitter = SchemaEmitter();
-      final Map<String, Object?> pairSchema =
-          pairEmitter.emit(read(multiCallLibrary, 'PairCommandComponent'));
-      final SchemaEmitter singleEmitter = SchemaEmitter();
-      final Map<String, Object?> singleSchema =
-          singleEmitter.emit(read(multiCallLibrary, 'SingleCommandComponent'));
+      final SchemaAssembler pairEmitter = SchemaAssembler();
+      final Map<String, Object?> pairSchema = pairEmitter.emit(
+        read(multiCallLibrary, 'PairCommandComponent'),
+      );
+      final SchemaAssembler singleEmitter = SchemaAssembler();
+      final Map<String, Object?> singleSchema = singleEmitter.emit(
+        read(multiCallLibrary, 'SingleCommandComponent'),
+      );
 
       final String pairRef = defRef(pairSchema, 'left');
       final String singleRef = defRef(singleSchema, 'command');
@@ -4486,9 +5012,10 @@ void main() {
     });
 
     test('one model with two different whitelists records two defs', () {
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'FormCommandComponent'));
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'FormCommandComponent'),
+      );
 
       final String sendRef = defRef(schema, 'send');
       final String shoutRef = defRef(schema, 'shoutOnly');
@@ -4498,7 +5025,7 @@ void main() {
         reason: 'two different whitelists in one model are two defs',
       );
 
-      final Map<String, Object?> defs = emitter.lastCatalogDefinitions!;
+      final Map<String, Object?> defs = assembler.lastCatalogDefinitions!;
       expect(
         defs.keys.where((String name) => name != 'Weight').toSet(),
         equals(<String>{
@@ -4510,12 +5037,12 @@ void main() {
             '${defs.keys}',
       );
       expect(
-        oneOfOf(emitter, schema, 'send').map(callNameOf).toList(),
+        oneOfOf(assembler, schema, 'send').map(callNameOf).toList(),
         equals(<Object?>['greet', 'shout']),
         reason: 'the multi-call def keeps both branches',
       );
       expect(
-        oneOfOf(emitter, schema, 'shoutOnly').map(callNameOf).toList(),
+        oneOfOf(assembler, schema, 'shoutOnly').map(callNameOf).toList(),
         equals(<Object?>['shout']),
         reason:
             'the single-call def keeps only its own branch (the defs are '
@@ -4523,17 +5050,17 @@ void main() {
       );
     });
 
-    test('def naming is deterministic across emitters and re-emits', () {
+    test('def naming is deterministic across assemblers and re-emits', () {
       // The catalog is a build artifact: the same model must produce the same
       // def name every time, or two builds diff for no reason.
       final PropsModel model = read(multiCallLibrary, 'MultiCommandComponent');
-      final String firstName = defRef(SchemaEmitter().emit(model), 'command');
+      final String firstName = defRef(SchemaAssembler().emit(model), 'command');
       expect(
-        defRef(SchemaEmitter().emit(model), 'command'),
+        defRef(SchemaAssembler().emit(model), 'command'),
         equals(firstName),
-        reason: 'a fresh emitter names the same whitelist the same way',
+        reason: 'a fresh assembler names the same whitelist the same way',
       );
-      final SchemaEmitter reused = SchemaEmitter();
+      final SchemaAssembler reused = SchemaAssembler();
       reused.emit(model);
       reused.emit(model);
       expect(
@@ -4545,12 +5072,12 @@ void main() {
 
     test('a multi-call whitelist unbundles to a bare local ref on the wire', () {
       final PropsModel model = read(multiCallLibrary, 'MultiCommandComponent');
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> markerForm = emitter.emit(model);
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> markerForm = assembler.emit(model);
       final String ref = defRef(markerForm, 'command');
 
       expectSchema(
-        SchemaEmitter().emitWire(model),
+        SchemaAssembler().emitWire(model),
         <String, Object?>{
           'type': 'object',
           'properties': <String, Object?>{
@@ -4569,9 +5096,9 @@ void main() {
             'prop\'s own survives)',
       );
       expectSchema(
-        _unbundleMarkers(markerForm, emitter.lastCatalogDefinitions!)
+        _unbundleMarkers(markerForm, assembler.lastCatalogDefinitions!)
             as Map<String, Object?>,
-        SchemaEmitter().emitWire(model),
+        SchemaAssembler().emitWire(model),
         reason:
             'the marker form round-tripped through the SDK unbundler replica '
             'must agree with emitWire',
@@ -4582,10 +5109,11 @@ void main() {
       // The dedup invariant at N > 1: a shared def must stay prop-independent,
       // or a second prop with the same whitelist but a different description
       // would silently borrow the first one's text.
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(multiCallLibrary, 'MultiCommandComponent'));
-      final Map<String, Object?> def = defOf(emitter, schema, 'command');
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(multiCallLibrary, 'MultiCommandComponent'),
+      );
+      final Map<String, Object?> def = defOf(assembler, schema, 'command');
       for (final String keyword in _annotationKeywords) {
         expect(
           def.containsKey(keyword),
@@ -4606,36 +5134,27 @@ void main() {
     // The reader half is read through a dynamic bridge (like Step 1's
     // callsOf/contractOf) so this file keeps compiling until the field lands.
 
-    /// `[entry]`'s action-contract member, failing with [whenMissing] when the
-    /// model does not declare it. Dynamic: the field does not exist yet, and a
-    /// plain `entry.actionContract` would not compile — this file must keep
-    /// compiling so the wire-fidelity goldens stay runnable. The bridge turns
-    /// "field missing" into a named failure instead of a raw NoSuchMethodError.
-    /// Once the field lands, delete this and use the typed getter.
+    /// `[entry]`'s action-contract member.
     Object? actionContractOf(PropFieldEntry entry, String whenMissing) {
-      try {
-        return (entry as dynamic).actionContract;
-      } on NoSuchMethodError {
-        fail(whenMissing);
-      }
+      return entry.actionContract;
     }
 
     test('eventOnly emits the Action schema with only the event branch', () {
       final PropsModel model = read(eventActionLibrary, 'EventActionComponent');
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema = emitter.emit(model);
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(model);
       final Map<String, Object?> onPress = property(schema, 'onPress');
 
       final Map<String, Object?> union = resolveActionUnion(
         onPress,
-        emitter.lastCatalogDefinitions,
+        assembler.lastCatalogDefinitions,
       );
       expect(
         unionBranches(union),
         equals(<Object?>[eventBranch()]),
         reason:
-            'an @A2uiGenAction(contract: ActionContract.eventOnly) prop keeps '
-            'the published event member and loses the functionCall member',
+            'an action: A2uiAction(contract: ActionContract.eventOnly) prop '
+            'keeps the published event member and loses the functionCall member',
       );
       expect(
         onPress['description'],
@@ -4646,16 +5165,16 @@ void main() {
 
     test('eventOnly leaves no functionCall branch anywhere in the shape', () {
       final PropsModel model = read(eventActionLibrary, 'EventActionComponent');
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema = emitter.emit(model);
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(model);
       final Map<String, Object?> onPress = property(schema, 'onPress');
 
       // The restriction must be visible on the WHOLE emitted property, however
-      // the emitter spells it: neither the property nor any def it points at may
+      // the assembler spells it: neither the property nor any def it points at may
       // mention the FunctionCall common type or carry a functionCall key.
       final Map<String, Object?> union = resolveActionUnion(
         onPress,
-        emitter.lastCatalogDefinitions,
+        assembler.lastCatalogDefinitions,
       );
       expect(
         unionBranches(union),
@@ -4666,7 +5185,7 @@ void main() {
       );
       for (final Object? node in <Object?>[
         onPress,
-        emitter.lastCatalogDefinitions,
+        assembler.lastCatalogDefinitions,
       ]) {
         expect(
           _containsCommonRef(node, 'FunctionCall'),
@@ -4704,10 +5223,10 @@ void main() {
       // no restriction at all: the published two-branch Action union, i.e.
       // exactly the behaviour eventOnly exists to forbid. The restriction has to
       // live where unbundling cannot delete it: a local `$defs` entry, or the
-      // property with no common-type marker. Which of the two, is the emitter's
+      // property with no common-type marker. Which of the two, is the assembler's
       // choice — `resolveActionUnion` follows either.
       final PropsModel model = read(eventActionLibrary, 'EventActionComponent');
-      final SchemaEmitter wireEmitter = SchemaEmitter();
+      final SchemaAssembler wireEmitter = SchemaAssembler();
       final Map<String, Object?> wire = wireEmitter.emitWire(model);
       final Map<String, Object?> onPress = property(wire, 'onPress');
 
@@ -4746,8 +5265,9 @@ void main() {
     });
 
     test('an action with no contract keeps the published union unchanged', () {
-      // The no-regression pin: the bare `@A2uiGenAction()` spelling is exactly
-      // what the existing '@A2uiGenAction emits the Action union' test pins.
+      // The no-regression pin: the bare `action: A2uiAction()` spelling is
+      // exactly what the existing 'action: A2uiAction() emits the Action union'
+      // test pins.
       final Map<String, Object?> schema = emit(
         eventActionLibrary,
         'EventActionComponent',
@@ -4768,23 +5288,19 @@ void main() {
         eventActionLibrary,
         'EventActionComponent',
       );
-      expectSchema(
-        property(schema, 'onLongPress'),
-        <String, Object?>{
-          ...action(),
-          'description': 'Explicitly both branches',
-        },
-        reason: 'any is the current behaviour: both branches, unchanged',
-      );
+      expectSchema(property(schema, 'onLongPress'), <String, Object?>{
+        ...action(),
+        'description': 'Explicitly both branches',
+      }, reason: 'any is the current behaviour: both branches, unchanged');
     });
 
     test('the restricted union is the only shape the axis adds', () {
       // The axis must not leak: beyond the shared Weight def, an eventOnly model
       // introduces at most ONE new definition (its restricted union), and it is
       // not a whitelist call union.
-      final SchemaEmitter emitter = SchemaEmitter();
-      emitter.emit(read(eventActionLibrary, 'EventActionComponent'));
-      final Map<String, Object?> defs = emitter.lastCatalogDefinitions!;
+      final SchemaAssembler assembler = SchemaAssembler();
+      assembler.emit(read(eventActionLibrary, 'EventActionComponent'));
+      final Map<String, Object?> defs = assembler.lastCatalogDefinitions!;
 
       expect(
         defs['Weight'],
@@ -4819,18 +5335,17 @@ void main() {
           'the action-contract field (suggested name `actionContract`) to '
           'PropFieldEntry and thread it in PropClassifier.readField';
       final Object? onPress = actionContractOf(
-        model.fields.singleWhere(
-          (PropFieldEntry f) => f.name == 'onPress',
-        ),
+        model.fields.singleWhere((PropFieldEntry f) => f.name == 'onPress'),
         missing,
       );
       expect(
         onPress,
         isNotNull,
-        reason: 'the eventOnly contract must reach the model, not stay on the '
+        reason:
+            'the eventOnly contract must reach the model, not stay on the '
             'annotation',
       );
-      final dynamic contract = onPress;
+      final ActionContract contract = onPress as ActionContract;
       expect(
         <Object?>[contract.allowEvent, contract.allowFunctionCall],
         equals(<Object?>[true, false]),
@@ -4844,19 +5359,19 @@ void main() {
       expect(
         onTap,
         isNull,
-        reason: 'a bare @A2uiGenAction() reports no explicit contract',
+        reason: 'a bare action: A2uiAction() reports no explicit contract',
       );
 
-      final dynamic any = actionContractOf(
+      final ActionContract any = actionContractOf(
         model.fields.singleWhere((PropFieldEntry f) => f.name == 'onLongPress'),
         missing,
-      );
+      ) as ActionContract;
       expect(
         <Object?>[any.allowEvent, any.allowFunctionCall],
         equals(<Object?>[true, true]),
         reason:
             'an explicit contract: any reaches the model as a VALUE (both '
-            'branches on), not as null — otherwise the emitter cannot tell an '
+            'branches on), not as null — otherwise the assembler cannot tell an '
             'author\'s explicit any from an absent contract',
       );
     });
@@ -4866,9 +5381,10 @@ void main() {
       // that ALSO carries a calls:+callOnly prop must not disturb the whitelist
       // def, and the action prop must not be routed through the whitelist
       // channel.
-      final SchemaEmitter emitter = SchemaEmitter();
-      final Map<String, Object?> schema =
-          emitter.emit(read(mixedAxisLibrary, 'MixedAxisComponent'));
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> schema = assembler.emit(
+        read(mixedAxisLibrary, 'MixedAxisComponent'),
+      );
 
       final Map<String, Object?> command = property(schema, 'command');
       expect(
@@ -4878,13 +5394,15 @@ void main() {
             'the calls:+callOnly prop still emits its whitelist marker: '
             '${command.keys}',
       );
-      final String defName =
-          (command['catalogDefRef']! as String).substring(r'#/$defs/'.length);
-      final Map<String, Object?> defs = emitter.lastCatalogDefinitions!;
+      final String defName = (command['catalogDefRef']! as String).substring(
+        r'#/$defs/'.length,
+      );
+      final Map<String, Object?> defs = assembler.lastCatalogDefinitions!;
       expect(
         defs.containsKey(defName),
         isTrue,
-        reason: 'the whitelist def is recorded beside the action prop: '
+        reason:
+            'the whitelist def is recorded beside the action prop: '
             '${defs.keys}',
       );
 
@@ -4904,7 +5422,7 @@ void main() {
       // The restriction itself is pinned on the WIRE form of this same model:
       // an inline narrowing beside the shared `Action` marker is deleted by the
       // unbundler, so the authored form cannot prove anything here.
-      final SchemaEmitter wireEmitter = SchemaEmitter();
+      final SchemaAssembler wireEmitter = SchemaAssembler();
       final Map<String, Object?> wire = wireEmitter.emitWire(
         read(mixedAxisLibrary, 'MixedAxisComponent'),
       );
@@ -4941,4 +5459,1204 @@ void main() {
       );
     });
   });
+
+  // ===========================================================================
+  // S2.3 — the assembler owns the D16/D17/D18 merge rules.
+  //
+  // **D16** (merge and collision): the object schema is
+  //   `{ 'type': 'object', 'properties': {...}, 'required': [...], ...traits }`
+  // with `properties` / `required` in declaration order; a trait key that
+  // collides with an ASSEMBLED key is a build error that names the owner (the
+  // component's contract name, the args class's name).
+  // **D17** (the `allOf` convention, forward): the one exception is
+  //   `traits: {'allOf': [...]}` — then NO top-level `type`/`properties`/
+  //   `required` is emitted and one object member
+  //   `{ 'type': 'object', 'properties': {...}, 'required': [...] }` is appended
+  // as the LAST element of that `allOf` (the published `CheckBox` shape:
+  //   `{'type': 'object', 'allOf': [{'$ref': …/Checkable}, <own branch>]}`).
+  // **D17** (reverse): `SchemaAssembler.splitAllOf` takes the ONE member that
+  // carries `properties` out of an authored `allOf` and keeps the rest verbatim;
+  // more than one such member is a build error.
+  // **D18** (the codec base): the resolved codec schema is the field's base; the
+  //   field description overrides a codec description; the Dart default is the
+  // ONLY source of the schema `default`; and for an **exact** codec a differing
+  // description, a differing default, or a codec default with no Dart default is
+  // a build error naming the offending field.
+  //
+  // ## The API contract these groups assume
+  //
+  // * `emit` / `emitWire` / `emitArgs` / `emitArgsWire` all take an optional
+  //   `Map<String, Object?>? traits` — the merge happens in the assembler, not
+  //   in the caller;
+  // * `static ({List<Object?> keptMembers, Map<String, Object?>? objectMember})
+  //   splitAllOf(List<Object?> allOf)` is the reverse direction;
+  // * every collision is an [InvalidGenerationSourceError] (a build error, not a
+  //   silent drop and not a `StateError`), and its message names the owner:
+  //   `component "Trait"` / `args "TraitArgs"` for D16/D17, the field name for
+  //   D18.
+  // ===========================================================================
+
+  group('D16 traits merge and conflicts', () {
+    /// The D16/D17 subject: one required string field, so the assembled object
+    /// carries `type`, `properties` (component + label + weight) and `required`.
+    /// [description] spells `@A2uiGenComponent(description:)`.
+    PropsModel traitComponent({String? description}) => PropsModel(
+      componentName: 'Trait',
+      componentClassName: 'TraitComponent',
+      componentBaseName: r'$TraitComponent',
+      propsClassName: 'TraitProps',
+      builderName: 'build',
+      description: description,
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'label',
+          kind: PropFieldKind.string,
+          required: true,
+          nullable: true,
+          description: 'The label',
+          scalar: ScalarType.string,
+        ),
+      ],
+    );
+
+    /// The assembled form with NO traits — the other code path, so a merge
+    /// assertion never compares a map with itself.
+    Map<String, Object?> assembled({String? description}) =>
+        SchemaAssembler().emit(traitComponent(description: description));
+
+    /// The args counterpart: `unevaluatedProperties: false` is always assembled,
+    /// `anyOf` only when the args class declares the branch list.
+    FunctionModel traitArgs({List<Object?>? topAnyOf}) => FunctionModel(
+      functionName: 'traitNoop',
+      functionClassName: 'TraitFunction',
+      functionBaseName: r'$TraitFunction',
+      argsClassName: 'TraitArgs',
+      bodyName: 'call',
+      bodyReturnType: 'Object?',
+      returnType: A2uiReturnType.any,
+      topAnyOf: topAnyOf,
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'text',
+          kind: PropFieldKind.string,
+          required: true,
+          nullable: false,
+          description: 'The text',
+          scalar: ScalarType.string,
+        ),
+        PropFieldEntry(
+          name: 'other',
+          kind: PropFieldKind.string,
+          required: false,
+          nullable: true,
+        ),
+      ],
+    );
+
+    /// A D16 collision error naming the [owner] and the colliding [key].
+    Matcher traitConflict(String owner, String key) =>
+        isA<InvalidGenerationSourceError>().having(
+          (InvalidGenerationSourceError e) => e.message,
+          'message',
+          allOf(contains(owner), contains('"$key"'), contains('collid')),
+        );
+
+    test('a non-colliding trait merges beside the assembled keys', () {
+      final Map<String, Object?> plain = assembled();
+      expectSchema(
+        SchemaAssembler().emit(
+          traitComponent(),
+          traits: <String, Object?>{
+            'title': 'Trait title',
+            'additionalProperties': false,
+          },
+        ),
+        <String, Object?>{
+          ...plain,
+          'title': 'Trait title',
+          'additionalProperties': false,
+        },
+        reason:
+            'D16: traits merge into the assembled object; type/properties/'
+            'required (and the shared weight property) keep their assembled '
+            'shape',
+      );
+    });
+
+    test('an empty traits map is a no-op', () {
+      expectSchema(
+        SchemaAssembler().emit(traitComponent(), traits: <String, Object?>{}),
+        assembled(),
+        reason: 'no traits must not change one key of the assembled schema',
+      );
+    });
+
+    test('required keeps declaration order after a traits merge', () {
+      final Map<String, Object?> schema = SchemaAssembler().emit(
+        traitComponent(),
+        traits: <String, Object?>{'title': 'T'},
+      );
+      expect(
+        schema['required'],
+        equals(<Object?>['component', 'label']),
+        reason:
+            'D16: properties and required follow declaration order — merging '
+            'traits must not re-order or extend the assembled required list',
+      );
+      expect(
+        (schema['properties']! as Map<String, Object?>).keys.toList(),
+        equals(<String>['component', 'label', 'weight']),
+        reason: 'the assembled property order survives the merge',
+      );
+    });
+
+    test(
+      'each assembled key — type, properties, required — is a collision',
+      () {
+        for (final MapEntry<String, Object?> collision in <String, Object?>{
+          'type': 'array',
+          'properties': <String, Object?>{},
+          'required': <Object?>['elsewhere'],
+        }.entries) {
+          expect(
+            () => SchemaAssembler().emit(
+              traitComponent(),
+              traits: <String, Object?>{collision.key: collision.value},
+            ),
+            throwsA(traitConflict('Trait', collision.key)),
+            reason:
+                'a trait "${collision.key}" collides with the assembled '
+                'key and must fail the build naming the component',
+          );
+        }
+      },
+    );
+
+    test('a trait description collides only when the component declares one', () {
+      // No component description: the trait is the only description source, so
+      // it merges (D16 forbids collisions with ASSEMBLED keys, and the
+      // assembler emits `description` only when the component declares one).
+      expectSchema(
+        SchemaAssembler().emit(
+          traitComponent(),
+          traits: <String, Object?>{'description': 'From traits'},
+        ),
+        <String, Object?>{...assembled(), 'description': 'From traits'},
+        reason:
+            'a description trait on a description-less component is the '
+            'description, not a collision',
+      );
+      // With one: two authors of the same key is the D16 conflict.
+      expect(
+        () => SchemaAssembler().emit(
+          traitComponent(description: 'From the component'),
+          traits: <String, Object?>{'description': 'From traits'},
+        ),
+        throwsA(traitConflict('Trait', 'description')),
+        reason:
+            'the component description and a description trait cannot both '
+            'own the top-level description key',
+      );
+    });
+
+    test('a trait colliding with the always-assembled args keys fails the build', () {
+      // `unevaluatedProperties: false` is part of the assembled args schema, so
+      // a trait spelling it is a collision, and the owner is the ARGS CLASS.
+      expect(
+        () => SchemaAssembler().emitArgs(
+          traitArgs(),
+          traits: <String, Object?>{'unevaluatedProperties': true},
+        ),
+        throwsA(traitConflict('TraitArgs', 'unevaluatedProperties')),
+        reason:
+            'an args trait colliding with the assembled '
+            'unevaluatedProperties must name the args class',
+      );
+      // A non-colliding args trait still merges.
+      final Map<String, Object?> merged = SchemaAssembler().emitArgs(
+        traitArgs(),
+        traits: <String, Object?>{'minProperties': 1},
+      );
+      expectSchema(merged, <String, Object?>{
+        ...SchemaAssembler().emitArgs(traitArgs()),
+        'minProperties': 1,
+      });
+    });
+
+    test('the top-level anyOf makes a traits anyOf a collision', () {
+      // The args class declares the required-branch escape hatch, so `anyOf`
+      // IS an assembled key here — D16's rule is about the assembled map, not a
+      // fixed key list.
+      expect(
+        () => SchemaAssembler().emitArgs(
+          traitArgs(
+            topAnyOf: <Object?>[
+              <String, Object?>{
+                'required': <Object?>['text'],
+              },
+            ],
+          ),
+          traits: <String, Object?>{
+            'anyOf': <Object?>[
+              <String, Object?>{
+                'required': <Object?>['other'],
+              },
+            ],
+          },
+        ),
+        throwsA(traitConflict('TraitArgs', 'anyOf')),
+        reason:
+            'an args class with a top-level anyOf cannot also receive one '
+            'through traits',
+      );
+      // Without a declared branch list there is nothing to collide with.
+      expect(
+        SchemaAssembler()
+            .emitArgs(
+              traitArgs(),
+              traits: <String, Object?>{
+                'anyOf': <Object?>[
+                  <String, Object?>{
+                    'required': <Object?>['other'],
+                  },
+                ],
+              },
+            )
+            .containsKey('anyOf'),
+        isTrue,
+        reason: 'an args class with NO top-level anyOf accepts the trait',
+      );
+    });
+
+    test('merged trait values are copies, not the authored maps', () {
+      final Map<String, Object?> traits = <String, Object?>{
+        'examples': <Object?>['first', 'second'],
+      };
+      final Map<String, Object?> schema = SchemaAssembler().emit(
+        traitComponent(),
+        traits: traits,
+      );
+      expect(schema['examples'], equals(<Object?>['first', 'second']));
+      // The emitted map is the assembler's own to hand on; mutating it must not
+      // reach back into the authored annotation constant (which is shared by
+      // every component carrying the same codec/traits), and vice versa.
+      (schema['examples']! as List<Object?>).add('third');
+      expect(
+        traits['examples'],
+        equals(<Object?>['first', 'second']),
+        reason: 'the authored traits map must be immutable to the emission',
+      );
+    });
+  });
+
+  group('D17 the allOf convention (forward)', () {
+    /// The D17 subject: a component whose schema an author mixes into through
+    /// `traits: {'allOf': [...]}` — the published `CheckBox`/`TextField` shape.
+    PropsModel allOfComponent({String? description}) => PropsModel(
+      componentName: 'Mixin',
+      componentClassName: 'MixinComponent',
+      componentBaseName: r'$MixinComponent',
+      propsClassName: 'MixinProps',
+      builderName: 'build',
+      description: description,
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'label',
+          kind: PropFieldKind.string,
+          required: true,
+          nullable: true,
+          description: 'The label',
+          scalar: ScalarType.string,
+        ),
+      ],
+    );
+
+    /// The `Checkable` mixin reference the published input components carry — a
+    /// member with no `properties`, so the reverse direction keeps it verbatim.
+    Map<String, Object?> checkableRef() => <String, Object?>{
+      r'$ref': 'common_types.json#/\$defs/Checkable',
+    };
+
+    Map<String, Object?> assembledMixin({String? description}) =>
+        SchemaAssembler().emit(allOfComponent(description: description));
+
+    /// The object member D17 says the assembler must append.
+    Map<String, Object?> expectedMember() {
+      final Map<String, Object?> plain = assembledMixin();
+      return <String, Object?>{
+        'type': 'object',
+        'properties': plain['properties'],
+        'required': plain['required'],
+      };
+    }
+
+    test('traits.allOf suppresses the top-level type/properties/required', () {
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        allOfComponent(),
+        traits: <String, Object?>{
+          'allOf': <Object?>[checkableRef()],
+        },
+      );
+      for (final String structural in <String>[
+        'type',
+        'properties',
+        'required',
+      ]) {
+        expect(
+          envelope.containsKey(structural),
+          isFalse,
+          reason:
+              'D17: with an allOf convention the structural keys live in the '
+              'appended member, never at the top level — found "$structural"',
+        );
+      }
+      expect(
+        envelope['allOf'],
+        isA<List<Object?>>(),
+        reason: 'the envelope is an allOf list: ${envelope.keys}',
+      );
+    });
+
+    test('the assembled object is appended as the LAST allOf member', () {
+      final Map<String, Object?> constraint = <String, Object?>{
+        'type': 'object',
+        'required': <Object?>['checks'],
+      };
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        allOfComponent(),
+        traits: <String, Object?>{
+          'allOf': <Object?>[checkableRef(), constraint],
+        },
+      );
+      final List<Object?> members = envelope['allOf']! as List<Object?>;
+      expect(
+        members,
+        hasLength(3),
+        reason:
+            'the authored members plus exactly one appended object member: '
+            '${members.length}',
+      );
+      expectSchema(
+        members[0]! as Map<String, Object?>,
+        checkableRef(),
+        reason: 'the authored members keep their order',
+      );
+      expectSchema(
+        members[1]! as Map<String, Object?>,
+        constraint,
+        reason:
+            'an authored member that carries no properties is kept verbatim',
+      );
+      expectSchema(
+        members[2]! as Map<String, Object?>,
+        expectedMember(),
+        reason:
+            'D17: exactly one object member {type, properties, required} with '
+            'the assembled properties (component discriminator, fields, weight) '
+            'and required (component first) — appended LAST',
+      );
+    });
+
+    test(
+      'the appended member keeps the weight property and its catalog def',
+      () {
+        final SchemaAssembler assembler = SchemaAssembler();
+        final Map<String, Object?> envelope = assembler.emit(
+          allOfComponent(),
+          traits: <String, Object?>{
+            'allOf': <Object?>[checkableRef()],
+          },
+        );
+        final List<Object?> members = envelope['allOf']! as List<Object?>;
+        final Map<String, Object?> member =
+            members.last! as Map<String, Object?>;
+        expectSchema(
+          (member['properties']! as Map<String, Object?>)['weight']!
+              as Map<String, Object?>,
+          weightProperty(),
+          reason:
+              'the allOf form does not exempt the component from the shared '
+              'weight property',
+        );
+        expect(
+          assembler.lastCatalogDefinitions,
+          isNotNull,
+          reason:
+              'the marker written inside the member must still record its '
+              'catalog-level \$defs entry',
+        );
+        expect(
+          assembler.lastCatalogDefinitions!['Weight'],
+          equals(kExpectedWeightDefinition),
+          reason: 'the recorded Weight definition is the published one',
+        );
+      },
+    );
+
+    test('other trait keys stay at the top level beside allOf', () {
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        allOfComponent(),
+        traits: <String, Object?>{
+          'allOf': <Object?>[checkableRef()],
+          'description': 'A mixed-in component',
+          'additionalProperties': false,
+        },
+      );
+      expect(
+        envelope['description'],
+        'A mixed-in component',
+        reason:
+            'D17 suppresses only type/properties/required; an annotation '
+            'keyword trait still sits at the top level',
+      );
+      expect(envelope['additionalProperties'], isFalse);
+      expect(
+        envelope.containsKey('type'),
+        isFalse,
+        reason: 'the structural keys stay suppressed whatever else merges',
+      );
+    });
+
+    test(
+      'a traits allOf that is not a list fails the build, naming the owner',
+      () {
+        expect(
+          () => SchemaAssembler().emit(
+            allOfComponent(),
+            traits: <String, Object?>{
+              'allOf': r'common_types.json#/$defs/Checkable',
+            },
+          ),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('Mixin'),
+                contains('allOf'),
+                contains('not a list'),
+              ),
+            ),
+          ),
+          reason:
+              'a scalar traits.allOf must fail the build naming the '
+              'component, not be coerced into a one-element list',
+        );
+        expect(
+          () => SchemaAssembler().emitArgs(
+            traitArgsForAllOf(),
+            traits: <String, Object?>{
+              'allOf': <String, Object?>{r'$ref': 'x'},
+            },
+          ),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('AllOfArgs'),
+                contains('allOf'),
+                contains('not a list'),
+              ),
+            ),
+          ),
+          reason: 'the args spelling names the ARGS CLASS as the owner',
+        );
+      },
+    );
+
+    test('authored allOf members are deep-copied, not aliased', () {
+      final Map<String, Object?> authored = <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'matrix': <String, Object?>{'type': 'boolean'},
+        },
+      };
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        allOfComponent(),
+        traits: <String, Object?>{
+          'allOf': <Object?>[authored],
+        },
+      );
+      final Map<String, Object?> kept =
+          (envelope['allOf']! as List<Object?>)[0]! as Map<String, Object?>;
+      expectSchema(kept, authored, reason: 'the member is kept verbatim');
+      expect(
+        identical(kept, authored),
+        isFalse,
+        reason: 'the emitted envelope must not hand back the authored const',
+      );
+      kept['required'] = <Object?>['mutated'];
+      expect(
+        authored.containsKey('required'),
+        isFalse,
+        reason:
+            'mutating the emission must not write through to the authored '
+            'annotation constant',
+      );
+    });
+
+    test('a component description is not lost by the allOf form', () {
+      const String description = 'A mixed component with its own docs';
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        allOfComponent(description: description),
+        traits: <String, Object?>{
+          'allOf': <Object?>[checkableRef()],
+        },
+      );
+      final Map<String, Object?> member =
+          (envelope['allOf']! as List<Object?>).last! as Map<String, Object?>;
+      final List<Object?> spellings = <Object?>[
+        envelope['description'],
+        member['description'],
+      ];
+      expect(
+        spellings.where((Object? value) => value == description).length,
+        1,
+        reason:
+            'D17 suppresses only type/properties/required, so the component\'s '
+            'own description must survive the allOf form exactly once (either '
+            'at the top level, like the published authored map, or on the '
+            'appended object member) — got '
+            'top=${envelope['description']} member=${member['description']}',
+      );
+    });
+
+    test('the allOf form reproduces the published ChoicePicker shape', () {
+      // The published `ChoicePicker` component is the D17 shape WITH a
+      // description:
+      //   { "type": "object", "description": "…", "allOf": [ {$ref},
+      //     { type, properties, required } ] }
+      // — the description sits at the TOP level, between `type` and `allOf`,
+      // and the object member carries only the three structural keys. The
+      // sibling inputs (Button / CheckBox / TextField / Slider) are the same
+      // envelope with the description omitted, so the two spellings the
+      // description test above allows collapse to exactly this one once the
+      // no-description case is pinned too.
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        allOfComponent(
+          description:
+              'A component that allows selecting one or '
+              'more options from a list.',
+        ),
+        traits: <String, Object?>{
+          'allOf': <Object?>[checkableRef()],
+        },
+      );
+      expect(
+        envelope.keys.toList(),
+        equals(<String>['description', 'allOf']),
+        reason:
+            'the published envelope carries the description beside allOf '
+            '(the top-level `type` it also spells is the key D17 suppresses, '
+            'since the appended member declares its own)',
+      );
+      final Map<String, Object?> member =
+          (envelope['allOf']! as List<Object?>).last! as Map<String, Object?>;
+      expect(
+        member.keys.toList(),
+        equals(<String>['type', 'properties', 'required']),
+        reason:
+            'the appended object member carries exactly the three '
+            'structural keys — no description of its own',
+      );
+    });
+
+    test('the allOf envelope survives the unbundling to the wire', () {
+      final SchemaAssembler assembler = SchemaAssembler();
+      final Map<String, Object?> wire = assembler.emitWire(
+        allOfComponent(),
+        traits: <String, Object?>{
+          'allOf': <Object?>[checkableRef()],
+        },
+      );
+      final List<Object?> members = wire['allOf']! as List<Object?>;
+      expect(members, hasLength(2));
+      expectSchema(members[0]! as Map<String, Object?>, checkableRef());
+      final Map<String, Object?> member = members[1]! as Map<String, Object?>;
+      expectSchema(
+        property(member, 'label'),
+        <String, Object?>{
+          r'$ref': r'common_types.json#/$defs/DynamicString',
+          'description': 'The label',
+        },
+        reason:
+            'the marker inside the appended member unbundles like any '
+            'other property',
+      );
+      expectSchema(
+        property(member, 'weight'),
+        kExpectedWireWeight,
+        reason: 'the local catalogDefRef marker becomes a bare local \$ref',
+      );
+      expect(
+        _mentionsKey(wire, 'commonTypesRef'),
+        isFalse,
+        reason:
+            'no marker key may survive into the wire form, in or out of '
+            'an allOf member',
+      );
+      expect(
+        _mentionsKey(wire, 'catalogDefRef'),
+        isFalse,
+        reason:
+            'no marker key may survive into the wire form, in or out of '
+            'an allOf member',
+      );
+    });
+  });
+
+  group('D17 the allOf convention (reverse: splitAllOf)', () {
+    /// The authored envelope of a published input component: the `Checkable`
+    /// reference plus the component's own object branch.
+    List<Object?> authoredEnvelope(Map<String, Object?> objectMember) {
+      return <Object?>[
+        <String, Object?>{r'$ref': r'common_types.json#/$defs/Checkable'},
+        objectMember,
+      ];
+    }
+
+    test('the one member carrying properties becomes the object member', () {
+      final Map<String, Object?> objectMember = <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'component': <String, Object?>{'const': 'CheckBox'},
+        },
+        'required': <Object?>['component'],
+      };
+      final ({List<Object?> keptMembers, Map<String, Object?>? objectMember})
+      split = SchemaAssembler.splitAllOf(authoredEnvelope(objectMember));
+      expectSchema(
+        split.objectMember!,
+        objectMember,
+        reason:
+            'D17 reverse: the member with `properties` is the component\'s '
+            'own object member, taken with every key it carries',
+      );
+      expect(
+        split.keptMembers,
+        equals(<Object?>[
+          <String, Object?>{r'$ref': r'common_types.json#/$defs/Checkable'},
+        ]),
+        reason:
+            'the mixin members are kept verbatim, in order, for the caller '
+            'to hand back through traits.allOf',
+      );
+    });
+
+    test('a member carrying only constraints is NOT the object member', () {
+      // The published `Checkable` contributes `checks` through a $ref, and a
+      // constraint-only member (`required` without `properties`) is a mixin
+      // too: taking the FIRST `type: object` member instead of the one with
+      // `properties` would silently swap the two roles.
+      final List<Object?> branches = <Object?>[
+        <String, Object?>{
+          'type': 'object',
+          'required': <Object?>['checks'],
+        },
+        <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'value': <String, Object?>{'type': 'boolean'},
+          },
+          'required': <Object?>['value'],
+        },
+      ];
+      final ({List<Object?> keptMembers, Map<String, Object?>? objectMember})
+      split = SchemaAssembler.splitAllOf(branches);
+      expectSchema(
+        split.objectMember!,
+        branches[1]! as Map<String, Object?>,
+        reason: '`properties` is the discriminator, not `type` and not order',
+      );
+      expect(
+        split.keptMembers,
+        equals(<Object?>[branches[0]]),
+        reason: 'the constraint-only member stays a kept mixin',
+      );
+    });
+
+    test('an allOf with no object member splits to kept members only', () {
+      final List<Object?> branches = <Object?>[
+        <String, Object?>{r'$ref': r'common_types.json#/$defs/Checkable'},
+        <String, Object?>{r'$ref': r'common_types.json#/$defs/Layout'},
+      ];
+      final ({List<Object?> keptMembers, Map<String, Object?>? objectMember})
+      split = SchemaAssembler.splitAllOf(branches);
+      expect(
+        split.objectMember,
+        isNull,
+        reason:
+            'nothing carries properties, so there is no object member to '
+            'take — the caller assembles an empty one',
+      );
+      expect(
+        split.keptMembers,
+        equals(branches),
+        reason: 'every member is kept, in order',
+      );
+    });
+
+    test('two members carrying properties fail the build', () {
+      final List<Object?> branches = <Object?>[
+        <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{'a': <String, Object?>{}},
+        },
+        <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{'b': <String, Object?>{}},
+        },
+      ];
+      expect(
+        () => SchemaAssembler.splitAllOf(branches),
+        throwsA(
+          isA<InvalidGenerationSourceError>().having(
+            (InvalidGenerationSourceError e) => e.message,
+            'message',
+            allOf(contains('allOf'), contains('properties'), contains('one')),
+          ),
+        ),
+        reason:
+            'D17 allows exactly one object member; picking the first or '
+            'last silently would drop a property set',
+      );
+    });
+
+    test('splitAllOf copies the authored envelope', () {
+      final Map<String, Object?> objectMember = <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'value': <String, Object?>{'type': 'boolean'},
+        },
+      };
+      final List<Object?> allOf = authoredEnvelope(objectMember);
+      final ({List<Object?> keptMembers, Map<String, Object?>? objectMember})
+      split = SchemaAssembler.splitAllOf(allOf);
+      expect(
+        identical(split.objectMember, objectMember),
+        isFalse,
+        reason: 'the returned member must not be the authored map itself',
+      );
+      (split.objectMember!['properties']! as Map<String, Object?>)['value'] =
+          <String, Object?>{'type': 'string'};
+      expectSchema(
+        objectMember['properties']! as Map<String, Object?>,
+        <String, Object?>{
+          'value': <String, Object?>{'type': 'boolean'},
+        },
+        reason:
+            'mutating the split result must not write through to the '
+            'authored schema',
+      );
+    });
+
+    test('forward then reverse reproduces the assembled object (round trip)', () {
+      // Both directions of the D17 convention have to agree: whatever the
+      // assembler appends, splitAllOf must take back out unchanged — that is
+      // what lets a published allOf-shaped schema round-trip through the
+      // props-class emitter (`props_class_emitter.dart` reads `allOf` members
+      // to classify the writable/Checkable shape).
+      final PropsModel model = allOfRoundTrip();
+      final Map<String, Object?> plain = SchemaAssembler().emit(model);
+      final Map<String, Object?> envelope = SchemaAssembler().emit(
+        model,
+        traits: <String, Object?>{
+          'allOf': <Object?>[
+            <String, Object?>{r'$ref': r'common_types.json#/$defs/Checkable'},
+          ],
+        },
+      );
+      final ({List<Object?> keptMembers, Map<String, Object?>? objectMember})
+      split = SchemaAssembler.splitAllOf(envelope['allOf']! as List<Object?>);
+      expect(
+        split.objectMember,
+        isNotNull,
+        reason: 'the envelope the assembler built carries an object member',
+      );
+      expectSchema(
+        split.objectMember!['properties']! as Map<String, Object?>,
+        plain['properties']! as Map<String, Object?>,
+        reason: 'the round trip loses no property (component, fields, weight)',
+      );
+      expect(
+        split.objectMember!['required'],
+        equals(plain['required']),
+        reason: 'the round trip keeps required — component first',
+      );
+      expect(
+        split.keptMembers,
+        equals(<Object?>[
+          <String, Object?>{r'$ref': r'common_types.json#/$defs/Checkable'},
+        ]),
+        reason: 'the authored mixin comes back out untouched',
+      );
+      // And feeding the kept members straight back re-builds the same envelope.
+      expectSchema(
+        SchemaAssembler().emit(
+          model,
+          traits: <String, Object?>{'allOf': split.keptMembers},
+        ),
+        envelope,
+        reason: 'splitAllOf + emit is the identity on an allOf-shaped schema',
+      );
+    });
+  });
+
+  group('D18 the codec schema is the field base', () {
+    /// A codec ref carrying [schema] and recognized as [kind].
+    CodecRef codecRef(CodecRefKind kind, Map<String, Object?> schema) =>
+        CodecRef(
+          kind: kind,
+          schema: schema,
+          typeArgument: 'DateTime',
+          runtimeExpression: 'whenCodec',
+          codecClassName: 'WhenCodec',
+        );
+
+    /// A single-field component whose field carries [codec]; the field name
+    /// (`when`) is what every D18 diagnostic has to name.
+    PropsModel codecComponent(
+      CodecRef codec, {
+      String? description,
+      Object? defaultValue,
+      bool withMinimum = false,
+    }) => PropsModel(
+      componentName: 'Coded',
+      componentClassName: 'CodedComponent',
+      componentBaseName: r'$CodedComponent',
+      propsClassName: 'CodedProps',
+      builderName: 'build',
+      fields: <PropFieldEntry>[
+        PropFieldEntry(
+          name: 'when',
+          kind: PropFieldKind.number,
+          required: false,
+          nullable: true,
+          scalar: ScalarType.number,
+          description: description,
+          defaultValue: defaultValue,
+          minimum: withMinimum ? 0 : null,
+          codec: codec,
+        ),
+      ],
+    );
+
+    /// The args spelling: [allowPassthrough] keys (`minimum`) reach the property.
+    FunctionModel codecArgs(CodecRef codec, {String? description}) =>
+        FunctionModel(
+          functionName: 'when',
+          functionClassName: 'WhenFunction',
+          functionBaseName: r'$WhenFunction',
+          argsClassName: 'WhenArgs',
+          bodyName: 'call',
+          bodyReturnType: 'Object?',
+          returnType: A2uiReturnType.any,
+          fields: <PropFieldEntry>[
+            PropFieldEntry(
+              name: 'when',
+              kind: PropFieldKind.number,
+              required: false,
+              nullable: true,
+              scalar: ScalarType.number,
+              description: description,
+              minimum: 0,
+              codec: codec,
+            ),
+          ],
+        );
+
+    /// The emitted `when` property of [codecComponent].
+    Map<String, Object?> codecProperty(
+      CodecRef codec, {
+      String? description,
+      Object? defaultValue,
+    }) => property(
+      SchemaAssembler().emit(
+        codecComponent(
+          codec,
+          description: description,
+          defaultValue: defaultValue,
+        ),
+      ),
+      'when',
+    );
+
+    /// A D18 build error naming the field and the colliding key.
+    Matcher codecConflict(String key) =>
+        isA<InvalidGenerationSourceError>().having(
+          (InvalidGenerationSourceError e) => e.message,
+          'message',
+          allOf(contains('when'), contains(key)),
+        );
+
+    test('the resolved codec schema is the property, verbatim', () {
+      expectSchema(
+        codecProperty(
+          codecRef(CodecRefKind.userLeaf, <String, Object?>{
+            'type': 'string',
+            'format': 'date-time',
+          }),
+        ),
+        <String, Object?>{'type': 'string', 'format': 'date-time'},
+        reason:
+            'D18: the codec schema IS the base — the kind\'s own Dynamic* '
+            'union must not be added beside it',
+      );
+    });
+
+    test('a field description overrides the codec description', () {
+      for (final CodecRefKind kind in <CodecRefKind>[
+        CodecRefKind.userLeaf,
+        CodecRefKind.generatedConstant,
+        CodecRefKind.shippedConstant,
+        CodecRefKind.constrainedWrapper,
+      ]) {
+        expectSchema(
+          codecProperty(
+            codecRef(kind, <String, Object?>{
+              'type': 'number',
+              'description': 'What the codec says',
+            }),
+            description: 'What the field says',
+          ),
+          <String, Object?>{
+            'type': 'number',
+            'description': 'What the field says',
+          },
+          reason:
+              'D18: for a non-exact codec ($kind) the field description '
+              'wins and the rest of the codec schema survives',
+        );
+      }
+    });
+
+    test('a codec description survives when the field declares none', () {
+      expectSchema(
+        codecProperty(
+          codecRef(CodecRefKind.userLeaf, <String, Object?>{
+            'type': 'number',
+            'description': 'What the codec says',
+          }),
+        ),
+        <String, Object?>{
+          'type': 'number',
+          'description': 'What the codec says',
+        },
+      );
+    });
+
+    test('the Dart default is the only source of the schema default', () {
+      // No Dart/annotation default: the codec's own default does NOT reach the
+      // schema, for any non-exact kind.
+      for (final CodecRefKind kind in <CodecRefKind>[
+        CodecRefKind.userLeaf,
+        CodecRefKind.generatedConstant,
+        CodecRefKind.shippedConstant,
+        CodecRefKind.constrainedWrapper,
+      ]) {
+        final Map<String, Object?> emitted = codecProperty(
+          codecRef(kind, <String, Object?>{'type': 'number', 'default': 7}),
+        );
+        expect(
+          emitted.containsKey('default'),
+          isFalse,
+          reason:
+              'D18: a codec default with no Dart default is dropped '
+              '($kind) — got ${emitted.keys}',
+        );
+        expectSchema(emitted, <String, Object?>{
+          'type': 'number',
+        }, reason: 'dropping the default must not drop anything else ($kind)');
+      }
+      // With one: the Dart default wins over a differing codec default.
+      expectSchema(
+        codecProperty(
+          codecRef(CodecRefKind.userLeaf, <String, Object?>{
+            'type': 'number',
+            'default': 7,
+          }),
+          defaultValue: 9,
+        ),
+        <String, Object?>{'type': 'number', 'default': 9},
+      );
+    });
+
+    test('an exact codec whose description differs fails the build', () {
+      expect(
+        () => codecProperty(
+          codecRef(CodecRefKind.exactWrapper, <String, Object?>{
+            'type': 'number',
+            'description': 'Codec text',
+          }),
+          description: 'Field text',
+        ),
+        throwsA(codecConflict('description')),
+        reason:
+            'D18: an exact codec is verbatim, so a differing field '
+            'description names the field and fails the build',
+      );
+    });
+
+    test('an exact codec whose default differs fails the build', () {
+      expect(
+        () => codecProperty(
+          codecRef(CodecRefKind.exactWrapper, <String, Object?>{
+            'type': 'number',
+            'default': 7,
+          }),
+          defaultValue: 9,
+        ),
+        throwsA(codecConflict('default')),
+        reason:
+            'D18: a field default that disagrees with the exact codec '
+            'default names the field and fails the build',
+      );
+    });
+
+    test('an exact codec default with no Dart default fails the build', () {
+      expect(
+        () => codecProperty(
+          codecRef(CodecRefKind.exactWrapper, <String, Object?>{
+            'type': 'number',
+            'default': 7,
+          }),
+        ),
+        throwsA(codecConflict('default')),
+        reason:
+            'D18: the Dart default is the only source of `default`, and an '
+            'exact codec may not be silently stripped of the one it declares — '
+            'the field must be named',
+      );
+    });
+
+    test('an exact codec the field agrees with emits verbatim', () {
+      final Map<String, Object?> schema = <String, Object?>{
+        'type': 'integer',
+        'minimum': 0,
+        'description': 'Same text',
+        'default': 3,
+      };
+      expectSchema(
+        codecProperty(
+          codecRef(CodecRefKind.exactWrapper, schema),
+          description: 'Same text',
+          defaultValue: 3,
+        ),
+        schema,
+        reason:
+            'agreement is not a conflict: the exact schema passes through '
+            'unchanged, minimum included',
+      );
+    });
+
+    test('the codec schema is copied, never aliased into the emission', () {
+      final CodecRef shared = codecRef(CodecRefKind.userLeaf, <String, Object?>{
+        'type': 'string',
+        'enum': <Object?>['a', 'b'],
+      });
+      final Map<String, Object?> first = codecProperty(
+        shared,
+        description: 'First',
+      );
+      (first['enum']! as List<Object?>).removeAt(0);
+      expect(
+        shared.schema['enum'],
+        equals(<Object?>['a', 'b']),
+        reason:
+            'one emission must not corrupt the codec shared by every other '
+            'field and component',
+      );
+      // The same codec read a second time still yields the untouched base.
+      expectSchema(codecProperty(shared), <String, Object?>{
+        'type': 'string',
+        'enum': <Object?>['a', 'b'],
+      }, reason: 'the second emission sees the codec as the reader folded it');
+    });
+
+    test('an args codec field keeps the passthrough keys the codec omits', () {
+      final Map<String, Object?> schema = SchemaAssembler().emitArgs(
+        codecArgs(
+          codecRef(CodecRefKind.userLeaf, <String, Object?>{'type': 'number'}),
+          description: 'When',
+        ),
+      );
+      expectSchema(
+        property(schema, 'when'),
+        <String, Object?>{
+          'type': 'number',
+          'minimum': 0,
+          'description': 'When',
+        },
+        reason:
+            'D18 replaces the kind\'s shape, not the passthrough keys: the '
+            'args route still merges `minimum` the codec does not declare',
+      );
+    });
+
+    test('a component codec field does not gain args passthrough keys', () {
+      // The component route is the stricter one: a stray `minimum` on a prop is
+      // not silently spliced into an otherwise verbatim codec schema.
+      final Map<String, Object?> schema = SchemaAssembler().emit(
+        codecComponent(
+          codecRef(CodecRefKind.userLeaf, <String, Object?>{'type': 'number'}),
+          withMinimum: true,
+        ),
+      );
+      expectSchema(
+        property(schema, 'when'),
+        <String, Object?>{'type': 'number'},
+        reason:
+            'the component route emits the codec schema as the base; '
+            'D18 pins the base, the args passthrough merge is the args route',
+      );
+    });
+  });
 }
+
+/// The args model [D17]'s `traits.allOf` type error is pinned on: the owner in
+/// the message has to be the ARGS CLASS, not a component.
+FunctionModel traitArgsForAllOf() => FunctionModel(
+  functionName: 'allOfNoop',
+  functionClassName: 'AllOfFunction',
+  functionBaseName: r'$AllOfFunction',
+  argsClassName: 'AllOfArgs',
+  bodyName: 'call',
+  bodyReturnType: 'Object?',
+  returnType: A2uiReturnType.any,
+  fields: <PropFieldEntry>[
+    PropFieldEntry(
+      name: 'text',
+      kind: PropFieldKind.string,
+      required: true,
+      nullable: false,
+      scalar: ScalarType.string,
+    ),
+  ],
+);
+
+/// The model the D17 round-trip test feeds through `emit` twice (plain, then
+/// through the allOf convention) and back through `splitAllOf`.
+PropsModel allOfRoundTrip() => PropsModel(
+  componentName: 'RoundTrip',
+  componentClassName: 'RoundTripComponent',
+  componentBaseName: r'$RoundTripComponent',
+  propsClassName: 'RoundTripProps',
+  builderName: 'build',
+  fields: <PropFieldEntry>[
+    PropFieldEntry(
+      name: 'label',
+      kind: PropFieldKind.string,
+      required: true,
+      nullable: true,
+      description: 'The label',
+      scalar: ScalarType.string,
+    ),
+    PropFieldEntry(
+      name: 'checks',
+      kind: PropFieldKind.stringList,
+      required: false,
+      nullable: true,
+    ),
+  ],
+);

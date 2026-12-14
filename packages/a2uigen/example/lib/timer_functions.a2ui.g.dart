@@ -99,11 +99,19 @@ final FunctionApi startTimerFunctionApi = FunctionApi(
   description: 'Starts a named timer. Each second it writes the remaining seconds to the data path "/timers/<name>" and their mm:ss clock to "/timers/<name>-clock", so bind a Text prop to those paths to show the countdown. Give "seconds" to count down from them and stop at zero; omit it for a stopwatch that counts up until stopTimer. Starting a running timer resets it. This function has no return value.',
 );
 
-StartTimerArgs startTimerArgsFrom(Map<String, Object?> raw) {
-  return _StartTimerArgs(
-    name: raw['name'] as String? ?? '',
-    seconds: (raw['seconds'] is num ? (raw['seconds'] as num).round() : null),
+StartTimerArgs startTimerArgsFrom(
+  Map<String, Object?> raw,
+  DataContext context,
+) {
+  final String? nameDecoded = string.decode(
+    A2uiCodec.unwrapDeep(raw['name']),
+    A2uiFunctionCodecContext(key: 'name', args: raw, dataContext: context),
   );
+  final int? secondsDecoded = integer.decode(
+    A2uiCodec.unwrapDeep(raw['seconds']),
+    A2uiFunctionCodecContext(key: 'seconds', args: raw, dataContext: context),
+  );
+  return _StartTimerArgs(name: nameDecoded ?? '', seconds: secondsDecoded);
 }
 
 class $StartTimerFunction extends FunctionImplementation {
@@ -180,7 +188,7 @@ class $StartTimerFunction extends FunctionImplementation {
     DataContext context, [
     CancellationSignal? cancellationSignal,
   ]) {
-    StartTimerFunction.call(startTimerArgsFrom(args), context);
+    StartTimerFunction.call(startTimerArgsFrom(args, context), context);
     return null;
   }
 }
@@ -248,8 +256,12 @@ final FunctionApi stopTimerFunctionApi = FunctionApi(
   description: 'Stops the named timer started by startTimer. The last value stays at "/timers/<name>". This function has no return value.',
 );
 
-StopTimerArgs stopTimerArgsFrom(Map<String, Object?> raw) {
-  return _StopTimerArgs(name: raw['name'] as String? ?? '');
+StopTimerArgs stopTimerArgsFrom(Map<String, Object?> raw, DataContext context) {
+  final String? nameDecoded = string.decode(
+    A2uiCodec.unwrapDeep(raw['name']),
+    A2uiFunctionCodecContext(key: 'name', args: raw, dataContext: context),
+  );
+  return _StopTimerArgs(name: nameDecoded ?? '');
 }
 
 class $StopTimerFunction extends FunctionImplementation {
@@ -303,7 +315,7 @@ class $StopTimerFunction extends FunctionImplementation {
     DataContext context, [
     CancellationSignal? cancellationSignal,
   ]) {
-    StopTimerFunction.call(stopTimerArgsFrom(args), context);
+    StopTimerFunction.call(stopTimerArgsFrom(args, context), context);
     return null;
   }
 }
@@ -371,11 +383,15 @@ final FunctionApi formatTimeFunctionApi = FunctionApi(
   description: 'Formats a whole number of seconds as an mm:ss clock, e.g. 65 gives "01:05". Pass the seconds a timer ticks into "/timers/<name>" to show a clock. This function returns a string.',
 );
 
-FormatTimeArgs formatTimeArgsFrom(Map<String, Object?> raw) {
-  return _FormatTimeArgs(
-    seconds:
-        (raw['seconds'] is num ? (raw['seconds'] as num).round() : null) ?? 0,
+FormatTimeArgs formatTimeArgsFrom(
+  Map<String, Object?> raw,
+  DataContext context,
+) {
+  final int? secondsDecoded = integer.decode(
+    A2uiCodec.unwrapDeep(raw['seconds']),
+    A2uiFunctionCodecContext(key: 'seconds', args: raw, dataContext: context),
   );
+  return _FormatTimeArgs(seconds: secondsDecoded ?? 0);
 }
 
 class $FormatTimeFunction extends FunctionImplementation {
@@ -429,6 +445,6 @@ class $FormatTimeFunction extends FunctionImplementation {
     DataContext context, [
     CancellationSignal? cancellationSignal,
   ]) {
-    return FormatTimeFunction.call(formatTimeArgsFrom(args), context);
+    return FormatTimeFunction.call(formatTimeArgsFrom(args, context), context);
   }
 }

@@ -4,10 +4,12 @@
 // `lib/ui/button_component.dart`, annotated with
 //
 //     @A2uiGenProp(
-//       description: 'An optional whitelisted command call',
-//       calls: <FunctionSpec>[AlertFunction.spec],
-//       contract: CallContract.callOnly,
+//       call: A2uiCall(
+//         calls: <FunctionSpec>[AlertFunction.spec],
+//         contract: CallContract.callOnly,
+//       ),
 //     )
+//     (description comes from the doc comment on the parameter)
 //
 // and regenerates the parts. These tests pin the shape that must come out of
 // regeneration: the prop is published as a `catalogDefRef` pointer into the
@@ -25,7 +27,7 @@
 // (`catalog_json_export.dart`) already merges per-component, so only the
 // generated Dart composition is at risk.
 //
-// Run: fvm flutter test test/call_whitelist_demo_test.dart
+// Run: flutter test test/call_whitelist_demo_test.dart
 
 import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -151,20 +153,19 @@ void main() {
       expect(
         command[kCatalogDefRef],
         isA<String>(),
-        reason: 'a @call-whitelisted prop publishes a $kCatalogDefRef marker: '
+        reason:
+            'a @call-whitelisted prop publishes a $kCatalogDefRef marker: '
             '$command',
       );
-      expect(
-        command[kCatalogDefRef]! as String,
-        startsWith(kDefsPrefix),
-      );
+      expect(command[kCatalogDefRef]! as String, startsWith(kDefsPrefix));
 
       // And NOT the un-whitelisted shape: no literal/binding/call union, no
       // common_types.json DynamicValue reference, not even nested.
       expect(
         _inlineUnionKeysIn(command),
         isEmpty,
-        reason: 'the command prop must not carry the inline Dynamic* union '
+        reason:
+            'the command prop must not carry the inline Dynamic* union '
             '(${kInlineUnionKeys.join(', ')}): $command',
       );
 
@@ -192,7 +193,8 @@ void main() {
       expect(
         catalog.definitions,
         contains(defName),
-        reason: 'the command prop points at "$kDefsPrefix$defName" but the '
+        reason:
+            'the command prop points at "$kDefsPrefix$defName" but the '
             'composed catalog carries no such definition: '
             '${catalog.definitions.keys.toList()}',
       );
@@ -265,42 +267,37 @@ void main() {
     },
   );
 
-  test(
-    'every catalog \$defs pointer the Button spec publishes resolves in the '
-    'catalog',
-    () {
-      // The generic plumbing guard: `Weight` resolves today, and the command
-      // whitelist def must resolve the same way once it is recorded. A
-      // `catalogDefRef` a component emits but the composed catalog never
-      // defines is a dangling pointer in the agent-facing document.
-      final CatalogImplementation catalog = _tableCatalog();
-      final List<String> refs = _catalogDefRefsIn(
-        ButtonComponent.spec.schemaMap,
-      );
+  test('every catalog \$defs pointer the Button spec publishes resolves in the '
+      'catalog', () {
+    // The generic plumbing guard: `Weight` resolves today, and the command
+    // whitelist def must resolve the same way once it is recorded. A
+    // `catalogDefRef` a component emits but the composed catalog never
+    // defines is a dangling pointer in the agent-facing document.
+    final CatalogImplementation catalog = _tableCatalog();
+    final List<String> refs = _catalogDefRefsIn(ButtonComponent.spec.schemaMap);
 
+    expect(
+      refs,
+      isNotEmpty,
+      reason: 'the Button spec always references at least the Weight def',
+    );
+    for (final String ref in refs) {
       expect(
-        refs,
-        isNotEmpty,
-        reason: 'the Button spec always references at least the Weight def',
+        ref,
+        startsWith(kDefsPrefix),
+        reason: '"$ref" is not a catalog-local pointer',
       );
-      for (final String ref in refs) {
-        expect(
-          ref,
-          startsWith(kDefsPrefix),
-          reason: '"$ref" is not a catalog-local pointer',
-        );
-        expect(
-          catalog.definitions,
-          contains(ref.substring(kDefsPrefix.length)),
-          reason:
-              'the Button spec publishes "$ref" but the composed catalog '
-              'defines none: ${catalog.definitions.keys.toList()}. A \$defs '
-              'entry a component records must reach the generated '
-              'tableCatalogFrom definitions map.',
-        );
-      }
-    },
-  );
+      expect(
+        catalog.definitions,
+        contains(ref.substring(kDefsPrefix.length)),
+        reason:
+            'the Button spec publishes "$ref" but the composed catalog '
+            'defines none: ${catalog.definitions.keys.toList()}. A \$defs '
+            'entry a component records must reach the generated '
+            'tableCatalogFrom definitions map.',
+      );
+    }
+  });
 
   test(
     'the Button contract still requires label and keeps its onPress action',

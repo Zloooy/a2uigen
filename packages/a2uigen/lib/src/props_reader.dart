@@ -23,12 +23,14 @@
 library;
 
 import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:source_gen/source_gen.dart';
 
 import 'annotation_checkers.dart';
 import 'annotation_reader.dart';
+import 'codec_registry.dart';
 import 'const_eval.dart';
 import 'element_reader.dart';
 import 'prop_classifier.dart';
@@ -183,9 +185,23 @@ class PropsReader {
         declared ?? _validator.inferReturnType(body.type.returnType);
     final List<PropFieldEntry> fields = _readArgsFields(argsClass);
     _validator.validateFunctionSignature(body, argsClass, declared);
+    final String argsName = argsClass.name ?? '';
+    final List<CodecRef> codecs = _annotations.readCodecsList(
+      argsClass,
+      'A2uiGenProps',
+      className: argsName,
+    );
+    // D9: two codecs for the same type inside one level are a build error.
+    CodecRegistry.validateNoDuplicateCodecs(
+      codecs: codecs,
+      levelName: '@A2uiGenProps',
+      ownerName: argsName,
+      element: argsClass,
+    );
+    final Map<String, Object?>? traits = _readPropsTraits(argsClass);
     return FunctionModel(
       functionName: function.name ?? '',
-      argsClassName: argsClass.name ?? '',
+      argsClassName: argsName,
       functionClassName: className,
       functionBaseName: baseName,
       bodyName: PropValidator.callMethodName,
@@ -197,7 +213,9 @@ class PropsReader {
       description: function.description,
       allowedCallers: function.allowedCallers,
       requiresUserActivation: function.requiresUserActivation,
-      topAnyOf: _classifier.readClassAnyOf(argsClass),
+      topAnyOf: null,
+      traits: traits,
+      codecs: codecs,
     );
   }
 
@@ -365,12 +383,15 @@ class PropsReader {
     }
 
     final List<String>? allowedChildren = component?.allowedChildren;
+    final bool allowAnyChild = component?.allowAnyChild ?? false;
     if (checkChildren) {
       _validator.checkChildConsistency(
         propsClass,
         propsName,
         fields,
         allowedChildren,
+        allowAnyChild: allowAnyChild,
+        componentClassName: componentClassName,
       );
     }
 
@@ -378,6 +399,39 @@ class PropsReader {
     // derived from a class name. A nested model read without a component carries
     // the props class's own name.
     final String componentName = component?.name ?? propsName;
+    final List<CodecRef> codecs = _annotations.readCodecsList(
+      propsClass,
+      'A2uiGenProps',
+      className: propsName,
+    );
+    final Map<String, Object?>? traits = _readPropsTraits(propsClass);
+    // D9: two codecs for the same type inside one level are a build error.
+    CodecRegistry.validateNoDuplicateCodecs(
+      codecs: codecs,
+      levelName: '@A2uiGenProps',
+      ownerName: propsName,
+      element: propsClass,
+    );
+    // D9: resolve effective codecs (levels 4/3/1 here; catalog level 2 is
+    // applied later by the generator when the owning catalog is known). Store
+    // the winning user-provided codec (level 3/4) so emission can use it.
+    final CodecRegistry registry = CodecRegistry.shipped();
+    for (final PropFieldEntry field in fields) {
+      final String typeKey = CodecRegistry.typeKeyOfField(field);
+      final ResolvedCodec resolved = registry.resolveFieldByTypeKey(
+        field: field,
+        typeKey: typeKey,
+        listElementTypeKey: CodecRegistry.listElementTypeKeyOf(typeKey),
+        propsClassName: propsName,
+        element: propsClass,
+        catalogCodecs: const <CodecRef>[],
+        propsCodecs: codecs,
+      );
+      if (resolved.kind == ResolvedCodecKind.provided &&
+          resolved.codec != null) {
+        field.resolvedCodec = resolved.codec;
+      }
+    }
     final PropsModel model = PropsModel(
       componentName: componentName,
       propsClassName: propsName,
@@ -388,11 +442,63 @@ class PropsReader {
       description: component?.description,
       allowedParents: component?.allowedParents,
       allowedChildren: allowedChildren,
+      allowAnyChild: allowAnyChild,
       validate: validate,
+      codecs: codecs,
+      traits: traits,
     );
 
     if (builder != null) _validator.validateBuilderSignature(builder, model);
     return model;
+  }
+
+  Map<String, Object?>? _readPropsTraits(InterfaceElement element) {
+    final DartObject? value = _annotations.annotationValue(
+      element,
+      'A2uiGenProps',
+    );
+    final DartObject? traits = value?.getField('traits');
+    if (traits == null || traits.isNull) return null;
+    return _dartObjectToMap(traits);
+  }
+
+  Map<String, Object?>? _dartObjectToMap(DartObject object) {
+    final Map<DartObject?, DartObject?>? map = object.toMapValue();
+    if (map == null) return null;
+    final Map<String, Object?> out = <String, Object?>{};
+    for (final MapEntry<DartObject?, DartObject?> entry in map.entries) {
+      final String? key = entry.key?.toStringValue();
+      if (key == null) continue;
+      out[key] = _dartObjectToValue(entry.value);
+    }
+    return out;
+  }
+
+  Object? _dartObjectToValue(DartObject? value) {
+    if (value == null || value.isNull) return null;
+    final String? s = value.toStringValue();
+    if (s != null) return s;
+    final bool? b = value.toBoolValue();
+    if (b != null) return b;
+    final int? i = value.toIntValue();
+    if (i != null) return i;
+    final double? d = value.toDoubleValue();
+    if (d != null) return d;
+    final List<DartObject>? list = value.toListValue();
+    if (list != null) {
+      return <Object?>[for (final DartObject e in list) _dartObjectToValue(e)];
+    }
+    final Map<DartObject?, DartObject?>? map = value.toMapValue();
+    if (map != null) {
+      final Map<String, Object?> out = <String, Object?>{};
+      for (final MapEntry<DartObject?, DartObject?> entry in map.entries) {
+        final String? key = entry.key?.toStringValue();
+        if (key == null) continue;
+        out[key] = _dartObjectToValue(entry.value);
+      }
+      return out;
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -447,9 +553,46 @@ class PropsReader {
     // *value* stays the fold.
     final Object? folded = evaluateExpression(value);
     if (folded != null) return folded;
-    // An explicit `= null` default folds to null and genuinely declares the null
-    // default; anything else that fails to fold is the presence sentinel.
     if (value is NullLiteral) return null;
+    // Element-model fallback: handles enum member defaults (e.g. `Foo.bar`).
+    if (parameter.hasDefaultValue) {
+      final DartObject? constVal = parameter.computeConstantValue();
+      if (constVal != null && !constVal.isNull) {
+        final Object? plain = _dartObjectDefault(constVal);
+        if (plain != null) return plain;
+      }
+    }
     return const DartDefaultMarker();
+  }
+
+  Object? _dartObjectDefault(DartObject value) {
+    final String? s = value.toStringValue();
+    if (s != null) return s;
+    final bool? b = value.toBoolValue();
+    if (b != null) return b;
+    final int? i = value.toIntValue();
+    if (i != null) return i;
+    final double? d = value.toDoubleValue();
+    if (d != null) return d;
+    // Enum member: read the single String field (wire convention).
+    final DartType? type = value.type;
+    final Element? el = type?.element;
+    if (el is EnumElement) {
+      for (final FieldElement f in el.fields) {
+        final bool isEnumConstant = f.isEnumConstant;
+        final bool isStatic = f.isStatic;
+        bool isSynthetic = false;
+        try {
+          isSynthetic = (f as dynamic).isSynthetic == true;
+        } catch (_) {}
+        if (isEnumConstant || isStatic || isSynthetic) continue;
+        final String? name = f.name;
+        if (name == null || name.isEmpty) continue;
+        final DartObject? fieldVal = value.getField(name);
+        final String? wire = fieldVal?.toStringValue();
+        if (wire != null) return wire;
+      }
+    }
+    return null;
   }
 }

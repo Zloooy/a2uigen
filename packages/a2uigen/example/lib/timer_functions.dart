@@ -39,16 +39,13 @@ void writeTimerTick(DataContext context, String name, int seconds) {
 /// The `startTimer` function's arguments.
 @A2uiGenProps()
 abstract class StartTimerArgs({
-  @A2uiGenProp(description: 'The timer name; its ticks write /timers/<name>')
-  @override
-  required final String name,
-  @A2uiGenProp(
-    description:
-        'The whole seconds to count down from; the timer stops at zero. '
-        'Omit it for a stopwatch that counts up and runs until stopTimer.',
-  )
-  @override
-  final int? seconds,
+  /// The timer name; its ticks write `/timers/<name>`
+  @A2uiGenProp() @override required final String name,
+
+  /// The whole seconds to count down from; the timer stops at zero.
+  ///
+  /// Omit it for a stopwatch that counts up and runs until stopTimer.
+  @A2uiGenProp() @override final int? seconds,
 }) with _$StartTimerArgs;
 
 /// The `startTimer` function's implementation: starts (or restarts) the named
@@ -72,7 +69,7 @@ abstract class StartTimerArgs({
 class StartTimerFunction extends $StartTimerFunction {
   StartTimerFunction();
 
-  /// The catalog entry carrier this class inherits from
+  /// The catalog entry carrier this class takes from
   /// `$StartTimerFunction` (`static const FunctionSpec spec`), re-declared
   /// so the `@A2uiGenCatalog(functions: [StartTimerFunction.spec])` entry names
   /// this class.
@@ -110,9 +107,8 @@ class StartTimerFunction extends $StartTimerFunction {
 /// The `stopTimer` function's arguments.
 @A2uiGenProps()
 abstract class StopTimerArgs({
-  @A2uiGenProp(description: 'The timer name to stop')
-  @override
-  required final String name,
+  /// The timer name to stop
+  @A2uiGenProp() @override required final String name,
 }) with _$StopTimerArgs;
 
 /// The `stopTimer` function's implementation: cancels the named timer,
@@ -129,7 +125,7 @@ abstract class StopTimerArgs({
 class StopTimerFunction extends $StopTimerFunction {
   StopTimerFunction();
 
-  /// The catalog entry carrier this class inherits from
+  /// The catalog entry carrier this class takes from
   /// `$StopTimerFunction` (`static const FunctionSpec spec`), re-declared
   /// so the `@A2uiGenCatalog(functions: [StopTimerFunction.spec])` entry names
   /// this class.
@@ -143,12 +139,8 @@ class StopTimerFunction extends $StopTimerFunction {
 /// The `formatTime` function's arguments.
 @A2uiGenProps()
 abstract class FormatTimeArgs({
-  @A2uiGenProp(
-    description:
-        'The whole seconds to format, e.g. the data path a timer ticks into',
-  )
-  @override
-  required final int seconds,
+  /// The whole seconds to format, e.g. the data path a timer ticks into
+  @A2uiGenProp() @override required final int seconds,
 }) with _$FormatTimeArgs;
 
 /// The `formatTime` function's implementation: renders [FormatTimeArgs.seconds]
@@ -168,7 +160,7 @@ abstract class FormatTimeArgs({
 class FormatTimeFunction extends $FormatTimeFunction {
   FormatTimeFunction();
 
-  /// The catalog entry carrier this class inherits from
+  /// The catalog entry carrier this class takes from
   /// `$FormatTimeFunction` (`static const FunctionSpec spec`), re-declared
   /// so the `@A2uiGenCatalog(functions: [FormatTimeFunction.spec])` entry names
   /// this class.

@@ -16,13 +16,10 @@ library;
 
 import 'package:a2ui_core/a2ui_core.dart';
 
-/// The JSON scalar vocabulary the `@A2uiGenProp(type:)` key carries.
-enum A2uiGenScalar { string, number, integer, boolean }
+import 'codec.dart';
 
-/// The JSON Schema `format` vocabulary the `@A2uiGenProp(format:)` key carries.
-enum A2uiGenFormat { dateTime, email, uri }
-
-/// The `'$ref'` carrier the `@A2uiGenProp(oneOf:)` / `@A2uiGenProp(anyOf:)` keys carry.
+/// The `'$ref'` carrier the `A2uiAction.oneOf` / `A2uiCall.oneOf` keys and
+/// [`A2uiGenProps.anyOf`] hold.
 /// A `const class`, not an enum: the ref set is open-ended.
 class A2uiGenRef {
   // ignore: unused_field
@@ -45,10 +42,24 @@ class A2uiGenRef {
 /// Marks a props class as the source of truth for one A2UI component — or, when
 /// it is the first positional parameter of an
 /// [`@A2uiGenFunction`](#A2uiGenFunction) body, for one catalog function's arguments.
-/// The class declares a single `const factory` redirecting to a private
-/// implementation; the marker carries no data.
+/// The class is an `abstract class` with a primary constructor whose named
+/// parameters are the properties, and it mixes in the generated
+/// `_$<ClassName>`: `abstract class ButtonProps({final ...}) with _$ButtonProps;`.
+/// The marker carries no data.
 class A2uiGenProps {
-  const A2uiGenProps();
+  /// Creates the marker for a props/args class.
+  const A2uiGenProps({this.traits, this.codecs = const <A2uiCodec<Object?>>[]});
+
+  /// Schema traits merged into the generated object schema for this props/args
+  /// class. Every key is merged at the object-schema level; a key that collides
+  /// with an assembled key is a build error, except the `required` key which
+  /// merges by union per D17.
+  final Map<String, Object?>? traits;
+
+  /// Codecs registered at the props-class level (D9 level 3). A narrower level
+  /// overrides a wider one; two codecs for the same type inside this level are
+  /// a build error.
+  final List<A2uiCodec<Object?>> codecs;
 }
 
 /// Names the component an implementation class renders, and constrains how it
@@ -60,6 +71,7 @@ class A2uiGenComponent {
     this.description,
     this.allowedParents,
     this.allowedChildren,
+    this.allowAnyChild = false,
     this.validate,
   });
 
@@ -75,6 +87,10 @@ class A2uiGenComponent {
   /// Components this one may contain, or `null` for unconstrained; an empty
   /// list makes it a leaf.
   final List<String>? allowedChildren;
+
+  /// When true, the component may contain any child without declaring a child prop.
+  /// Conflicts with `allowedChildren` or a child prop are build errors (enforced by generator).
+  final bool allowAnyChild;
 
   /// Dart-only switch for whether `CodeEmitter` emits the decoder's `assert`
   /// checks; `null` means enabled.
@@ -93,6 +109,7 @@ class A2uiGenFunction {
     this.description,
     this.allowedCallers,
     this.requiresUserActivation,
+    this.traits,
   });
 
   /// The function's contract name, the `FunctionApi.name` (e.g. `'formatPrice'`).
@@ -110,6 +127,11 @@ class A2uiGenFunction {
 
   /// Whether the function runs only from a user activation.
   final bool? requiresUserActivation;
+
+  /// Schema traits merged into this function's generated document. Every key is
+  /// merged at the top level; a key or `$defs` entry that collides with what the
+  /// generator already writes is a build error.
+  final Map<String, Object?>? traits;
 }
 
 /// The value-form axis for a property that carries `@call`-whitelisted values.
@@ -147,7 +169,7 @@ final class CallContract {
   );
 }
 
-/// The action-kind axis for an `@A2uiGenAction()` property.
+/// The action-kind axis for an `@A2uiGenProp(action: ...)` property.
 final class ActionContract {
   const ActionContract({
     required this.allowEvent,
@@ -165,84 +187,29 @@ final class ActionContract {
   );
 }
 
-/// Describes one property of an `@A2uiGenProps()` class for the emitted schema.
-class A2uiGenProp {
-  /// Creates the description for one property.
-  const A2uiGenProp({
-    this.description,
-    this.defaultValue,
-    this.required,
-    this.minimum,
-    this.minItems,
-    this.format,
-    this.oneOf,
-    this.anyOf,
-    this.type,
-    this.validate,
-    this.bindable = false,
-    this.calls,
-    this.contract,
-  });
+/// The action-role carrier for an `@A2uiGenProp(action: ...)` property.
+///
+/// Not an annotation: a const value held by [A2uiGenProp.action].
+class A2uiAction {
+  /// Creates the action carrier.
+  const A2uiAction({this.contract, this.oneOf});
 
-  /// The property's documentation, emitted as the schema `description`.
-  final String? description;
+  /// The action-kind axis, or null for the unrestricted published union.
+  final ActionContract? contract;
 
-  /// The property's default value, emitted as the schema `default` and used as
-  /// the decoder's fallback. Must be a JSON-representable constant.
-  final Object? defaultValue;
-
-  /// Overrides the requiredness read off the constructor parameter.
-  final bool? required;
-
-  /// Emitted verbatim as the schema `minimum`. Null omits the key.
-  final num? minimum;
-
-  /// Emitted verbatim as the schema `minItems`. Null omits the key.
-  final int? minItems;
-
-  /// Emitted as the schema `format`. Null omits the key.
-  final A2uiGenFormat? format;
-
-  /// Emitted as the schema `oneOf` member list, replacing the kind's own shape.
-  /// Null omits the key.
-  final List<A2uiGenRef>? oneOf;
-
-  /// The top-level `anyOf` branch list, read **only when the annotation sits
-  /// on an `@A2uiGenProps` args class**. On a field it is ignored.
-  final List<A2uiGenRef>? anyOf;
-
-  /// The **plain-scalar carrier**: emits `{'type': <type>}` instead of the
-  /// kind's union shape. Null (the default) keeps the kind's own shape.
-  final A2uiGenScalar? type;
-
-  /// Dart-only switch for whether `CodeEmitter` emits this field's decoder
-  /// `assert` checks; `null` (default) **inherits the component's**
-  /// [`@A2uiGenComponent.validate`](#A2uiGenComponent).
-  final bool? validate;
-
-  /// Whether a `nestedProps` / `arrayOfNestedProps` field may be bound as a
-  /// **whole value** from the DataModel (`{"@path": ...}`) or a function call
-  /// (`{"@call": ...}`), in addition to a literal object/array.
+  /// The `oneOf` member list constraining the action branch, or null when absent.
   ///
-  /// When `true`, the emitted schema wraps the literal nested object/array in a
-  /// `oneOf [<literal>, DataBinding, FunctionCall]` union. When `false` (the
-  /// default), the schema emits only the literal object/array shape.
-  ///
-  /// **CAUTION — requires an a2ui_core GenericBinder fix (not supported by
-  /// a2ui_core 0.9.0).** With a2ui_core 0.9.0, `GenericBinder` classifies a
-  /// union that contains `DataBinding`/`FunctionCall` as opaque `dynamic` and
-  /// does **not** recurse into the literal object's `shape` / array's
-  /// `element`. Consequences at runtime (no compile-time error):
-  /// - A literal nested payload whose inner fields/items contain `@path` /
-  ///   `@call` bindings will have those inner bindings left **unresolved**
-  ///   (silent `null`/fallback values; debug asserts on required fields).
-  /// - A top-level whole-value `@path`/`@call` resolves only as an opaque
-  ///   dynamic value, not through the typed shape-aware path.
-  ///
-  /// Keep this `false` (default) until a2ui_core ships the shape-aware
-  /// dynamic+literal recursion fix. Only set to `true` when you control the
-  /// runtime and have verified the binder handles this shape end-to-end.
-  final bool bindable;
+  /// Members may be [A2uiGenRef] refs and/or raw schema maps (`Object?`) as
+  /// needed by the schema.
+  final List<Object?>? oneOf;
+}
+
+/// The call-role carrier for an `@A2uiGenProp(call: ...)` property.
+///
+/// Not an annotation: a const value held by [A2uiGenProp.call].
+class A2uiCall {
+  /// Creates the call carrier.
+  const A2uiCall({this.calls, this.contract, this.oneOf});
 
   /// The whitelisted [FunctionSpec]s this prop may carry as `@call` values.
   /// Null means no call whitelist.
@@ -251,38 +218,90 @@ class A2uiGenProp {
   /// The value-form axis for this prop when [calls] are declared.
   /// Null means no explicit contract.
   final CallContract? contract;
+
+  /// The `oneOf` member list constraining the call branch, or null when absent.
+  ///
+  /// Members may be [A2uiGenRef] refs and/or raw schema maps (`Object?`) as
+  /// needed by the schema.
+  final List<Object?>? oneOf;
 }
 
-/// Marks a property that writes back to the data model.
+/// The writable-role carrier for an `@A2uiGenProp(writable: ...)` property.
 ///
-/// A `@A2uiGenWritable()` parameter is a **plain** primary-constructor
-/// parameter: declared without the `final`, `var` or `const` keyword and
-/// without a `this.`/`super.` prefix. The generated mixin supplies the
-/// getter, the setter, and the `canWrite<Pascal>` capability getter, so a
-/// field-formal spelling would clash with the mixin and fails the build.
-class A2uiGenWritable {
-  const A2uiGenWritable();
+/// Not an annotation: a const value held by [A2uiGenProp.writable]. A writable
+/// property is a plain primary-constructor parameter declared without `final`,
+/// `var` or `const` and without a `this.`/`super.` prefix; the generated mixin
+/// supplies the getter, setter, and `canWrite<Pascal>` capability getter.
+class A2uiWritable {
+  /// Creates the writable carrier.
+  const A2uiWritable();
 }
 
-// The `A2uiEnum` annotation is deleted (hard switch): the Dart enum type is
-// the source of truth; its contract is documented in the library doc above.
-
-/// Marks a property that holds a single child node.
-class A2uiGenChild {
-  const A2uiGenChild();
+/// The single-child-role carrier for an `@A2uiGenProp(child: ...)` property.
+///
+/// Not an annotation: a const value held by [A2uiGenProp.child].
+class A2uiChild {
+  /// Creates the child carrier.
+  const A2uiChild();
 }
 
-/// Marks a property that holds an ordered list of child nodes.
-class A2uiGenChildList {
-  const A2uiGenChildList();
+/// The child-list-role carrier for an `@A2uiGenProp(children: ...)` property.
+///
+/// Not an annotation: a const value held by [A2uiGenProp.children].
+class A2uiChildList {
+  /// Creates the child-list carrier.
+  const A2uiChildList({this.minItems});
+
+  /// Child-list carrier constraint emitted as the schema `minItems`. Null omits
+  /// the key.
+  final int? minItems;
 }
 
-/// Marks a property that holds a user action.
-class A2uiGenAction {
-  const A2uiGenAction({this.contract});
+/// Describes one property of an `@A2uiGenProps()` class for the emitted schema.
+///
+/// The property's role is carried by at most one nested carrier (`action`,
+/// `call`, `writable`, `child`, or `children`); declaring more than one is a
+/// build error. Use [codec] to override the inferred codec for this property.
+class A2uiGenProp {
+  /// Creates the description for one property.
+  const A2uiGenProp({
+    this.required,
+    this.validate,
+    this.action,
+    this.call,
+    this.writable,
+    this.child,
+    this.children,
+    this.codec,
+  });
 
-  /// The action-kind axis, or null for the unrestricted published union.
-  final ActionContract? contract;
+  /// Overrides the requiredness read off the constructor parameter.
+  final bool? required;
+
+  /// Dart-only switch for whether `CodeEmitter` emits this field's decoder
+  /// `assert` checks; `null` (default) **inherits the component's**
+  /// [`@A2uiGenComponent.validate`](#A2uiGenComponent).
+  final bool? validate;
+
+  /// The action-role carrier, or null when this property is not an action.
+  final A2uiAction? action;
+
+  /// The call-role carrier, or null when this property is not a call.
+  final A2uiCall? call;
+
+  /// The writable-role carrier, or null when this property is not writable.
+  final A2uiWritable? writable;
+
+  /// The single-child-role carrier, or null when this property is not a child.
+  final A2uiChild? child;
+
+  /// The child-list-role carrier, or null when this property is not a child list.
+  final A2uiChildList? children;
+
+  /// The codec for this property (D9 level 4). When set, it overrides any
+  /// catalog/props-class/global codec for the property's type. `null` (default)
+  /// means resolve the codec by type from the enclosing registration levels.
+  final A2uiCodec<Object?>? codec;
 }
 
 /// The const data carrier the generated component base declares as a
@@ -347,26 +366,37 @@ class FunctionSpec {
   final bool? requiresUserActivation;
 }
 
-/// Declares a catalog: the id, the agent instructions, the components and
+/// Declares a catalog: the id, the optional human preamble, the components and
 /// functions it registers, and optional metadata exported by the catalog JSON
 /// generator (`title`, `description`, `protocolVersion`).
 class A2uiGenCatalog {
   /// Creates the catalog declaration.
   const A2uiGenCatalog({
     required this.id,
-    required this.instructions,
+    this.preamble,
+    this.instructions,
     required this.components,
     this.functions = const [],
     this.title,
     this.description,
     this.protocolVersion,
+    this.traits,
+    this.codecs = const <A2uiCodec<Object?>>[],
   });
 
   /// The catalog's id, e.g. `'table-catalog'`.
   final String id;
 
-  /// The instructions the agent is prompted with for this catalog.
-  final String instructions;
+  /// Optional human preamble (persona, tone, or prohibitions not expressed in
+  /// the schema). The generator assembles the full instruction text from the
+  /// registered components/functions plus a protocol fragment and this preamble;
+  /// this is not a place to retell component wire formats.
+  final String? preamble;
+
+  /// The exact instructions text for the catalog document (D19). When set, this
+  /// is used verbatim as the catalog instructions instead of assembling from
+  /// [preamble] and the registered contracts. Mutually exclusive with [preamble].
+  final String? instructions;
 
   /// The components the catalog registers, each the `static const spec` of an
   /// `@A2uiGenComponent` class (`TableComponent.spec`).
@@ -386,4 +416,15 @@ class A2uiGenCatalog {
   /// catalog document `protocolVersion`. Kept as a String on the annotation for
   /// const-friendliness; the exporter maps it to `A2uiProtocolVersion`.
   final String? protocolVersion;
+
+  /// Schema traits merged into the exported catalog document. Every key is
+  /// merged at the top level, and a `$defs` entry merges by name; a key or
+  /// definition that collides with what the generator already writes is a build
+  /// error.
+  final Map<String, Object?>? traits;
+
+  /// Codecs registered at the catalog level (D9 level 2). A narrower level
+  /// overrides a wider one; two codecs for the same type inside this level are
+  /// a build error.
+  final List<A2uiCodec<Object?>> codecs;
 }

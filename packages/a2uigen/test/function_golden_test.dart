@@ -23,39 +23,69 @@
 ///   fixture after [_unbundleMarkers], this file's replica of `a2ui_core`'s
 ///   `Catalog._unbundleMarkers`.
 ///
-/// ## The carrier rules (already implemented)
+/// ## The carrier rules (0.4.0 annotation surface, post D20)
 ///
-/// * `DynamicString`/`DynamicNumber`/`DynamicBoolean` → `String?`/`num?`/`bool?`;
+/// D20 removed the schema-shape keys from `@A2uiGenProp` (`description`,
+/// `defaultValue`, `minimum`, `minItems`, `format`, `type`) and the
+/// `A2uiGenScalar`/`A2uiGenFormat` vocabularies: the static shape now rides
+/// `codec:` (a const `A2uiCodec` expression — D13), the description rides the
+/// parameter's DOC COMMENT (D18), and the default rides the Dart default. The
+/// two fixtures whose published descriptions are unspellable in a `///` comment
+/// (`regex.pattern` contains a literal `$`, `formatDate.format` contains hard
+/// newlines — a doc comment is one joined line) carry the description inside
+/// the codec schema instead.
+///
+/// * `DynamicString`/`DynamicNumber`/`DynamicBoolean` → `String?`/`num?`/`bool?`
+///   (fallback classification, no codec);
 /// * `DynamicValue` (`formatDate.value`) → non-nullable `Object`;
 /// * bare `{description}` (`required.value`) → nullable `Object?` (the `any`
 ///   carrier);
 /// * `integer`+`minimum` (`length.min/max`) → `int?` with
-///   `@A2uiGenProp(minimum: 0, ...)`;
-/// * `number` (`numeric.min/max`) → `num?` **with the `format` passthrough** (see
-///   FINDING 1);
+///   `codec: A2uiExactCodec<int>({'type': 'integer', 'minimum': 0}, integer)`
+///   plus the doc comment (exact schema verbatim, D18 description merged);
+/// * `number` (`numeric.min/max`) → `num?` with the shipped plain-scalar codec
+///   `codec: plainNumber` (see FINDING 1);
 /// * `array`+`items`(DynamicBoolean)+`minItems:2` (`and`/`or`.values) →
-///   `List<bool>` with `@A2uiGenProp(minItems: 2, ...)`;
-/// * `oneOf` (`openUrl.url`) → `@A2uiGenProp(oneOf: [...])` on an `Object?` field;
-/// * top-level `anyOf` (`length`/`numeric`) → the class-level `@A2uiGenProp(anyOf:)`
-///   escape hatch.
+///   `List<bool>` with
+///   `codec: A2uiConstrainedCodec<List<bool>>(booleanList, {'minItems': 2})`;
+/// * `oneOf` (`openUrl.url`) → the Step 2 hard-switch shape: the flat
+///   `@A2uiGenProp(oneOf:)` key is gone and the members ride the `call:`
+///   carrier — `@A2uiGenProp(call: A2uiCall(oneOf: <Object?>[...]))` on an
+///   `Object?` field. PM widening: the carrier list is `List<Object?>` and
+///   holds all THREE published members verbatim — the plain
+///   `{'type': 'string', 'format': 'uri'}` map plus the DataBinding /
+///   FunctionCall `$ref` maps (FINDING 6 closed);
+/// * top-level `anyOf` (`length`/`numeric`) → the class-level
+///   `@A2uiGenProps(anyOf: <Object?>[...])` escape hatch, widened to
+///   carry the published inline `{'required': [...]}` branch maps verbatim
+///   (the field-level `@A2uiGenProp(anyOf:)` is a hard-switch rejection;
+///   FINDING 7 stays closed). The published 0.4.0 marker spells top-level
+///   constraints as `traits:`, but the reader's `readClassAnyOf` — the route
+///   `emitArgs` uses for `model.topAnyOf` — still keys on the `anyOf`
+///   argument, so this harness declares `anyOf` on the stand-in marker.
 ///
-/// ## FINDINGS (gaps the current emitter cannot reproduce)
+/// ## FINDINGS (wire gaps tracked against the published maps)
 ///
-/// FINDING 1 (`numeric.min`/`max`): the published shape is the bare
-/// `{'type': 'number', 'description': ...}`, but `_emitField` renders every
-/// `PropFieldKind.number` field as the `DynamicNumber` union. The fixture declares
-/// `min`/`max` as `num?` with `@A2uiGenProp(format: 'number')` as a placeholder
-/// carrier; the golden asserts the PUBLISHED map and fails until a bare-number
-/// carrier is added. See the `numeric` test.
+/// FINDING 1 (`numeric.min`/`max`) — RESOLVED: the published shape is the bare
+/// `{'type': 'number', 'description': ...}`, not the `DynamicNumber` union.
+/// `min`/`max` declare the shipped plain-scalar codec
+/// `@A2uiGenProp(codec: plainNumber)` (whose schema is `{'type': 'number'}`;
+/// the D20-removed `type: A2uiGenScalar.number` carrier had exactly this job)
+/// and the emitter uses the codec schema as the base with the doc-comment
+/// description merged (D18), so the golden deep-equals the PUBLISHED map.
+/// See the `numeric` test.
 ///
 /// FINDING 2 (`and`/`or`.values): the published `items` map is the bare
-/// `{'$ref': '.../DynamicBoolean'}` with NO union members, but the `booleanList`
-/// branch emits the full union. The fixture asserts the PUBLISHED map and fails
-/// until a bare marker map is emitted for array items. See the `and`/`or` tests.
+/// `{'$ref': '.../DynamicBoolean'}` with NO union members; the emitter now
+/// writes the bare marker map for array items, so the golden deep-equals the
+/// PUBLISHED map. See the `and`/`or` tests.
 ///
-/// FINDING 3 (`regex.pattern`) — RESOLVED: the plain-scalar shape now fires on an
-/// explicit `@A2uiGenProp(type: 'string')` carrier declared on the fixture, which
-/// closes the gap. The published map remains the contract the golden deep-equals.
+/// FINDING 3 (`regex.pattern`) — RESOLVED: the plain-scalar shape now fires on
+/// the exact-schema codec `@A2uiGenProp(codec: A2uiExactCodec<String>(...))`
+/// (the D20-removed `type: A2uiGenScalar.string` carrier's job) declared on the
+/// fixture — the description rides the codec schema because the published text
+/// contains a literal `$` a `///` comment cannot fold. That closes the gap; the
+/// published map remains the contract the golden deep-equals.
 ///
 /// FINDING 4 (`formatCurrency`/`formatDate` required order): the published
 /// `required` lists are NOT in property-declaration order, while `_emitArgs`
@@ -66,12 +96,25 @@
 /// FINDING 5 (`openUrl.url` key order): the published property map is
 /// `{'description': ..., 'oneOf': [...]}` while `_emitField` merges `oneOf` first.
 /// Map deep-equality is order-insensitive, so this is NOT a gate failure.
+///
+/// FINDING 6 (`openUrl.url` oneOf members) — RESOLVED by the PM widening: the
+/// `A2uiCall.oneOf` list is `List<Object?>` and may carry raw schema maps, so
+/// the fixture declares all THREE published members verbatim — the plain
+/// `{'type':'string', 'format':'uri'}` map plus the DataBinding and
+/// FunctionCall `$ref` maps — and the golden deep-equals the published
+/// three-member list. See the `openUrl` tests.
+///
+/// FINDING 7 (`length`/`numeric` top-level anyOf branches) — RESOLVED by the
+/// PM widening: `A2uiGenProps.anyOf` is `List<Object?>`, so the fixture
+/// declares the published inline `{'required': ['min']}` /
+/// `{'required': ['max']}` branch maps verbatim and the golden deep-equals
+/// them at the args-schema top level. See the `length`/`numeric` tests.
 library;
 
 import 'package:a2uigen/src/code_emitter.dart';
 import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_reader.dart';
-import 'package:a2uigen/src/schema_emitter.dart';
+import 'package:a2uigen/src/schema_assembler.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -103,30 +146,503 @@ const String kCommonTypesPrefix =
     r'$defs/';
 
 // -----------------------------------------------------------------------------
-// Synthetic sources (self-contained: copied from schema_emitter_test.dart's
-// _kAnnotations/_kSdkStandIns so this file is standalone)
+// Synthetic sources (self-contained: the carrier-stand-in layout follows
+// props_reader_test.dart's Step-2 hard-switch harness so this file is
+// standalone)
 // -----------------------------------------------------------------------------
 
-/// The untyped `any` / `DynamicValue` carrier the classifier recognizes by
-/// *declared name* (nullable → `any`, non-nullable → `dynamicValue`) and whose
-/// declaring library must be the trusted `package:a2ui_core` one. Declared under
-/// its own alias and spelled in the args classes through a `typedef` in the host,
-/// so a library-wide shadow of `Object` does not poison the return-type check.
-const String kA2uiCoreObjectCarrierStandIn = '''
-/// The `a2ui_core` untyped carrier (the SDK's own `Object` alias, not
-/// `dart:core`'s): nullable → the bare `any` shape, non-nullable → the
-/// `DynamicValue` union.
-class A2uiObject implements Object {
-  const A2uiObject();
+/// The Step-2/D20 canonical annotation stand-ins, mirrored from the published
+/// `package:a2uigen_annotation/lib/src/annotations.dart`: the role carriers
+/// (`A2uiAction`, `A2uiCall`, `A2uiWritable`, `A2uiChild`, `A2uiChildList`)
+/// are const data classes held by `@A2uiGenProp` NAMED parameters — never
+/// marker annotations — `oneOf` lives only inside a carrier, and the flat
+/// `bindable:` key is gone (gated off, §4 not fixed). Post D20 the marker's
+/// schema-shape keys (`description`, `defaultValue`, `minimum`, `minItems`,
+/// `format`, `type`) and the `A2uiGenScalar`/`A2uiGenFormat` vocabularies are
+/// GONE: the static shape rides `codec:` — a const `A2uiCodec` expression —
+/// so this file imports the codec contract declared under
+/// `package:a2uigen_annotation/src/codec.dart` ([_kCodecStandIns]).
+///
+/// PM widening: the carriers' `oneOf` and the marker's `anyOf` are
+/// `List<Object?>?` — each member is a raw JSON-Schema map (`{'type': ...,
+/// 'format': ...}` or `{'\$ref': ...}`) or an `A2uiGenRef`, so the published
+/// union members are spelled verbatim (this closes FINDING 6/7). The
+/// top-level `anyOf` stays an `@A2uiGenProps` argument: the published 0.4.0
+/// marker spells class-level schema extras as `traits:`, but `readClassAnyOf`
+/// — the route `emitArgs` uses for `model.topAnyOf` — still keys on the
+/// `anyOf` argument, so the escape hatch is declared here.
+///
+/// PM widening: the carriers' `oneOf` and the marker's `anyOf` are
+/// `List<Object?>?` — each member is a raw JSON-Schema map (`{'type': ...,
+/// 'format': ...}` or `{'\$ref': ...}`) or an `A2uiGenRef`, so the published
+/// union members are spelled verbatim (this closes FINDING 6/7).
+///
+/// Like [kCanonicalAnnotationStandInsWithoutCoreEnums] this file omits the two
+/// `a2ui_core` enums ([_kCoreEnums] declares them in the HOST), so the
+/// `A2uiGenFunction` fields name them unresolved — the layout every existing
+/// golden fixture rides. The removed markers are NOT declared: this harness
+/// pins the post-hard-switch surface, and the props_reader marker-migration
+/// diagnostics are covered there.
+const String _kCarrierAnnotationStandIns =
+    '''
+import 'package:a2uigen_annotation/src/codec.dart';
+
+$a2uiActionContractStandIn
+$a2uiCallContractStandIn
+
+/// The `'\$ref'` carrier the widened (`List<Object?>`) `oneOf`/`anyOf` lists
+/// MAY hold alongside raw schema maps. A `const class`, not an enum: the ref
+/// set is open-ended. (The golden fixtures spell the published members as raw
+/// maps; the props_reader fixtures pin the `A2uiGenRef` route.)
+class A2uiGenRef {
+  final String _ref;
+  const A2uiGenRef.def(this._ref);
+  static const A2uiGenRef dataBinding = A2uiGenRef.def(
+    'common_types.json#/\$defs/DataBinding',
+  );
+  static const A2uiGenRef functionCall = A2uiGenRef.def(
+    'common_types.json#/\$defs/FunctionCall',
+  );
+}
+
+/// The action-role carrier for `@A2uiGenProp(action: ...)`. Widened per the PM
+/// decision: `oneOf` members are raw schema maps or `A2uiGenRef`s.
+class A2uiAction {
+  final ActionContract? contract;
+  final List<Object?>? oneOf;
+  const A2uiAction({this.contract, this.oneOf});
+}
+
+/// The call-role carrier for `@A2uiGenProp(call: ...)`. Widened per the PM
+/// decision: `oneOf` members are raw schema maps or `A2uiGenRef`s.
+class A2uiCall {
+  final List<FunctionSpec>? calls;
+  final CallContract? contract;
+  final List<Object?>? oneOf;
+  const A2uiCall({this.calls, this.contract, this.oneOf});
+}
+
+/// The writable-role carrier for `@A2uiGenProp(writable: ...)`.
+class A2uiWritable {
+  const A2uiWritable();
+}
+
+/// The single-child-role carrier for `@A2uiGenProp(child: ...)`.
+class A2uiChild {
+  const A2uiChild();
+}
+
+/// The child-list-role carrier for `@A2uiGenProp(children: ...)`.
+class A2uiChildList {
+  final int? minItems;
+  const A2uiChildList({this.minItems});
+}
+
+/// The args-class marker. `anyOf` lives HERE (Step 2, kept past D20 as the
+/// reader's escape hatch): the class-level branch list is read off the
+/// `@A2uiGenProps` marker, never off a field. Widened per the PM decision:
+/// branches are raw schema maps (e.g. `{'required': [...]}`) or `A2uiGenRef`s.
+/// Post D20 the published marker also carries `traits:` (D16/D17) and the
+/// props-class codecs (D9 level 3); `emitArgs` only applies traits when the
+/// caller passes them, so the golden route exercises `anyOf`/`codecs`.
+class A2uiGenProps {
+  final Map<String, Object?>? traits;
+  final List<A2uiCodec<Object?>> codecs;
+  const A2uiGenProps({
+    this.traits,
+    this.codecs = const <A2uiCodec<Object?>>[],
+  });
+}
+
+/// Describes one property; its role rides at most one carrier. D20: the
+/// schema-shape keys are gone — the shape rides `codec:` (a const
+/// `A2uiCodec` expression), the description rides the doc comment (D18), and
+/// the default rides the Dart default.
+class A2uiGenProp {
+  final bool? required;
+  final bool? validate;
+  final A2uiAction? action;
+  final A2uiCall? call;
+  final A2uiWritable? writable;
+  final A2uiChild? child;
+  final A2uiChildList? children;
+  final A2uiCodec<Object?>? codec;
+  const A2uiGenProp({
+    this.required,
+    this.validate,
+    this.action,
+    this.call,
+    this.writable,
+    this.child,
+    this.children,
+    this.codec,
+  });
+}
+
+class A2uiGenComponent {
+  final String name;
+  final String? description;
+  final List<String>? allowedParents;
+  final List<String>? allowedChildren;
+  final bool? validate;
+  const A2uiGenComponent(
+    this.name, {
+    this.description,
+    this.allowedParents,
+    this.allowedChildren,
+    this.validate,
+  });
+}
+
+class A2uiGenFunction {
+  final String name;
+  final A2uiReturnType? returnType;
+  final String? description;
+  final AllowedCallers? allowedCallers;
+  final bool? requiresUserActivation;
+  const A2uiGenFunction(
+    this.name, {
+    this.returnType,
+    this.description,
+    this.allowedCallers,
+    this.requiresUserActivation,
+  });
+}
+
+class A2uiGenCatalog {
+  final String id;
+  final String instructions;
+  final List<ComponentSpec> components;
+  final List<FunctionSpec> functions;
+  final String? title;
+  final String? description;
+  final String? protocolVersion;
+  const A2uiGenCatalog({
+    required this.id,
+    required this.instructions,
+    required this.components,
+    this.functions = const [],
+    this.title,
+    this.description,
+    this.protocolVersion,
+  });
+}
+
+class ComponentSpec {
+  const ComponentSpec(
+    this.name,
+    this.schemaMap, {
+    this.allowedParents,
+    this.allowedChildren,
+  });
+
+  final String name;
+  final Map<String, Object?> schemaMap;
+  final List<String>? allowedParents;
+  final List<String>? allowedChildren;
+}
+
+class FunctionSpec {
+  const FunctionSpec(
+    this.name,
+    this.argumentSchemaMap, {
+    this.returnType,
+    this.description,
+    this.allowedCallers,
+    this.requiresUserActivation,
+  });
+
+  final String name;
+  final Map<String, Object?> argumentSchemaMap;
+  final A2uiReturnType? returnType;
+  final String? description;
+  final AllowedCallers? allowedCallers;
+  final bool? requiresUserActivation;
 }
 ''';
 
-/// The host-side typedef that spells the untyped carrier `Object` (see
-/// [kA2uiCoreObjectCarrierStandIn]).
-const String kObjectCarrierTypedef = '''
-/// The name the args classes spell the untyped carrier with.
-typedef Object = A2uiObject;
+/// The `A2uiCodec` contract stand-in, registered under the URI the codec
+/// checkers pin — `annotation_checkers.dart` declares
+/// `a2uiCodecChecker = TypeChecker.fromUrl('package:a2uigen_annotation/
+/// src/codec.dart#A2uiCodec')`, so the class MUST be declared in a file at
+/// exactly `package:a2uigen_annotation/src/codec.dart` ([_kCodecsStandIns]'s
+/// wrapper classes extend it, and `_a2uiCodecSupertype` walks to it). Mirrors
+/// the published `lib/src/codec.dart` surface minus the a2ui_core-bound
+/// context machinery (the golden fixtures never decode).
+const String _kCodecStandIns = '''
+abstract class A2uiCodec<T> {
+  const A2uiCodec();
+
+  Map<String, Object?> get schema;
+  T? decode(Object? raw, A2uiCodecContext ctx);
+  Object? encode(T value, A2uiCodecContext ctx);
+  T? get fallback => null;
+}
+
+abstract class A2uiCodecContext {
+  const A2uiCodecContext({required this.key});
+  final String key;
+  Object? sibling(String name);
+}
 ''';
+
+/// The shipped-codec and wrapper stand-ins, registered under
+/// `package:a2uigen_annotation/src/codecs.dart` — the URI the wrapper checkers
+/// pin (`A2uiExactCodec`, `A2uiConstrainedCodec`, `A2uiRawCodec` all live in
+/// `src/codecs.dart`, PLURAL — `codec_reader_test.dart` pins that a checker
+/// aimed at `src/codec.dart` would NOT match them). The schema maps mirror the
+/// published ones (marker form, `commonTypesRef` with the
+/// `common_types.json#/$defs/...` address spelled through `r'$'`-concatenation
+/// so the OUTER string does not interpolate and the synthetic source folds the
+/// `$` verbatim). Leaf codecs carry `schema` as a FINAL FIELD (not a getter)
+/// so `DartObject.getField('schema')` reads it directly.
+const String _kCodecsStandIns = '''
+import 'package:a2uigen_annotation/src/codec.dart';
+
+const Map<String, Object?> _dataBinding = <String, Object?>{
+  'type': 'object',
+  'properties': <String, Object?>{
+    '@path': <String, Object?>{'type': 'string'},
+  },
+  'required': <Object?>['@path'],
+  'commonTypesRef': 'common_types.json#/' r'\$' 'defs/' 'DataBinding',
+};
+
+const Map<String, Object?> _functionCall = <String, Object?>{
+  'type': 'object',
+  'properties': <String, Object?>{
+    '@call': <String, Object?>{'type': 'string'},
+  },
+  'required': <Object?>['@call'],
+  'commonTypesRef': 'common_types.json#/' r'\$' 'defs/' 'FunctionCall',
+};
+
+const Map<String, Object?> _dynamicStringSchema = <String, Object?>{
+  'oneOf': <Object?>[
+    <String, Object?>{'type': 'string'},
+    _dataBinding,
+    _functionCall,
+  ],
+  'commonTypesRef': 'common_types.json#/' r'\$' 'defs/' 'DynamicString',
+};
+
+const Map<String, Object?> _dynamicNumberSchema = <String, Object?>{
+  'oneOf': <Object?>[
+    <String, Object?>{'type': 'number'},
+    _dataBinding,
+    _functionCall,
+  ],
+  'commonTypesRef': 'common_types.json#/' r'\$' 'defs/' 'DynamicNumber',
+};
+
+const Map<String, Object?> _booleanListSchema = <String, Object?>{
+  'type': 'array',
+  'items': <String, Object?>{
+    'commonTypesRef': 'common_types.json#/' r'\$' 'defs/' 'DynamicBoolean',
+  },
+};
+
+const Map<String, Object?> _plainStringSchema = <String, Object?>{
+  'type': 'string',
+};
+
+const Map<String, Object?> _plainNumberSchema = <String, Object?>{
+  'type': 'number',
+};
+
+const A2uiCodec<String> plainString = _PlainStringCodec();
+const A2uiCodec<num> plainNumber = _PlainNumberCodec();
+const A2uiCodec<String> string = _StringCodec();
+const A2uiCodec<int> integer = _IntegerCodec();
+const A2uiCodec<List<bool>> booleanList = _BooleanListCodec();
+
+class _PlainStringCodec extends A2uiCodec<String> {
+  const _PlainStringCodec();
+  @override
+  final Map<String, Object?> schema = _plainStringSchema;
+  @override
+  String? decode(Object? raw, A2uiCodecContext ctx) =>
+      raw is String ? raw : null;
+  @override
+  Object? encode(String value, A2uiCodecContext ctx) => value;
+}
+
+class _PlainNumberCodec extends A2uiCodec<num> {
+  const _PlainNumberCodec();
+  @override
+  final Map<String, Object?> schema = _plainNumberSchema;
+  @override
+  num? decode(Object? raw, A2uiCodecContext ctx) => raw is num ? raw : null;
+  @override
+  Object? encode(num value, A2uiCodecContext ctx) => value;
+}
+
+class _StringCodec extends A2uiCodec<String> {
+  const _StringCodec();
+  @override
+  final Map<String, Object?> schema = _dynamicStringSchema;
+  @override
+  String? decode(Object? raw, A2uiCodecContext ctx) =>
+      raw is String ? raw : null;
+  @override
+  Object? encode(String value, A2uiCodecContext ctx) => value;
+}
+
+class _IntegerCodec extends A2uiCodec<int> {
+  const _IntegerCodec();
+  @override
+  final Map<String, Object?> schema = _dynamicNumberSchema;
+  @override
+  int? decode(Object? raw, A2uiCodecContext ctx) =>
+      raw is num ? raw.round() : null;
+  @override
+  Object? encode(int value, A2uiCodecContext ctx) => value;
+}
+
+class _BooleanListCodec extends A2uiCodec<List<bool>> {
+  const _BooleanListCodec();
+  @override
+  final Map<String, Object?> schema = _booleanListSchema;
+  @override
+  List<bool>? decode(Object? raw, A2uiCodecContext ctx) =>
+      raw is List ? List<bool>.from(raw) : null;
+  @override
+  Object? encode(List<bool> value, A2uiCodecContext ctx) => value;
+}
+
+/// Exact-schema wrapper: the generator reads `schema` (verbatim) and `inner`
+/// as public final fields, keyed by
+/// `package:a2uigen_annotation/src/codecs.dart#A2uiExactCodec`.
+class A2uiExactCodec<T> extends A2uiCodec<T> {
+  const A2uiExactCodec(this.schema, this.inner);
+  @override
+  final Map<String, Object?> schema;
+  final A2uiCodec<T> inner;
+  @override
+  T? decode(Object? raw, A2uiCodecContext ctx) => inner.decode(raw, ctx);
+  @override
+  Object? encode(T value, A2uiCodecContext ctx) => inner.encode(value, ctx);
+  @override
+  T? get fallback => inner.fallback;
+}
+
+/// Constrained wrapper: the generator merges `traits` over `inner`'s schema
+/// (shallow, top-level), keyed by
+/// `package:a2uigen_annotation/src/codecs.dart#A2uiConstrainedCodec`.
+class A2uiConstrainedCodec<T> extends A2uiCodec<T> {
+  const A2uiConstrainedCodec(this.inner, this.traits);
+  final A2uiCodec<T> inner;
+  final Map<String, Object?> traits;
+  @override
+  Map<String, Object?> get schema => <String, Object?>{
+    ...inner.schema,
+    ...traits,
+  };
+  @override
+  T? decode(Object? raw, A2uiCodecContext ctx) => inner.decode(raw, ctx);
+  @override
+  Object? encode(T value, A2uiCodecContext ctx) => inner.encode(value, ctx);
+  @override
+  T? get fallback => inner.fallback;
+}
+
+/// Raw leaf codec for `Object?` with an explicit schema map.
+class A2uiRawCodec extends A2uiCodec<Object?> {
+  const A2uiRawCodec(this.schema);
+  @override
+  final Map<String, Object?> schema;
+  @override
+  Object? decode(Object? raw, A2uiCodecContext ctx) => raw;
+  @override
+  Object? encode(Object? value, A2uiCodecContext ctx) => value;
+}
+''';
+
+/// The barrel for [_kCarrierAnnotationStandIns] — the same re-export convention
+/// as the published `a2uigen_annotation` barrel: the annotation surface minus
+/// the four removed markers (no longer declared) and the five carriers, plus
+/// the codec contract ([_kCodecStandIns]) and the shipped codecs/wrappers
+/// ([_kCodecsStandIns]) the fixtures spell as `codec:` values.
+const String _kCarrierAnnotationBarrel = '''
+export 'src/a2ui_node.dart' show A2uiGenNode;
+export 'src/codec.dart' show A2uiCodec, A2uiCodecContext;
+export 'src/codecs.dart'
+    show
+        A2uiConstrainedCodec,
+        A2uiExactCodec,
+        A2uiRawCodec,
+        booleanList,
+        integer,
+        plainNumber,
+        plainString,
+        string;
+export 'src/annotations.dart'
+    show
+        ActionContract,
+        A2uiAction,
+        A2uiCall,
+        A2uiChild,
+        A2uiChildList,
+        A2uiGenCatalog,
+        A2uiGenComponent,
+        A2uiGenFunction,
+        A2uiGenProp,
+        A2uiGenProps,
+        A2uiGenRef,
+        A2uiWritable,
+        CallContract,
+        ComponentSpec,
+        FunctionSpec;
+''';
+
+/// The untyped `any` / `DynamicValue` carrier layout this file's golden host
+/// rides (documented here because the const it names lives in
+/// `synthetic_library.dart`): `class Object` under the trusted
+/// `package:a2ui_core` URI, recognized by *declared name* (nullable → `any`,
+/// non-nullable → `dynamicValue`).
+///
+/// The 14 golden models resolved against the D20 carrier surface: the
+/// canonical-URI annotation files are [_kCarrierAnnotationStandIns] +
+/// [_kCodecStandIns] + [_kCodecsStandIns] + [_kCarrierAnnotationBarrel], the
+/// trusted core file carries the ref shells and the `Object` carrier, and the
+/// host declares the `a2ui_core` enums itself (the [_kCoreEnums] block at the
+/// top of the host source).
+Future<LibraryElement> resolveFunctionsHostWithCarrierAnnotations(
+  String hostSource, {
+  required String hostUri,
+}) {
+  return resolveSyntheticLibraryWith(
+    <SyntheticFile>[
+      const SyntheticFile(
+        'package:a2uigen_annotation/src/codec.dart',
+        _kCodecStandIns,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/src/codecs.dart',
+        _kCodecsStandIns,
+      ),
+      const SyntheticFile(
+        kA2uiAnnotationCanonicalUri,
+        _kCarrierAnnotationStandIns,
+      ),
+      const SyntheticFile(
+        kA2uiGenNodeCanonicalUri,
+        kCanonicalA2uiGenNodeStandIn,
+      ),
+      const SyntheticFile(
+        'package:a2uigen_annotation/a2uigen_annotation.dart',
+        _kCarrierAnnotationBarrel,
+      ),
+      const SyntheticFile(
+        kA2uiCoreUri,
+        '$kA2uiCoreRefStandIns\n$kA2uiCoreObjectCarrierStandIn',
+      ),
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
+    ],
+    entryUri: hostUri,
+    fullyResolveAllFiles: true,
+  );
+}
 
 /// The `a2ui_core` enums the function fixtures spell on the annotation
 /// (`returnType:`, `allowedCallers:`). They live in the HOST, not in the
@@ -207,9 +723,12 @@ abstract class \$NotFunction extends FunctionImplementation {}
 // -----------------------------------------------------------------------------
 
 /// The `openUrl.url` `oneOf` member list, spelled as a Dart expression embedded
-/// in a const-interpolated synthetic source. The `$ref` keys and `#/$defs/...`
-/// values are built by `r'$'`-concatenation; the reader's constant folding must
-/// yield the plain `{'$ref': ...}` maps the published fixture pins.
+/// in a const-interpolated synthetic source. PM widening (Step 2): the `call:`
+/// carrier's `oneOf` is `List<Object?>` and carries the published members
+/// VERBATIM — the plain `{'type': 'string', 'format': 'uri'}` map plus the two
+/// `{'$ref': ...}` common-type maps. The `$ref` keys and `#/$defs/...` values
+/// are built by `r'$'`-concatenation (`const_eval.dart` folds adjacent strings);
+/// the fold must yield the plain maps the published fixture pins.
 const String _kOneOfUrlMembers =
     '[\n'
     "        <String, Object?>{'type': 'string', 'format': 'uri'},\n"
@@ -219,9 +738,13 @@ const String _kOneOfUrlMembers =
     "'defs/' 'FunctionCall'},\n"
     '      ]';
 
-/// The `length`/`numeric` top-level `anyOf` required-branch escape hatch
-/// (declared on the args class itself, per the `FunctionModel.topAnyOf`
-/// route). Only literal maps — no `$` keys — so it interpolates cleanly.
+/// The `length`/`numeric` top-level `anyOf` required-branch list, spelled as a
+/// Dart expression embedded in a const-interpolated synthetic source. Step 2
+/// hard switch: the class-level `@A2uiGenProp(anyOf:)` escape hatch is gone;
+/// the branches ride the `A2uiGenProps(anyOf: ...)` marker field. PM widening:
+/// the field is `List<Object?>` and carries the published inline
+/// `{'required': [...]}` branch maps VERBATIM (this closes FINDING 7). Only
+/// literal maps — no `$` keys — so it interpolates cleanly.
 const String _kAnyOfMinMaxBranches =
     '<Object?>[\n'
     "    <String, Object?>{'required': <Object?>['min']},\n"
@@ -234,11 +757,13 @@ const String _kAnyOfMinMaxBranches =
 /// parameter reproduces the published property set using the carrier rules in the
 /// library doc; descriptions are copied **verbatim** from `catalog.g.dart`.
 ///
-/// Two deliberate deviations, both flagged FINDINGs (the published maps stay the
-/// contract): `NumericArgs.min`/`max` carry a placeholder `format: 'number'`
-/// carrier (FINDING 1), and `AndArgs`/`OrArgs.values` declare the agreed
-/// `List<bool>` + `minItems: 2` carrier where the emitter emits the full union
-/// (FINDING 2).
+/// The historical FINDING 1/2 carriers are declared where the published shape
+/// needed a deliberate codec (FINDING 1: `NumericArgs.min`/`max` carry the
+/// shipped plain-scalar codec `plainNumber`; FINDING 2: `AndArgs`/`OrArgs.values`
+/// declare the agreed `List<bool>` shape as
+/// `A2uiConstrainedCodec<List<bool>>(booleanList, {'minItems': 2})`), and the
+/// emitter now reproduces the published maps from them — the published maps
+/// stay the contract either way.
 const String _kFunctionsSource =
     '''
 $_kCoreEnums
@@ -255,7 +780,8 @@ const Object _kDateValueDefault = Object();
 // 1. required (catalog.g.dart lines 963-979).
 @A2uiGenProps()
 abstract class RequiredArgs({
-  @A2uiGenProp(description: 'The value to check.')
+  /// The value to check.
+  @A2uiGenProp()
   required final Object? value,
 });
 @A2uiGenFunction('required', returnType: A2uiReturnType.validationResult,
@@ -268,18 +794,26 @@ class RequiredFunction extends \$RequiredFunction {
 }
 
 // 2. regex (catalog.g.dart lines 980-1003).
-// FINDING 3 (resolved): the published `pattern` arg is the PLAIN
-// {'type': 'string', 'description':} shape. Without a carrier every String
-// parameter emits the DynamicString union; the plain-scalar shape now fires ONLY
-// on the explicit @A2uiGenProp(type: 'string') carrier declared below.
+// FINDING 3 (D20 route): the published `pattern` arg is the PLAIN
+// {'type': 'string', 'description':} shape. Without a codec every String
+// parameter emits the DynamicString union; the shape now rides the
+// exact-schema codec below (the D20-removed `type: A2uiGenScalar.string`
+// carrier's job). The published description contains a literal '\$' that a
+// `///` doc comment cannot fold, so it rides the codec schema — D18 keeps a
+// codec description when the field carries no doc comment.
 @A2uiGenProps()
 abstract class RegexArgs({
   @A2uiGenProp()
   required final String? value,
   @A2uiGenProp(
-    type: 'string',
-    description:
-        "The regular expression to search for in the value. Uses the A2UI regex dialect: a portable subset of ECMAScript pattern syntax in Unicode mode with no flags. Matching is case-sensitive, '.' excludes line terminators, and '^' and '\\\$' match only at the ends of the value. Backreferences, lookbehind, named groups and '\\\\p{...}' are not allowed. Patterns longer than 256 code points or that could backtrack catastrophically are rejected.",
+    codec: A2uiExactCodec<String>(
+      <String, Object?>{
+        'type': 'string',
+        'description':
+            "The regular expression to search for in the value. Uses the A2UI regex dialect: a portable subset of ECMAScript pattern syntax in Unicode mode with no flags. Matching is case-sensitive, '.' excludes line terminators, and '^' and '\\\$' match only at the ends of the value. Backreferences, lookbehind, named groups and '\\\\p{...}' are not allowed. Patterns longer than 256 code points or that could backtrack catastrophically are rejected.",
+      },
+      plainString,
+    ),
   )
   required final String pattern,
 });
@@ -294,14 +828,30 @@ class RegexFunction extends \$RegexFunction {
 }
 
 // 3. length (catalog.g.dart lines 1004-1042).
-@A2uiGenProps()
-@A2uiGenProp(anyOf: $_kAnyOfMinMaxBranches)
+// Step 2: the top-level anyOf rides @A2uiGenProps(anyOf:) — the widened
+// List<Object?> carries the published inline required-branch maps verbatim
+// (FINDING 7 closed). D20: min/max carry the exact integer+minimum codec (the
+// removed `minimum: 0` key's job); the description rides the doc comment
+// (D18) and the emitter merges it into the codec schema.
+@A2uiGenProps(traits: <String, Object?>{'anyOf': $_kAnyOfMinMaxBranches})
 abstract class LengthArgs({
   @A2uiGenProp()
   required final String? value,
-  @A2uiGenProp(description: 'The minimum allowed length.', minimum: 0)
+  /// The minimum allowed length.
+  @A2uiGenProp(
+    codec: A2uiExactCodec<int>(
+      <String, Object?>{'type': 'integer', 'minimum': 0},
+      integer,
+    ),
+  )
   final int? min,
-  @A2uiGenProp(description: 'The maximum allowed length.', minimum: 0)
+  /// The maximum allowed length.
+  @A2uiGenProp(
+    codec: A2uiExactCodec<int>(
+      <String, Object?>{'type': 'integer', 'minimum': 0},
+      integer,
+    ),
+  )
   final int? max,
 });
 @A2uiGenFunction('length', returnType: A2uiReturnType.validationResult,
@@ -314,23 +864,22 @@ class LengthFunction extends \$LengthFunction {
 }
 
 // 4. numeric (catalog.g.dart lines 1043-1079).
-// FINDING 1: min/max are declared `num?` with the format passthrough as a
-// placeholder carrier for the bare {'type': 'number'} shape the current
-// emitter cannot produce (a plain num? emits the DynamicNumber union).
-@A2uiGenProps()
-@A2uiGenProp(anyOf: $_kAnyOfMinMaxBranches)
+// FINDING 1 — RESOLVED (D20 route): min/max are declared `num?` with the
+// shipped plain-scalar codec `codec: plainNumber` (whose schema is the bare
+// {'type': 'number'} — the old `type: A2uiGenScalar.number` carrier's job; a
+// plain num? without a codec emits the DynamicNumber union). The descriptions
+// ride the doc comments (D18).
+// Step 2: the top-level anyOf rides @A2uiGenProps(anyOf:) (FINDING 7 — closed
+// by the List<Object?> widening).
+@A2uiGenProps(traits: <String, Object?>{'anyOf': $_kAnyOfMinMaxBranches})
 abstract class NumericArgs({
   @A2uiGenProp()
   required final num? value,
-  @A2uiGenProp(
-    description: 'The minimum allowed value.',
-    format: 'number',
-  )
+  /// The minimum allowed value.
+  @A2uiGenProp(codec: plainNumber)
   final num? min,
-  @A2uiGenProp(
-    description: 'The maximum allowed value.',
-    format: 'number',
-  )
+  /// The maximum allowed value.
+  @A2uiGenProp(codec: plainNumber)
   final num? max,
 });
 @A2uiGenFunction('numeric', returnType: A2uiReturnType.validationResult,
@@ -378,17 +927,14 @@ class FormatStringFunction extends \$FormatStringFunction {
 // 7. formatNumber (catalog.g.dart lines 1115-1143).
 @A2uiGenProps()
 abstract class FormatNumberArgs({
-  @A2uiGenProp(description: 'The number to format.')
+  /// The number to format.
+  @A2uiGenProp()
   required final num? value,
-  @A2uiGenProp(
-    description:
-        'Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.',
-  )
+  /// Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.
+  @A2uiGenProp()
   final num? decimals,
-  @A2uiGenProp(
-    description:
-        "Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.",
-  )
+  /// Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.
+  @A2uiGenProp()
   final bool? grouping,
 });
 @A2uiGenFunction('formatNumber', returnType: A2uiReturnType.string,
@@ -409,25 +955,17 @@ class FormatNumberFunction extends \$FormatNumberFunction {
 // reproducible by declaring the params in that order.
 @A2uiGenProps()
 abstract class FormatCurrencyArgs({
-  @A2uiGenProp(
-    description: "The ISO 4217 currency code (e.g., 'USD', 'EUR').",
-    required: true,
-  )
+  /// The ISO 4217 currency code (e.g., 'USD', 'EUR').
+  @A2uiGenProp(required: true)
   final String? currency,
-  @A2uiGenProp(
-    description: 'The monetary amount.',
-    required: true,
-  )
+  /// The monetary amount.
+  @A2uiGenProp(required: true)
   final num? value,
-  @A2uiGenProp(
-    description:
-        'Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.',
-  )
+  /// Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.
+  @A2uiGenProp()
   final num? decimals,
-  @A2uiGenProp(
-    description:
-        "Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.",
-  )
+  /// Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.
+  @A2uiGenProp()
   final bool? grouping,
 });
 @A2uiGenFunction('formatCurrency', returnType: A2uiReturnType.string,
@@ -440,23 +978,34 @@ class FormatCurrencyFunction extends \$FormatCurrencyFunction {
 }
 
 // 9. formatDate (catalog.g.dart lines 1177-1200). `value` is the
-// DynamicValue carrier (non-nullable Object); `format` is the long TR35
-// description with \n escapes. The published required list is
-// ['format', 'value'] — NOT declaration order (FINDING 4, see
-// FormatCurrencyArgs).
+// DynamicValue carrier (non-nullable Object), described by its doc comment
+// (D18); `format` carries the long TR35 description — which contains hard
+// newlines a `///` comment cannot spell (a doc comment joins to one line) —
+// inside a constrained codec over the shipped `string` codec: the merged
+// schema keeps the DynamicString union marker and the description rides
+// verbatim (the field has no doc comment to override it). The published
+// required list is ['format', 'value'] — NOT declaration order (FINDING 4,
+// see FormatCurrencyArgs).
 @A2uiGenProps()
 abstract class FormatDateArgs({
   @A2uiGenProp(
-    description:
-        "A Unicode TR35 date pattern string.\\n\\nToken Reference:\\n- Year: 'yy' (26), 'yyyy' (2026)\\n- Month: 'M' (1), 'MM' (01), 'MMM' (Jan), 'MMMM' (January)\\n- Day: 'd' (1), 'dd' (01), 'E' (Tue), 'EEEE' (Tuesday)\\n- Hour (12h): 'h' (1-12), 'hh' (01-12) - requires 'a' for AM/PM\\n- Hour (24h): 'H' (0-23), 'HH' (00-23) - Military Time\\n- Minute: 'mm' (00-59)\\n- Second: 'ss' (00-59)\\n- Period: 'a' (AM/PM)\\n\\nExamples:\\n- 'MMM dd, yyyy' -> 'Jan 16, 2026'\\n- 'HH:mm' -> '14:30' (Military)\\n- 'h:mm a' -> '2:30 PM'\\n- 'EEEE, d MMMM' -> 'Friday, 16 January'",
     required: true,
+    codec: A2uiConstrainedCodec<String>(
+      string,
+      <String, Object?>{
+        'description':
+            "A Unicode TR35 date pattern string.\\n\\nToken Reference:\\n- Year: 'yy' (26), 'yyyy' (2026)\\n- Month: 'M' (1), 'MM' (01), 'MMM' (Jan), 'MMMM' (January)\\n- Day: 'd' (1), 'dd' (01), 'E' (Tue), 'EEEE' (Tuesday)\\n- Hour (12h): 'h' (1-12), 'hh' (01-12) - requires 'a' for AM/PM\\n- Hour (24h): 'H' (0-23), 'HH' (00-23) - Military Time\\n- Minute: 'mm' (00-59)\\n- Second: 'ss' (00-59)\\n- Period: 'a' (AM/PM)\\n\\nExamples:\\n- 'MMM dd, yyyy' -> 'Jan 16, 2026'\\n- 'HH:mm' -> '14:30' (Military)\\n- 'h:mm a' -> '2:30 PM'\\n- 'EEEE, d MMMM' -> 'Friday, 16 January'",
+      },
+    ),
   )
   final String? format,
-  @A2uiGenProp(description: 'The date to format.', required: true)
+  /// The date to format.
+  @A2uiGenProp(required: true)
   final Object value = _kDateValueDefault,
   // The DynamicValue union emits no `default` keyword, so the Dart default
   // that satisfies the non-nullable-optional rule above is invisible to the
-  // golden; a @A2uiGenProp(defaultValue:) would merge one in and break it.
+  // golden; D20 makes the Dart default the only `default` source, and an
+  // unfoldable one (this marker const) writes no key at all.
 });
 @A2uiGenFunction('formatDate', returnType: A2uiReturnType.string,
     description: 'Formats a timestamp into a string using a pattern.')
@@ -472,34 +1021,26 @@ class FormatDateFunction extends \$FormatDateFunction {
 // required subset.
 @A2uiGenProps()
 abstract class PluralizeArgs({
-  @A2uiGenProp(
-    description:
-        'The numeric value used to determine the plural category.',
-  )
+  /// The numeric value used to determine the plural category.
+  @A2uiGenProp()
   required final num? value,
-  @A2uiGenProp(description: "String for the 'zero' category (e.g., 0 items).")
+  /// String for the 'zero' category (e.g., 0 items).
+  @A2uiGenProp()
   final String? zero,
-  @A2uiGenProp(description: "String for the 'one' category (e.g., 1 item).")
+  /// String for the 'one' category (e.g., 1 item).
+  @A2uiGenProp()
   final String? one,
-  @A2uiGenProp(
-    description:
-        "String for the 'two' category (used in Arabic, Welsh, etc.).",
-  )
+  /// String for the 'two' category (used in Arabic, Welsh, etc.).
+  @A2uiGenProp()
   final String? two,
-  @A2uiGenProp(
-    description:
-        "String for the 'few' category (e.g., small groups in Slavic languages).",
-  )
+  /// String for the 'few' category (e.g., small groups in Slavic languages).
+  @A2uiGenProp()
   final String? few,
-  @A2uiGenProp(
-    description:
-        "String for the 'many' category (e.g., large groups in various languages).",
-  )
+  /// String for the 'many' category (e.g., large groups in various languages).
+  @A2uiGenProp()
   final String? many,
-  @A2uiGenProp(
-    description:
-        'The default/fallback string (used for general plural cases).',
-  )
+  /// The default/fallback string (used for general plural cases).
+  @A2uiGenProp()
   required final String? other,
 });
 @A2uiGenFunction('pluralize', returnType: A2uiReturnType.string,
@@ -513,12 +1054,13 @@ class PluralizeFunction extends \$PluralizeFunction {
 }
 
 // 11. openUrl (catalog.g.dart lines 1250-1280). returnType void_,
-// requiresUserActivation: true, url via the oneOf passthrough.
+// requiresUserActivation: true, url via the call carrier's oneOf (Step 2:
+// the flat @A2uiGenProp(oneOf:) key is gone; the widened List<Object?>
+// carrier holds the three published members verbatim — FINDING 6 closed).
 @A2uiGenProps()
 abstract class OpenUrlArgs({
-  @A2uiGenProp(
-    description: 'The URL to open.',
-    oneOf: <Object?>$_kOneOfUrlMembers,
+  /// The URL to open.
+  @A2uiGenProp(call: A2uiCall(oneOf: <Object?>$_kOneOfUrlMembers),
   )
   required final Object? url,
 });
@@ -535,9 +1077,12 @@ class OpenUrlFunction extends \$OpenUrlFunction {
 // 12. and (catalog.g.dart lines 1281-1303).
 @A2uiGenProps()
 abstract class AndArgs({
+  /// The list of boolean values to evaluate.
   @A2uiGenProp(
-    description: 'The list of boolean values to evaluate.',
-    minItems: 2,
+    codec: A2uiConstrainedCodec<List<bool>>(
+      booleanList,
+      <String, Object?>{'minItems': 2},
+    ),
   )
   required final List<bool> values,
 });
@@ -554,9 +1099,12 @@ class AndFunction extends \$AndFunction {
 // 13. or (catalog.g.dart lines 1304-1326).
 @A2uiGenProps()
 abstract class OrArgs({
+  /// The list of boolean values to evaluate.
   @A2uiGenProp(
-    description: 'The list of boolean values to evaluate.',
-    minItems: 2,
+    codec: A2uiConstrainedCodec<List<bool>>(
+      booleanList,
+      <String, Object?>{'minItems': 2},
+    ),
   )
   required final List<bool> values,
 });
@@ -573,7 +1121,8 @@ class OrFunction extends \$OrFunction {
 // 14. not (catalog.g.dart lines 1327-1344).
 @A2uiGenProps()
 abstract class NotArgs({
-  @A2uiGenProp(description: 'The boolean value to negate.')
+  /// The boolean value to negate.
+  @A2uiGenProp()
   required final bool? value,
 });
 @A2uiGenFunction('not', returnType: A2uiReturnType.boolean,
@@ -650,10 +1199,10 @@ const Map<String, Object?> kExpectedLengthSchema = <String, Object?>{
 /// 4. `numeric` — catalog.g.dart lines 1047–1078 (declaration begins at
 /// line 1043).
 ///
-/// FINDING 1: `min`/`max` are the bare `{'type': 'number', 'description':}`
-/// shape — NOT the DynamicNumber union. The current emitter cannot produce
-/// this (see the library doc); this golden is expected to FAIL until the code
-/// writer adds a bare-number carrier.
+/// FINDING 1 (resolved): `min`/`max` are the bare `{'type': 'number',
+/// 'description':}` shape — NOT the DynamicNumber union — produced by the
+/// shipped `plainNumber` codec (see the library doc); this golden
+/// deep-equals the PUBLISHED map verbatim.
 const Map<String, Object?> kExpectedNumericSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -834,10 +1383,10 @@ const Map<String, Object?> kExpectedOpenUrlSchema = <String, Object?>{
 /// 12. `and` — catalog.g.dart lines 1286–1302 (declaration begins at
 /// line 1281).
 ///
-/// FINDING 2: the published `items` is the BARE `{'$ref':
+/// FINDING 2 (resolved): the published `items` is the BARE `{'$ref':
 /// 'common_types.json#/$defs/DynamicBoolean'}` with no union members; the
-/// current emitter's `booleanList` branch emits the full union. This golden is
-/// expected to FAIL until the code writer emits a bare marker for array items.
+/// emitter now writes the bare marker for array items, and this golden
+/// deep-equals the PUBLISHED map verbatim.
 const Map<String, Object?> kExpectedAndSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1241,11 +1790,10 @@ void main() {
   late final PropsReader reader;
 
   setUpAll(() async {
-    functionsLibrary =
-        await resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefsAndObjectCarrier(
-          _kFunctionsSource,
-          hostUri: 'package:my_app/lib/functions.dart',
-        );
+    functionsLibrary = await resolveFunctionsHostWithCarrierAnnotations(
+      _kFunctionsSource,
+      hostUri: 'package:my_app/lib/functions.dart',
+    );
     reader = PropsReader();
   });
 
@@ -1280,16 +1828,16 @@ void main() {
 
   group('golden wire tests', () {
     for (final GoldenCase golden in kGoldenCases) {
-      // FINDING 1/2: numeric (bare {'type': 'number'}) and and/or (bare
-      // items $ref) cannot be reproduced by the current emitter. The
-      // assertions are NOT weakened — these two cases fail until the code
-      // writer closes the gap.
+      // FINDING 1/2 (resolved): numeric (bare {'type': 'number'} via the
+      // plain-scalar carrier) and and/or (bare items $ref) reproduce the
+      // published maps. The assertions are NOT weakened — the published maps
+      // are the contract.
       test(
         '${golden.functionName}: wire form deep-equals the published map',
         () {
           final FunctionModel model = readFn(golden);
           expectSchema(
-            SchemaEmitter().emitArgsWire(model),
+            SchemaAssembler().emitArgsWire(model),
             golden.expected,
             reason:
                 'the wire form must deep-equal the published '
@@ -1306,7 +1854,7 @@ void main() {
           final FunctionModel model = readFn(golden);
           expectSchema(
             _unbundleMarkers(
-              SchemaEmitter().emitArgs(model),
+              SchemaAssembler().emitArgs(model),
               const <String, Object?>{},
             ) as Map<String, Object?>,
             golden.expected,
@@ -1484,7 +2032,7 @@ void main() {
     });
 
     test('pluralize requires value and other (partial required)', () {
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere(
             (GoldenCase g) => g.functionName == 'pluralize',
@@ -1499,7 +2047,7 @@ void main() {
     // Every published arg shape appears in at least one golden and is
     // reproduced by the classifier.
     test('bare description-only map (required.value)', () {
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(kGoldenCases.first),
       );
       expect(properties(wire)['value'], <String, Object?>{
@@ -1508,7 +2056,7 @@ void main() {
     });
 
     test('DynamicString \$ref + plain string (regex)', () {
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere((GoldenCase g) => g.functionName == 'regex'),
         ),
@@ -1526,15 +2074,15 @@ void main() {
                   as Map<String, Object?>)['description'],
         },
         reason:
-            'FINDING 3: the published pattern is the plain '
-            "{'type': 'string'}; the emitter must gain a plain-string "
-            'carrier (every String field currently emits the DynamicString '
-            'union)',
+            'FINDING 3 (resolved): the published pattern is the plain '
+            "{'type': 'string'}; the @A2uiGenProp(codec: A2uiExactCodec"
+            '<String>(...)) exact codec fires the shape (without it every '
+            'String field emits the DynamicString union)',
       );
     });
 
     test('integer + minimum (length.min/max)', () {
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere((GoldenCase g) => g.functionName == 'length'),
         ),
@@ -1546,9 +2094,9 @@ void main() {
       });
     });
 
-    test('anyOf with two required branches (length/numeric)', () {
+    test('anyOf with two required branches via traits (length/numeric)', () {
       for (final String name in <String>['length', 'numeric']) {
-        final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+        final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
           readFn(
             kGoldenCases.firstWhere((GoldenCase g) => g.functionName == name),
           ),
@@ -1564,14 +2112,16 @@ void main() {
             },
           ]),
           reason:
-              '$name: the class-level anyOf escape hatch must reach the '
-              'top level verbatim',
+              '$name: the @A2uiGenProps(traits.anyOf) must reach the '
+              'top level verbatim (FINDING 7 closed: the widened '
+              'List<Object?> carries the published inline {required:} branch '
+              'maps verbatim)',
         );
       }
     });
 
     test('DynamicValue \$ref (formatDate.value)', () {
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere(
             (GoldenCase g) => g.functionName == 'formatDate',
@@ -1593,7 +2143,7 @@ void main() {
     test(
       'oneOf of string+format:uri, DataBinding, FunctionCall (openUrl.url)',
       () {
-        final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+        final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
           readFn(
             kGoldenCases.firstWhere(
               (GoldenCase g) => g.functionName == 'openUrl',
@@ -1605,14 +2155,52 @@ void main() {
           (kExpectedOpenUrlSchema['properties']!
               as Map<String, Object?>)['url'],
           reason:
-              'the oneOf passthrough emits the declared members verbatim; '
-              'they sit inside the property map so unbundling preserves them',
+              'the call: A2uiCall(oneOf:) carrier members emit verbatim; '
+              'they sit inside the property map so unbundling preserves '
+              'them (FINDING 6 closed: the widened List<Object?> holds the '
+              'uri map plus the two \$ref maps)',
         );
       },
     );
 
+    test('carrier oneOf: all three declared members reach the property oneOf '
+        '(openUrl.url)', () {
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
+        readFn(
+          kGoldenCases.firstWhere(
+            (GoldenCase g) => g.functionName == 'openUrl',
+          ),
+        ),
+      );
+      final Map<String, Object?> url =
+          properties(wire)['url']! as Map<String, Object?>;
+      final Object? members = url['oneOf'];
+      expect(
+        members,
+        isA<List<Object?>>(),
+        reason: 'the carrier oneOf reaches the property as a list: $url',
+      );
+      expect(
+        members! as List<Object?>,
+        hasLength(3),
+        reason: 'the declared carrier has exactly the three published members',
+      );
+      expect(
+        members,
+        containsAll(<Object?>[
+          <String, Object?>{'type': 'string', 'format': 'uri'},
+          <String, Object?>{kRefKey: '${kCommonTypesPrefix}DataBinding'},
+          <String, Object?>{kRefKey: '${kCommonTypesPrefix}FunctionCall'},
+        ]),
+        reason:
+            'the widened call: A2uiCall(oneOf:) members — the uri map and '
+            'the two \$ref maps — must reach the property oneOf verbatim '
+            '(FINDING 6 closed; order is pinned by the golden above)',
+      );
+    });
+
     test('partial required (pluralize value+other)', () {
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere(
             (GoldenCase g) => g.functionName == 'pluralize',
@@ -1622,11 +2210,11 @@ void main() {
       expect(wire['required'], <Object?>['value', 'other']);
     });
 
-    test('array + items + minItems (and/or.values) — FINDING 2 diagnostic', () {
-      // The published shape (the gate): items is a BARE $ref. The current
-      // emitter produces the full DynamicBoolean union instead — this test
-      // pins the published shape (fails) and documents the gap.
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+    test('array + items + minItems (and/or.values) — FINDING 2 pin', () {
+      // The published shape (the gate): items is a BARE $ref. The emitter
+      // writes the bare marker for array items; this test pins the published
+      // shape verbatim.
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere((GoldenCase g) => g.functionName == 'and'),
         ),
@@ -1635,17 +2223,18 @@ void main() {
         properties(wire)['values'],
         (kExpectedAndSchema['properties']! as Map<String, Object?>)['values'],
         reason:
-            'FINDING 2: the published items is the bare '
-            "{'\$ref': '.../DynamicBoolean'}; the emitter must stop expanding "
-            'the union inside array items',
+            'FINDING 2 (resolved): the published items is the bare '
+            "{'\$ref': '.../DynamicBoolean'}; the emitter keeps the union "
+            'expanded nowhere inside array items',
       );
     });
 
-    test('bare number (numeric.min/max) — FINDING 1 diagnostic', () {
-      // The published shape (the gate): {'type': 'number', 'description':}.
-      // The current emitter produces the DynamicNumber union — this test pins
-      // the published shape (fails) and documents the gap.
-      final Map<String, Object?> wire = SchemaEmitter().emitArgsWire(
+    test('bare number (numeric.min/max) — FINDING 1 pin', () {
+      // The published shape (the gate): {'type': 'number', 'description':},
+      // produced by the shipped plainNumber codec (the D20-removed
+      // type: A2uiGenScalar.number carrier's job); this test pins the
+      // published shape verbatim.
+      final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere(
             (GoldenCase g) => g.functionName == 'numeric',
@@ -1656,8 +2245,8 @@ void main() {
         properties(wire)['min'],
         (kExpectedNumericSchema['properties']! as Map<String, Object?>)['min'],
         reason:
-            'FINDING 1: the published min/max are the bare '
-            "{'type': 'number'}; the emitter must gain a plain-number carrier",
+            'FINDING 1 (resolved): the published min/max are the bare '
+            "{'type': 'number'}; the plain-scalar carrier fires the shape",
       );
     });
   });
@@ -1667,7 +2256,7 @@ void main() {
       'no component discriminator, no weight, unevaluatedProperties false',
       () {
         for (final GoldenCase golden in kGoldenCases) {
-          final SchemaEmitter emitter = SchemaEmitter();
+          final SchemaAssembler emitter = SchemaAssembler();
           final Map<String, Object?> schema = emitter.emitArgs(readFn(golden));
           expect(
             properties(schema).containsKey('component'),

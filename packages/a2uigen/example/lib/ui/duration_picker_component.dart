@@ -9,20 +9,19 @@ part 'duration_picker_component.a2ui.g.dart';
 /// The `DurationPicker` component's props: the single source of truth for its
 /// contract.
 ///
-/// `label` is the static text above the field. `value` carries
-/// `@A2uiGenWritable()` and classifies as a two-way property: the generated mixin
+/// `label` is the static text above the field. `value` carries an
+/// [A2uiWritable] and classifies as a two-way property: the generated mixin
 /// gives it a getter that reads the bound duration (whole minutes) and a
 /// setter that writes a picked duration back through the data path the SDK
 /// resolved for `value`. [canWriteValue] tells the builder whether a data path
 /// is bound at all — a literal `value` renders the field disabled.
 @A2uiGenProps()
 abstract class DurationPickerProps({
-  @A2uiGenProp(description: 'The text shown above the field')
-  @override
-  required final String label,
-  @A2uiGenWritable()
-  @A2uiGenProp(description: 'The data path holding a duration in whole minutes')
-  int? value,
+  /// The text shown above the field
+  @A2uiGenProp() @override required final String label,
+
+  /// The data path holding a duration in whole minutes
+  @A2uiGenProp(writable: A2uiWritable()) int? value,
 }) with _$DurationPickerProps;
 
 /// The `DurationPicker` component's implementation: the generated
@@ -33,11 +32,11 @@ abstract class DurationPickerProps({
 /// a Material [TimePickerDialog] when tapped. The picked hour and minute are
 /// written back to the bound path as minutes. A literal `value` renders the
 /// field disabled.
-@A2uiGenComponent('DurationPicker', allowedChildren: [])
+@A2uiGenComponent('DurationPicker')
 class DurationPickerComponent extends $DurationPickerComponent {
   DurationPickerComponent();
 
-  /// The catalog entry carrier this class inherits from
+  /// The catalog entry carrier this class takes from
   /// `$DurationPickerComponent` (`static const ComponentSpec spec`),
   /// re-declared so the `@A2uiGenCatalog(components:
   /// [DurationPickerComponent.spec])` entry names this class.

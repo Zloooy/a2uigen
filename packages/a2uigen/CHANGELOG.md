@@ -2,6 +2,34 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.4.0
+
+### Changed
+- Bumped `a2ui_core` dependency to `^0.11.0` and `a2ui_flutter` to `^0.7.0`.
+- Added `a2ui_cli` (`^0.7.0`) dependency.
+- Generator emits codec-based decode/encode (`A2uiCodec`) for value fields;
+  structural enums and nested props get generated codec constants.
+- D18: schema `description` comes from the field/parameter doc comment; schema
+  `default` and decoder fallback come from the Dart default value.
+- D19: `@A2uiGenCatalog(instructions:)` is the exact catalog instructions text;
+  `preamble:` is the human preamble used for assembled instructions.
+- Catalog metadata (`title`/`description`/`protocolVersion`) is read from the
+  annotation (no definition-class getter fallback).
+- `props_from_schema` reads catalog JSON documents (`--catalog`, repeatable),
+  supports `--check`, and reports D25 coverage.
+
+### Added
+- Codec registry/resolution (field/props/catalog levels) and wrappers
+  (`A2uiExactCodec`, `A2uiConstrainedCodec`, `A2uiRawCodec`).
+- Reverse pipeline (`schema_to_props/`) using `CatalogAnalyzer` with exact-codec
+  fallback and scaffold emission.
+
+### Removed
+- Removed 0.3.x annotation metadata surface support (`A2uiGenProp` description/
+  defaultValue/minimum/minItems/format/type, `A2uiGenProps.anyOf`,
+  `A2uiGenScalar`/`A2uiGenFormat`).
+- Removed `schema_eval.dart` and the old Dart-source reverse path.
+
 ## 0.3.1
 
 ### Fixed

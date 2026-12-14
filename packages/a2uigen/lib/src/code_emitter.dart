@@ -29,14 +29,16 @@ library;
 
 import 'package:source_gen/source_gen.dart';
 
+import 'codec_registry.dart';
 import 'props_model.dart'
     show
         AllowedCallers,
+        CodecRef,
         FunctionModel,
         PropFieldEntry,
         PropFieldKind,
         PropsModel;
-import 'schema_emitter.dart';
+import 'schema_assembler.dart';
 
 /// A catalog declaration resolved for emission: the `@A2uiGenCatalog` data plus
 /// the props models of the components it registers, in annotation order.
@@ -51,12 +53,14 @@ class CatalogModel {
     this.title,
     this.description,
     this.protocolVersion,
+    this.traits,
   });
 
   /// The `@A2uiGenCatalog(id:)` value.
   final String catalogId;
 
-  /// The `@A2uiGenCatalog(instructions:)` value.
+  /// The assembled agent instructions text (preamble + protocol fragment +
+  /// component/function contract blocks), as produced by the reader.
   final String instructions;
 
   /// The annotated definition class's name, e.g. `TableCatalogDefinition`.
@@ -77,6 +81,9 @@ class CatalogModel {
   /// The protocol version as a semver string such as `'1.0'`, or null when
   /// undeclared.
   final String? protocolVersion;
+
+  /// Catalog-level traits merged into the exported catalog document (D19).
+  final Map<String, Object?>? traits;
 }
 
 /// Renders part-file Dart source for [PropsModel]s and a [CatalogModel].
@@ -89,6 +96,14 @@ class CodeEmitter {
   /// library (currently the `list` helper, deduped under the key `'list'`).
   String emitComponent(PropsModel model, {Set<String>? emitted}) {
     final StringBuffer out = StringBuffer();
+    final Set<String> emittedCodecs = emitted ?? <String>{};
+    for (final String codec in _emitCodecConstantsForModel(
+      model,
+      emittedCodecs,
+    )) {
+      out.writeln(codec);
+      out.writeln();
+    }
     for (final PropFieldEntry field in model.nestedFields) {
       out.writeln(_emitNestedPropsPair(field.nested!));
       out.writeln();
@@ -96,6 +111,8 @@ class CodeEmitter {
       out.writeln();
     }
     out.writeln(_emitPropsPair(model));
+    out.writeln();
+    out.writeln(_emitSchemaConst(model));
     out.writeln();
     out.writeln(_emitComponentApi(model));
     out.writeln();
@@ -164,13 +181,13 @@ class CodeEmitter {
       '  List<FunctionImplementation> functions,',
       ') {',
       '  return CatalogImplementation(',
-      '    id: definition.id,',
+      "    id: '${_escape(catalog.catalogId)}',",
       '    components: components,',
       '    functions: functions,',
-      '    protocolVersion: definition.protocolVersion,',
-      '    title: definition.title,',
-      '    description: definition.description,',
-      '    instructions: definition.instructions,',
+      "    protocolVersion: ${catalog.protocolVersion == null ? 'null' : "A2uiProtocolVersion.tryParseSemVer('${_escape(catalog.protocolVersion!)}') ?? A2uiProtocolVersion.v1_0"},",
+      "    title: ${catalog.title == null ? 'null' : "'${_escape(catalog.title!)}'"},",
+      "    description: ${catalog.description == null ? 'null' : "'${_escape(catalog.description!)}'"},",
+      '    instructions: ${_multilineLiteral(catalog.instructions)},',
       '    definitions: ${_dartLiteral(definitions)},',
       '  );',
       '}',
@@ -199,6 +216,39 @@ class CodeEmitter {
   String emitFunction(FunctionModel model, {Set<String>? emitted}) {
     _checkArgsFields(model);
     final StringBuffer out = StringBuffer();
+    final Set<String> emittedCodecs = emitted ?? <String>{};
+    // Emit codecs for any structural enums / nested props used by args.
+    for (final PropFieldEntry field in model.fields) {
+      // Reuse the same model-walk by wrapping in a fake PropsModel-like walk.
+      if ((field.kind == PropFieldKind.enumerated ||
+              (field.kind == PropFieldKind.writable &&
+                  field.enumTypeName != null)) &&
+          field.enumTypeName != null) {
+        final String typeName = field.enumTypeName!;
+        final String codecName = CodecRegistry.generatedCodecName(typeName);
+        if (emittedCodecs.add(codecName)) {
+          out.writeln(_emitEnumCodec(typeName, codecName, field));
+          out.writeln();
+        }
+      }
+      if (field.kind == PropFieldKind.nestedProps ||
+          field.kind == PropFieldKind.arrayOfNestedProps) {
+        final PropsModel nested = field.nested!;
+        for (final String codec in _emitCodecConstantsForModel(
+          nested,
+          emittedCodecs,
+        )) {
+          out.writeln(codec);
+          out.writeln();
+        }
+        final String typeName = nested.propsClassName;
+        final String codecName = CodecRegistry.generatedCodecName(typeName);
+        if (emittedCodecs.add(codecName)) {
+          out.writeln(_emitNestedPropsCodec(nested, codecName));
+          out.writeln();
+        }
+      }
+    }
     for (final PropFieldEntry field in model.nestedFields) {
       out.writeln(_emitNestedDecoder(field));
       out.writeln();
@@ -661,7 +711,7 @@ class CodeEmitter {
 
   String _emitFunctionApi(FunctionModel model) {
     final String schema = _dartLiteral(
-      SchemaEmitter().emitArgs(model),
+      SchemaAssembler().emitArgs(model, traits: model.traits),
       inline: true,
     );
     final List<String> lines = <String>[
@@ -693,17 +743,28 @@ class CodeEmitter {
     final List<String> locals = <String>[];
     final List<String> asserts = <String>[];
     for (final PropFieldEntry field in model.fields) {
-      final _AssertLines fieldAsserts = _decoderAsserts(
-        model.functionName,
-        field,
-        _argsReadExpression(field),
-      );
-      locals.addAll(fieldAsserts.locals);
-      asserts.addAll(fieldAsserts.lines);
+      if (_isRoleField(field)) {
+        final _AssertLines fieldAsserts = _decoderAsserts(
+          model.functionName,
+          field,
+          _argsReadExpression(field),
+        );
+        locals.addAll(fieldAsserts.locals);
+        asserts.addAll(fieldAsserts.lines);
+      } else {
+        locals.addAll(_codecDecodeLocalsForFunction(field));
+        final _AssertLines fieldAsserts = _decoderAssertsForCodecField(
+          model.functionName,
+          field,
+          component: false,
+        );
+        locals.addAll(fieldAsserts.locals);
+        asserts.addAll(fieldAsserts.lines);
+      }
     }
     final List<String> lines = <String>[
       '${model.argsClassName} ${_argsDecoderName(model)}'
-          '(Map<String, Object?> raw) {',
+          '(Map<String, Object?> raw, DataContext context) {',
       ...locals,
       ...asserts,
       // Constructs the GENERATED `_<Args>`: the user class is abstract (the
@@ -711,7 +772,7 @@ class CodeEmitter {
       // file supplies, typed by the user class.
       '  return _${model.argsClassName}(',
       for (final PropFieldEntry field in model.fields)
-        '    ${field.name}: ${_argsReadExpression(field)},',
+        '    ${field.name}: ${_argsFieldValueExpr(field, owner: model.argsClassName)},',
       '  );',
       '}',
     ];
@@ -819,7 +880,7 @@ class CodeEmitter {
       // omit-by-default rule as the super() arguments below.
       '  static const FunctionSpec spec = FunctionSpec(',
       "    '${_escape(model.functionName)}',",
-      '    ${_dartLiteral(SchemaEmitter().emitArgs(model), inline: true)},',
+      '    ${_dartLiteral(SchemaAssembler().emitArgs(model, traits: model.traits), inline: true)},',
       if (model.returnTypeDeclared)
         '    returnType: ${_sdkEnumLiteral('A2uiReturnType', model.returnType.name)},',
       if (model.description case final String description)
@@ -856,11 +917,11 @@ class CodeEmitter {
       // forwarded as a statement and the call's result is null.
       if (model.bodyReturnsVoid) ...<String>[
         '    ${model.functionClassName}.${model.bodyName}('
-            '${_argsDecoderName(model)}(args), context);',
+            '${_argsDecoderName(model)}(args, context), context);',
         '    return null;',
       ] else ...<String>[
         '    return ${model.functionClassName}.${model.bodyName}('
-            '${_argsDecoderName(model)}(args), context);',
+            '${_argsDecoderName(model)}(args, context), context);',
       ],
       '  }',
       '}',
@@ -869,18 +930,29 @@ class CodeEmitter {
   }
 
   // ---------------------------------------------------------------------------
+  // Schema const (D27)
+  // ---------------------------------------------------------------------------
+
+  String _emitSchemaConst(PropsModel model) {
+    final String schema = _dartLiteral(
+      SchemaAssembler().emit(model, traits: model.traits),
+      inline: true,
+    );
+    return 'const Map<String, Object?> ${_schemaConstName(model)} = $schema;';
+  }
+
+  static String _schemaConstName(PropsModel model) =>
+      '_${_lowerFirst(model.componentName)}Schema';
+
+  // ---------------------------------------------------------------------------
   // ComponentApi
   // ---------------------------------------------------------------------------
 
   String _emitComponentApi(PropsModel model) {
-    final String schema = _dartLiteral(
-      SchemaEmitter().emit(model),
-      inline: true,
-    );
     final List<String> lines = <String>[
       'final ComponentApi ${_apiName(model)} = ComponentApi(',
       "  name: '${_escape(model.componentName)}',",
-      '  schema: Schema.fromMap($schema),',
+      '  schema: Schema.fromMap(${_schemaConstName(model)}),',
       if (model.allowedParents case final List<String> parents)
         '  allowedParents: ${_listLiteral(parents)},',
       if (model.allowedChildren case final List<String> children)
@@ -897,27 +969,374 @@ class CodeEmitter {
   String _emitDecoder(PropsModel model) =>
       _emitDecoderBody(model, model.componentName, _decoderName(model));
 
-  /// Shared body for the component decoder and the function-args decoder:
+  List<String> _emitCodecConstantsForModel(
+    PropsModel model,
+    Set<String> emittedCodecs,
+  ) {
+    final List<String> out = <String>[];
+    void addCodec(String name, String source) {
+      if (emittedCodecs.add(name)) out.add(source);
+    }
+
+    for (final PropFieldEntry field in model.fields) {
+      // Structural enum codec (D11).
+      if ((field.kind == PropFieldKind.enumerated ||
+              (field.kind == PropFieldKind.writable &&
+                  field.enumTypeName != null)) &&
+          field.enumTypeName != null) {
+        final String typeName = field.enumTypeName!;
+        final String codecName = CodecRegistry.generatedCodecName(typeName);
+        addCodec(codecName, _emitEnumCodec(typeName, codecName, field));
+      }
+      // Nested props codec (D11).
+      if (field.kind == PropFieldKind.nestedProps ||
+          field.kind == PropFieldKind.arrayOfNestedProps) {
+        final PropsModel nested = field.nested!;
+        // Recurse into nested model first.
+        for (final String inner in _emitCodecConstantsForModel(
+          nested,
+          emittedCodecs,
+        )) {
+          out.add(inner);
+        }
+        final String typeName = nested.propsClassName;
+        final String codecName = CodecRegistry.generatedCodecName(typeName);
+        addCodec(codecName, _emitNestedPropsCodec(nested, codecName));
+      }
+    }
+    return out;
+  }
+
+  String _emitEnumCodec(
+    String typeName,
+    String codecName,
+    PropFieldEntry field,
+  ) {
+    final String schema = _dartLiteral(_enumCodecSchema(field), inline: true);
+    final String className = '_${_upperFirst(codecName)}';
+    return [
+      'const A2uiCodec<$typeName> $codecName = $className();',
+      '',
+      'final class $className extends A2uiCodec<$typeName> {',
+      '  const $className();',
+      '',
+      '  @override',
+      '  Map<String, Object?> get schema => $schema;',
+      '',
+      '  @override',
+      '  $typeName? decode(Object? raw, A2uiCodecContext ctx) =>',
+      '      $typeName.fromJson(A2uiCodecContext.asString(raw));',
+      '',
+      '  @override',
+      '  Object? encode($typeName value, A2uiCodecContext ctx) => value.toJson();',
+      '}',
+    ].join('\n');
+  }
+
+  String _emitNestedPropsCodec(PropsModel nested, String codecName) {
+    final String typeName = nested.propsClassName;
+    final String schema = _dartLiteral(
+      _nestedPropsCodecSchema(nested),
+      inline: true,
+    );
+    final String className = '_${_upperFirst(codecName)}';
+    final String decodeName = '${_lowerFirst(typeName)}From';
+    final List<String> encodeEntries = <String>[];
+    for (final PropFieldEntry field in nested.fields) {
+      encodeEntries.add("      '${field.name}': ${_nestedEncodeExpr(field)},");
+    }
+    return [
+      'const A2uiCodec<$typeName> $codecName = $className();',
+      '',
+      'final class $className extends A2uiCodec<$typeName> {',
+      '  const $className();',
+      '',
+      '  @override',
+      '  Map<String, Object?> get schema => $schema;',
+      '',
+      '  @override',
+      '  $typeName? decode(Object? raw, A2uiCodecContext ctx) => $decodeName(raw);',
+      '',
+      '  @override',
+      '  Object? encode($typeName value, A2uiCodecContext ctx) => <String, Object?>{',
+      ...encodeEntries,
+      '    };',
+      '}',
+    ].join('\n');
+  }
+
+  String _nestedEncodeExpr(PropFieldEntry field) {
+    final String access = 'value.${field.name}';
+    if (_isRoleField(field)) return access;
+    if (field.kind == PropFieldKind.enumerated) {
+      return field.nullable || !field.required
+          ? '$access?.toJson()'
+          : '$access.toJson()';
+    }
+    if (field.kind == PropFieldKind.nestedProps) {
+      final String codec = CodecRegistry.generatedCodecName(
+        field.nested!.propsClassName,
+      );
+      // ctx is available in encode method
+      final String ctx =
+          "A2uiComponentCodecContext(key: '${field.name}', props: const ComponentProps({}))";
+      // Encode nested with a simple context; nested codecs don't use sibling/props.
+      if (field.nullable || !field.required) {
+        return '$access == null ? null : $codec.encode($access, $ctx)';
+      }
+      return '$codec.encode($access, $ctx)';
+    }
+    if (field.kind == PropFieldKind.arrayOfNestedProps) {
+      final String codec = CodecRegistry.generatedCodecName(
+        field.nested!.propsClassName,
+      );
+      final String ctx =
+          "A2uiComponentCodecContext(key: '${field.name}', props: const ComponentProps({}))";
+      final String mapExpr =
+          '$access.map((item) => $codec.encode(item, $ctx)).toList()';
+      if (field.nullable || !field.required) {
+        return '$access == null ? null : $mapExpr';
+      }
+      return mapExpr;
+    }
+    // Scalars/lists/any/dynamicValue - encode as-is (identity for shipped codecs).
+    return access;
+  }
+
+  static Map<String, Object?> _enumCodecSchema(PropFieldEntry field) {
+    final Map<String, Object?> schema = <String, Object?>{
+      'type': 'string',
+      'enum': <Object?>[...field.enumWireValues],
+    };
+    if (field.description case final String description) {
+      schema['description'] = description;
+    }
+    return schema;
+  }
+
+  static Map<String, Object?> _nestedPropsCodecSchema(PropsModel nested) {
+    final SchemaAssembler assembler = SchemaAssembler();
+    final Map<String, Object?> componentSchema = assembler.emit(
+      nested,
+      traits: nested.traits,
+    );
+    final Map<String, Object?> compProps =
+        (componentSchema['properties'] as Map).cast<String, Object?>();
+    final Map<String, Object?> properties = <String, Object?>{};
+    final List<String> required = <String>[];
+    for (final PropFieldEntry field in nested.fields) {
+      final Object? value = compProps[field.name];
+      if (value != null) {
+        properties[field.name] = value;
+      }
+      if (field.required) required.add(field.name);
+    }
+    return <String, Object?>{
+      'type': 'object',
+      'properties': properties,
+      'required': <Object?>[...required],
+    };
+  }
+
+  List<String> _codecDecodeLocalsForComponent(PropFieldEntry field) {
+    final String name = field.name;
+    final String key = "'${field.name}'";
+    final String ctx = "A2uiComponentCodecContext(key: $key, props: raw)";
+    if (field.kind == PropFieldKind.arrayOfNestedProps ||
+        _isPrimitiveListElementOverride(field)) {
+      final String elemCodec = _arrayElementCodecExpression(field);
+      final String nestedType = _listElementDartType(field);
+      return <String>[
+        "  final Object? ${name}Raw = A2uiCodec.unwrapDeep(raw[$key]);",
+        "  final List<$nestedType>? ${name}Decoded = ${name}Raw is List",
+        "      ? ${name}Raw",
+        "          .map((Object? item) => $elemCodec.decode(A2uiCodec.unwrapDeep(item), $ctx))",
+        "          .whereType<$nestedType>()",
+        "          .toList()",
+        "      : null;",
+      ];
+    }
+    final String codecExpr = _codecExpression(field)!;
+    final String dartType = _fieldType(field);
+    // Decode result is nullable.
+    final String decodedType = dartType.endsWith('?') ? dartType : '$dartType?';
+    return <String>[
+      '  final $decodedType ${name}Decoded = $codecExpr.decode(',
+      "    A2uiCodec.unwrapDeep(raw[$key]),",
+      "    $ctx,",
+      '  );',
+    ];
+  }
+
+  List<String> _codecDecodeLocalsForFunction(PropFieldEntry field) {
+    final String name = field.name;
+    final String key = "'${field.name}'";
+    final String ctx =
+        "A2uiFunctionCodecContext(key: $key, args: raw, dataContext: context)";
+    if (field.kind == PropFieldKind.arrayOfNestedProps ||
+        _isPrimitiveListElementOverride(field)) {
+      final String elemCodec = _arrayElementCodecExpression(field);
+      final String nestedType = _listElementDartType(field);
+      return <String>[
+        "  final Object? ${name}Raw = A2uiCodec.unwrapDeep(raw[$key]);",
+        "  final List<$nestedType>? ${name}Decoded = ${name}Raw is List",
+        "      ? ${name}Raw",
+        "          .map((Object? item) => $elemCodec.decode(A2uiCodec.unwrapDeep(item), $ctx))",
+        "          .whereType<$nestedType>()",
+        "          .toList()",
+        "      : null;",
+      ];
+    }
+    final String codecExpr = _codecExpression(field)!;
+    final String dartType = _fieldType(field);
+    final String decodedType = dartType.endsWith('?') ? dartType : '$dartType?';
+    return <String>[
+      '  final $decodedType ${name}Decoded = $codecExpr.decode(',
+      "    A2uiCodec.unwrapDeep(raw[$key]),",
+      "    $ctx,",
+      '  );',
+    ];
+  }
+
+  String _componentFieldValueExpr(PropsModel model, PropFieldEntry field) {
+    if (_isRoleField(field)) return _readExpression(model, field);
+    return _codecValueExpr(field, owner: model.propsClassName);
+  }
+
+  String _argsFieldValueExpr(PropFieldEntry field, {required String owner}) {
+    if (_isRoleField(field)) return _argsReadExpression(field);
+    return _codecValueExpr(field, owner: owner);
+  }
+
+  /// The final value expression for a codec-decoded [field], applying D14.
+  String _codecValueExpr(PropFieldEntry field, {required String owner}) {
+    final String name = field.name;
+    final String decoded = '${name}Decoded';
+    final bool isListKind =
+        field.kind == PropFieldKind.stringList ||
+        field.kind == PropFieldKind.booleanList ||
+        field.kind == PropFieldKind.numberList ||
+        field.kind == PropFieldKind.arrayOfNestedProps;
+    // Optional/nullable lists are presence-aware (A2UIGEN_ISSUE #3): absent or
+    // explicit null => null; a present list (including empty) => [].
+    if (isListKind && (!field.required || field.nullable)) {
+      // For lists, decoded is null when absent. Keep null for nullable/optional.
+      // A present empty list decodes to [] (non-null), which is preserved.
+      return decoded;
+    }
+    if (!field.required || field.nullable) {
+      return decoded;
+    }
+    // Required and non-nullable: apply D14 fallback chain.
+    final List<String> fallbacks = <String>[];
+    final String? dartDefault = _dartDefaultExpr(field);
+    if (dartDefault != null) fallbacks.add(dartDefault);
+    final String? codecExpr = field.kind == PropFieldKind.arrayOfNestedProps
+        ? null
+        : _codecExpression(field);
+    // D14: dart default, then codec.fallback, then the shipped per-kind
+    // fallback that generated code uses today.
+    //
+    // Only a user-provided codec (D9 level 2/3/4) that wins for the whole
+    // property type may carry a runtime fallback we cannot prove null; append
+    // its `.fallback`. Generated codecs (enum / nested props) and shipped codec
+    // constants have no fallback by construction, so counting their `.fallback`
+    // would mask a missing-fallback build error (D14).
+    final CodecRef? effective = field.resolvedCodec ?? field.codec;
+    final bool codecMayHaveRuntimeFallback =
+        effective != null &&
+        effective.typeArgument.replaceAll('?', '') ==
+            CodecRegistry.typeKeyOfField(field);
+    if (codecExpr != null && codecMayHaveRuntimeFallback) {
+      fallbacks.add('$codecExpr.fallback');
+    }
+    final String? shipped = _shippedFallback(field);
+    if (shipped != null) fallbacks.add(shipped);
+    if (fallbacks.isEmpty) {
+      // D14: no fallback exists - build-time error naming the field.
+      throw InvalidGenerationSourceError(
+        'Field "$name" of "$owner" is required and non-nullable but has no '
+        'Dart default, no codec fallback, and no shipped fallback; the '
+        'generator cannot produce a safe decode. Provide a Dart default value or a '
+        'codec with a fallback.',
+      );
+    }
+    return '$decoded ?? ${fallbacks.join(' ?? ')}';
+  }
+
+  static String? _dartDefaultExpr(PropFieldEntry field) {
+    final Object? defaultValue = field.defaultValue;
+    if (defaultValue == null) return null;
+    if ((field.kind == PropFieldKind.enumerated ||
+            (field.kind == PropFieldKind.writable &&
+                field.enumTypeName != null)) &&
+        defaultValue is String &&
+        field.enumTypeName != null) {
+      return "${field.enumTypeName}.fromJson('${_escape(defaultValue)}')";
+    }
+    return _defaultLiteral(defaultValue);
+  }
+
+  static String? _shippedFallback(PropFieldEntry field) {
+    return switch (field.kind) {
+      PropFieldKind.string => "''",
+      PropFieldKind.number => '0',
+      PropFieldKind.boolean => 'false',
+      PropFieldKind.enumerated => () {
+        if (field.enumMemberNames.isEmpty || field.enumTypeName == null) {
+          return null;
+        }
+        return '${field.enumTypeName}.${field.enumMemberNames.first}';
+      }(),
+      PropFieldKind.writable when field.enumTypeName != null => () {
+        if (field.enumMemberNames.isEmpty || field.enumTypeName == null) {
+          return null;
+        }
+        return '${field.enumTypeName}.${field.enumMemberNames.first}';
+      }(),
+      PropFieldKind.writable => switch (field.scalar?.name) {
+        'string' => "''",
+        'boolean' => 'false',
+        _ => '0',
+      },
+      PropFieldKind.stringList => '<String>[]',
+      PropFieldKind.booleanList => '<bool>[]',
+      PropFieldKind.numberList when field.isInteger => '<int>[]',
+      PropFieldKind.numberList when field.isDouble => '<double>[]',
+      PropFieldKind.numberList => '<num>[]',
+      PropFieldKind.arrayOfNestedProps => '<${field.nested!.propsClassName}>[]',
+      _ => null,
+    };
+  }
+
+  /// Shared body for the component decoder:
   /// [decoderName] is the decoder's own function name. The `return` constructs the
   /// **generated** `_<Props>` (the same concrete class `copyWith` targets): with
   /// the redirecting-factory route deleted the user class is abstract and cannot
   /// be instantiated. The decoder's declared return type stays the user class.
   String _emitDecoderBody(PropsModel model, String label, String decoderName) {
-    // A two-way field is read through the scalar accessor (the resolved
-    // WritableBinding unwraps to its value), so the decoder needs no
-    // BuildContext; the builder reaches the writer via
-    // `ComponentProps.writable(key)` on the node's resolved props.
-    final String contextParam = '';
+    final String contextParam = ', ComponentNode<ComponentImplementation> node';
     final List<String> locals = <String>[];
     final List<String> asserts = <String>[];
     for (final PropFieldEntry field in model.fields) {
-      final _AssertLines fieldAsserts = _decoderAsserts(
-        label,
-        field,
-        _readExpression(model, field),
-      );
-      locals.addAll(fieldAsserts.locals);
-      asserts.addAll(fieldAsserts.lines);
+      if (_isRoleField(field)) {
+        final _AssertLines fieldAsserts = _decoderAsserts(
+          label,
+          field,
+          _readExpression(model, field),
+        );
+        locals.addAll(fieldAsserts.locals);
+        asserts.addAll(fieldAsserts.lines);
+      } else {
+        locals.addAll(_codecDecodeLocalsForComponent(field));
+        final _AssertLines fieldAsserts = _decoderAssertsForCodecField(
+          label,
+          field,
+          component: true,
+        );
+        locals.addAll(fieldAsserts.locals);
+        asserts.addAll(fieldAsserts.lines);
+      }
     }
     final List<String> lines = <String>[
       '${model.propsClassName} $decoderName('
@@ -926,7 +1345,7 @@ class CodeEmitter {
       ...asserts,
       '  return ${_concreteName(model)}(',
       for (final PropFieldEntry field in model.fields) ...<String>[
-        '    ${field.name}: ${_readExpression(model, field)},',
+        '    ${field.name}: ${_componentFieldValueExpr(model, field)},',
         // Alongside the value read, a two-way field is passed the
         // `onWrite<Pascal>` closure that writes a new value back through the
         // SDK's `WritableBinding.set` — null when the payload gave the key no
@@ -934,11 +1353,7 @@ class CodeEmitter {
         // first: the data model holds the wire value, never the enum object
         // (A2UIGEN_ISSUE #4).
         if (field.kind == PropFieldKind.writable)
-          '    onWrite${_upperFirst(field.name)}: '
-              "raw.writable('${field.name}') == null ? null : "
-              '(${_fieldType(field)} value) => '
-              "raw.writable('${field.name}')!.set("
-              '${_writableSetArgument(field)}),',
+          '    onWrite${_upperFirst(field.name)}: ${_writableOnWriteExpr(field)},',
       ],
       '  );',
       '}',
@@ -949,6 +1364,89 @@ class CodeEmitter {
   // ---------------------------------------------------------------------------
   // Codegen asserts
   // ---------------------------------------------------------------------------
+
+  _AssertLines _decoderAssertsForCodecField(
+    String componentName,
+    PropFieldEntry field, {
+    required bool component,
+  }) {
+    if (!field.validate) return const _AssertLines();
+    final String label = '$componentName.${field.name}';
+    final String key = "'${field.name}'";
+    final List<String> locals = <String>[];
+    final List<String> lines = <String>[];
+    final String decoded = '${field.name}Decoded';
+
+    final int? minItems = field.minItems;
+    if (minItems != null &&
+        (field.kind == PropFieldKind.stringList ||
+            field.kind == PropFieldKind.booleanList ||
+            field.kind == PropFieldKind.numberList ||
+            field.kind == PropFieldKind.arrayOfNestedProps)) {
+      if (field.required && !field.nullable) {
+        final String listTarget = '($decoded ?? const [])';
+        lines.add(
+          "  assert($listTarget.length >= $minItems, "
+          "'$label: expected at least $minItems ${minItems == 1 ? 'item' : 'items'}');",
+        );
+      } else {
+        lines.add('  if ($decoded != null) {');
+        lines.add(
+          "    assert($decoded.length >= $minItems, "
+          "'$label: expected at least $minItems ${minItems == 1 ? 'item' : 'items'}');",
+        );
+        lines.add('  }');
+      }
+    }
+
+    final String? enumType = field.enumTypeName;
+    final bool isEnumLike =
+        (field.kind == PropFieldKind.enumerated && enumType != null) ||
+        (field.kind == PropFieldKind.writable && enumType != null);
+    if (isEnumLike) {
+      final String wireLocal = '${field.name}Wire';
+      final String rawRead =
+          "A2uiCodecContext.asString(A2uiCodec.unwrapDeep(raw[$key]))";
+      locals.add("  final String $wireLocal = $rawRead ?? 'null';");
+      if (field.required && !field.nullable) {
+        lines.add(
+          "  if ($wireLocal == 'null') {\n"
+          "    throw FormatException('$label: missing required value');\n"
+          "  }\n"
+          "  if ($decoded == null) {\n"
+          "    throw FormatException("
+          "'$label: ' + $wireLocal + ' is not a $enumType value');\n"
+          "  }",
+        );
+      } else {
+        lines.add(
+          "  if ($wireLocal != 'null') {\n"
+          "    if ($decoded == null) {\n"
+          "      throw FormatException("
+          "'$label: ' + $wireLocal + ' is not a $enumType value');\n"
+          "    }\n"
+          "  }",
+        );
+      }
+    }
+
+    final bool isListKind =
+        field.kind == PropFieldKind.stringList ||
+        field.kind == PropFieldKind.booleanList ||
+        field.kind == PropFieldKind.numberList ||
+        field.kind == PropFieldKind.arrayOfNestedProps;
+    if (field.required &&
+        !field.nullable &&
+        !isEnumLike &&
+        !isListKind &&
+        !(_isDynamicScalar(field))) {
+      final String rawPresence = "A2uiCodec.unwrapDeep(raw[$key])";
+      lines.add(
+        "  assert($rawPresence != null, '$label: missing required value');",
+      );
+    }
+    return _AssertLines(locals: locals, lines: lines);
+  }
 
   /// The decoder's `assert` lines for one [field], emitted between the reads and
   /// the `return` (the field read moves into a local named after the field, the
@@ -1209,10 +1707,8 @@ class CodeEmitter {
     return fallback == null ? base : '$base ?? $fallback';
   }
 
-  /// The decoder call the adapter forwards: the decoder takes only the raw
-  /// props (a two-way field reads its value through the scalar accessor), so
-  /// no context is threaded through.
-  String _decoderCall(PropsModel model) => '${_decoderName(model)}(raw)';
+  /// The decoder call the adapter forwards.
+  String _decoderCall(PropsModel model) => '${_decoderName(model)}(raw, node)';
 
   /// Whether [field] is a scalar that emits a Dynamic* union on the wire (a
   /// string/number/boolean component prop, or a two-way prop): it may carry a
@@ -1250,15 +1746,31 @@ class CodeEmitter {
     return '$type.fromJson($rawRead) ?? $type.${field.enumMemberNames.first}';
   }
 
-  /// The argument the writable field's `onWrite` closure hands to
-  /// `WritableBinding.set`: a writable over a structural enum maps the member
-  /// through `toJson` (nullable fields through `value?.toJson`) so the data
-  /// model keeps the wire STRING (A2UIGEN_ISSUE #4); scalars write through.
-  String _writableSetArgument(PropFieldEntry field) {
-    if (field.enumTypeName == null) return 'value';
-    return field.nullable || !field.required
-        ? 'value?.toJson()'
-        : 'value.toJson()';
+  /// The `onWrite<Pascal>` closure expression for a writable [field] (D15).
+  String _writableOnWriteExpr(PropFieldEntry field) {
+    final String key = "'${field.name}'";
+    final String codecExpr = _codecExpression(field)!;
+    final String ctx = "A2uiComponentCodecContext(key: $key, props: raw)";
+    // D15: encode through the codec and write back. For a nullable writable the
+    // closure accepts a nullable value but the codec's encode takes non-null T,
+    // so a null is written as null and only a non-null value is encoded.
+    final String encoded = field.nullable
+        ? 'value == null ? null : $codecExpr.encode(value, $ctx)'
+        : '$codecExpr.encode(value, $ctx)';
+    final String setExpr = 'raw.writable($key)!.set($encoded)';
+    return "raw.writable($key) == null ? null : (${_fieldType(field)} value) {"
+        " try { $setExpr; }"
+        " on A2uiDataError catch (error) {"
+        " node.context!.surface.dispatchError("
+        " A2uiRendererError("
+        " code: error.code,"
+        " surfaceId: node.context!.surface.id,"
+        " message: error.message,"
+        " path: error.path,"
+        " ),"
+        " );"
+        " }"
+        " }";
   }
 
   /// The zero value for a required non-nullable scalar field, mirroring the
@@ -1270,6 +1782,121 @@ class CodeEmitter {
     PropFieldKind.boolean => 'false',
     _ => null,
   };
+
+  /// Whether [field] is a role carrier that keeps its current decode recipe
+  /// (D11): action/child/children/call carriers are not `A2uiCodec` instances.
+  static bool _isRoleField(PropFieldEntry field) {
+    return CodecRegistry.isRoleCarrierKind(field.kind) ||
+        field.calls != null ||
+        field.contract != null;
+  }
+
+  /// The codec constant expression for [field], or null when the field keeps its
+  /// current recipe (role carriers) or is assembled (array-of-nested-props).
+  static String? _codecExpression(PropFieldEntry field) {
+    if (_isRoleField(field)) return null;
+    final CodecRef? fieldCodec = field.codec;
+    final String typeKey = CodecRegistry.typeKeyOfField(field);
+    // D9: effective user-provided codec (level 4/3/2) wins over defaults.
+    final CodecRef? effective = field.resolvedCodec ?? fieldCodec;
+    if (effective != null) {
+      final String effectiveType = effective.typeArgument.replaceAll('?', '');
+      if (effectiveType == typeKey) {
+        return effective.runtimeExpression;
+      }
+      // Element-level override for a list type: array assembly (D10). The
+      // whole-list codec expression is not used; callers use element assembly.
+      final String? elementKey = CodecRegistry.listElementTypeKeyOf(typeKey);
+      if (elementKey != null && effectiveType == elementKey) {
+        return null;
+      }
+    }
+    // Generated codec for structural enum / nested props / writable enum (D11).
+    if (field.kind == PropFieldKind.enumerated ||
+        field.kind == PropFieldKind.nestedProps ||
+        (field.kind == PropFieldKind.writable && field.enumTypeName != null)) {
+      final String typeName =
+          field.enumTypeName ?? field.nested!.propsClassName;
+      return CodecRegistry.generatedCodecName(typeName);
+    }
+    // Plain scalar carrier (selected by @A2uiGenProp(type:)).
+    if (field.plainType != null) {
+      final String? plain = CodecRegistry.shippedPlainCodecName(
+        field.plainType!,
+      );
+      if (plain != null) return plain;
+    }
+    // Writable scalar.
+    if (field.kind == PropFieldKind.writable) {
+      return switch (field.scalar?.name) {
+        'string' => 'string',
+        'boolean' => 'boolean',
+        _ => field.isInteger ? 'integer' : 'number',
+      };
+    }
+    // Shipped leaf by kind.
+    return switch (field.kind) {
+      PropFieldKind.string => 'string',
+      PropFieldKind.boolean => 'boolean',
+      PropFieldKind.number => field.isInteger ? 'integer' : 'number',
+      PropFieldKind.stringList => 'stringList',
+      PropFieldKind.booleanList => 'booleanList',
+      PropFieldKind.numberList => 'numberList',
+      PropFieldKind.any => 'any',
+      PropFieldKind.dynamicValue => 'dynamicValue',
+      // arrayOfNestedProps: assembled per element (D10) using the element codec.
+      PropFieldKind.arrayOfNestedProps => null,
+      // Role carriers / defensive.
+      PropFieldKind.child ||
+      PropFieldKind.childList ||
+      PropFieldKind.action => null,
+      PropFieldKind.writable => null,
+      PropFieldKind.enumerated => null,
+      PropFieldKind.nestedProps => null,
+    };
+  }
+
+  /// The element codec expression for an array-assembled field.
+  static String _arrayElementCodecExpression(PropFieldEntry field) {
+    final String typeKey = CodecRegistry.typeKeyOfField(field);
+    final String? elementKey = CodecRegistry.listElementTypeKeyOf(typeKey);
+    final CodecRef? effective = field.resolvedCodec ?? field.codec;
+    if (effective != null &&
+        elementKey != null &&
+        effective.typeArgument.replaceAll('?', '') == elementKey) {
+      return effective.runtimeExpression;
+    }
+    final PropsModel nested = field.nested!;
+    return CodecRegistry.generatedCodecName(nested.propsClassName);
+  }
+
+  /// Whether [field] is a primitive list whose effective codec targets the
+  /// element type (D10 array assembly driven by a level 2/3/4 element codec).
+  static bool _isPrimitiveListElementOverride(PropFieldEntry field) {
+    if (field.kind != PropFieldKind.stringList &&
+        field.kind != PropFieldKind.booleanList &&
+        field.kind != PropFieldKind.numberList) {
+      return false;
+    }
+    final CodecRef? effective = field.resolvedCodec ?? field.codec;
+    if (effective == null) return false;
+    final String typeKey = CodecRegistry.typeKeyOfField(field);
+    final String? elementKey = CodecRegistry.listElementTypeKeyOf(typeKey);
+    return elementKey != null &&
+        effective.typeArgument.replaceAll('?', '') == elementKey;
+  }
+
+  static String _listElementDartType(PropFieldEntry field) {
+    return switch (field.kind) {
+      PropFieldKind.stringList => 'String',
+      PropFieldKind.booleanList => 'bool',
+      PropFieldKind.numberList when field.isInteger => 'int',
+      PropFieldKind.numberList when field.isDouble => 'double',
+      PropFieldKind.numberList => 'num',
+      PropFieldKind.arrayOfNestedProps => field.nested!.propsClassName,
+      _ => 'Object?',
+    };
+  }
 
   /// The read for an `int`-typed number field: the wire carries a `num`, so
   /// the raw read rounds it to the field's `int` (and reads a non-number as
@@ -1292,40 +1919,39 @@ class CodeEmitter {
     final PropsModel nested = field.nested!;
     final String camel = _lowerFirst(nested.propsClassName);
     final String concrete = _concreteName(nested);
-    final List<String> lines = <String>[];
+    final List<String> out = <String>[];
+
+    // Singular decoder (used by generated codec and by single nested fields).
+    out.addAll(<String>[
+      '${nested.propsClassName}? ${camel}From(Object? value) {',
+      '  if (A2uiCodec.unwrapDeep(value) case final Map<Object?, Object?> map) {',
+      '    final ComponentProps raw = ComponentProps(map.cast<String, Object?>());',
+    ]);
+    for (final PropFieldEntry inner in nested.fields) {
+      if (!_isRoleField(inner)) {
+        out.addAll(_codecDecodeLocalsForComponent(inner));
+      }
+    }
+    out.add('    return $concrete(');
+    for (final PropFieldEntry inner in nested.fields) {
+      out.add(
+        '      ${inner.name}: ${_isRoleField(inner) ? _nestedReadExpression(nested, inner) : _codecValueExpr(inner, owner: nested.propsClassName)},',
+      );
+    }
+    out.addAll(<String>['    );', '  }', '  return null;', '}']);
+
     if (field.kind == PropFieldKind.arrayOfNestedProps) {
-      lines.addAll(<String>[
+      out.add('');
+      out.addAll(<String>[
         'List<${nested.propsClassName}> ${camel}ListFrom(List<Object?> items) {',
         '  return [',
         '    for (final Object? item in items)',
-        // Each array element may itself be a resolved binding wrapping the
-        // row map; unwrap before matching so a bound row decodes.
-        '      if (ComponentProps.unwrap(item) case final '
-            'Map<Object?, Object?> map)',
-        '        $concrete(',
-      ]);
-    } else {
-      lines.addAll(<String>[
-        '${nested.propsClassName}? ${camel}From(Object? value) {',
-        '  if (ComponentProps.unwrap(value) case final '
-            'Map<Object?, Object?> map) {',
-        '    return $concrete(',
+        '      if (${camel}From(item) case final ${nested.propsClassName} value) value,',
+        '  ];',
+        '}',
       ]);
     }
-    final String indent = field.kind == PropFieldKind.arrayOfNestedProps
-        ? '          '
-        : '      ';
-    for (final PropFieldEntry inner in nested.fields) {
-      lines.add(
-        '$indent${inner.name}: ${_nestedReadExpression(nested, inner)},',
-      );
-    }
-    if (field.kind == PropFieldKind.arrayOfNestedProps) {
-      lines.addAll(<String>['      ),', '  ];', '}']);
-    } else {
-      lines.addAll(<String>['    );', '  }', '  return null;', '}']);
-    }
-    return lines.join('\n');
+    return out.join('\n');
   }
 
   /// The literal read recipe for one field of a nested props class, against the
@@ -1432,7 +2058,7 @@ class CodeEmitter {
       // omit-by-default rule as the super() arguments below.
       '  static const ComponentSpec spec = ComponentSpec(',
       "    '${_escape(model.componentName)}',",
-      '    ${_dartLiteral(SchemaEmitter().emit(model), inline: true)},',
+      '    ${_schemaConstName(model)},',
       if (model.allowedParents case final List<String> parents)
         '    allowedParents: ${_listLiteral(parents)},',
       if (model.allowedChildren case final List<String> children)
@@ -1494,17 +2120,17 @@ class CodeEmitter {
   // Schema-map literals
   // ---------------------------------------------------------------------------
 
-  /// The [SchemaEmitter] output merged across [models], with the catalog-level
+  /// The [SchemaAssembler] output merged across [models], with the catalog-level
   /// definitions each component recorded (e.g. the `Weight` def). Used by
   /// [emitCatalog] so the emitted `catalogDefRef` markers resolve. Definitions
   /// are deduped by key (first wins), matching the JSON export's merge.
   static Map<String, Object?> _mergedComponentDefinitions(
     List<PropsModel> models,
   ) {
-    final SchemaEmitter schema = SchemaEmitter();
+    final SchemaAssembler schema = SchemaAssembler();
     final Map<String, Object?> definitions = <String, Object?>{};
     for (final PropsModel model in models) {
-      schema.emit(model);
+      schema.emit(model, traits: model.traits);
       final Map<String, Object?>? source = schema.lastCatalogDefinitions;
       if (source == null) continue;
       for (final MapEntry<String, Object?> entry in source.entries) {
@@ -1517,7 +2143,7 @@ class CodeEmitter {
   /// The catalog definitions for a catalog with no components to emit: the
   /// `Weight` definition every component's `catalogDefRef` resolves against.
   static Map<String, Object?> _weightDefinitions() {
-    final SchemaEmitter schema = SchemaEmitter();
+    final SchemaAssembler schema = SchemaAssembler();
     schema.emit(
       PropsModel(
         componentName: '_WeightProbe',
@@ -1583,7 +2209,7 @@ class CodeEmitter {
   // Small helpers (mirroring the old emitter's private ones)
   // ---------------------------------------------------------------------------
 
-  String? _defaultLiteral(Object? value) {
+  static String? _defaultLiteral(Object? value) {
     if (value is String) return "'${_escape(value)}'";
     if (value is bool || value is num) return '$value';
     return null;
@@ -1595,7 +2221,19 @@ class CodeEmitter {
   static String _escape(String value) => value
       .replaceAll(r'\', r'\\')
       .replaceAll("'", r"\'")
-      .replaceAll(r'$', r'\$');
+      .replaceAll(r'$', r'\$')
+      .replaceAll('\n', r'\n');
+
+  /// A Dart triple-single-quoted string literal for a (possibly multi-line)
+  /// instructions text. Escapes backslashes and `$` so the content is preserved
+  /// verbatim; single quotes are safe inside a triple-quoted literal.
+  static String _multilineLiteral(String value) {
+    final String escaped = value
+        .replaceAll(r'\', r'\\')
+        .replaceAll(r'$', r'\$')
+        .replaceAll("'''", r"\'\'\'");
+    return "'''$escaped'''";
+  }
 }
 
 /// What [CodeEmitter._decoderAsserts] produced for one field: the local

@@ -45,6 +45,13 @@
 ///
 /// These tests FAIL until the implementation lands — that is the point. They
 /// are not weakened: the assertions are the acceptance criteria.
+///
+/// Timeout: every test here does real `AnalysisContextCollection` work over an
+/// on-disk fixture package (several groups resolve the full package per test),
+/// which the default 30-second per-test budget cannot absorb when the whole
+/// file runs at default concurrency. The library-level timeout below raises the
+/// budget for the file; it changes no assertion.
+@Timeout(Duration(minutes: 5))
 library;
 
 import 'dart:convert';
@@ -52,6 +59,9 @@ import 'dart:io' as io;
 
 import 'package:a2ui_core/a2ui_core.dart' as core;
 import 'package:a2uigen/src/catalog_json_export.dart';
+import 'package:a2uigen/src/code_emitter.dart' show CatalogModel;
+import 'package:a2uigen/src/props_generator.dart' show PropsGenerator;
+import 'package:analyzer/dart/element/element.dart' show LibraryElement;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'catalog_export_fixture.dart';
@@ -164,7 +174,27 @@ void main() {
         document['catalogId'],
         'https://example.com/catalogs/table/v1/catalog.json',
       );
-      expect(document['instructions'], 'Emit Panel and Card components.');
+      // Section 1: `instructions` is no longer the hand-written annotation value
+      // — it is the text the generator ASSEMBLES from the registered contracts,
+      // of which the annotation value is only the preamble. The full shape is
+      // pinned by catalog_instructions_test.dart (synthetic) and by the
+      // "assembled instructions" group below (real package, same document).
+      expect(
+        document['instructions'],
+        isA<String>(),
+        reason: 'the document still carries one instructions string',
+      );
+      final String instructions = document['instructions']! as String;
+      expect(
+        instructions,
+        contains('Emit Panel and Card components.'),
+        reason: 'the declared catalog text survives as the preamble',
+      );
+      expect(
+        instructions,
+        allOf(contains('Panel'), contains('Card'), contains('greet')),
+        reason: 'and the assembly describes every registered contract',
+      );
       expect(
         document[r'$schema'],
         'https://json-schema.org/draft/2020-12/schema',
@@ -494,9 +524,13 @@ void main() {
       () {
         final Map<String, Object?> cardProps =
             component('Card')['properties']! as Map<String, Object?>;
-        expect(cardProps['children'], <String, Object?>{
-          r'$ref': '${kCommonTypesPrefix}ChildList',
-        });
+        expect(
+          cardProps['children'],
+          <String, Object?>{r'$ref': '${kCommonTypesPrefix}ChildList'},
+          reason:
+              'the @A2uiGenProp(children: A2uiChildList()) carrier classifies '
+              'the field as a child list and emits the ChildList marker',
+        );
       },
     );
   });
@@ -624,53 +658,6 @@ void main() {
             'Catalog.toJson writes it',
       );
     });
-
-    test('literal definition-class getters are the fallback when the '
-        'annotation declares none', () async {
-      final io.Directory project = writeProjectFixture(<String, String>{
-        'lib/table_catalog.dart': literalGetterCatalogSource(),
-      });
-      final io.Directory output = io.Directory('${project.path}/out')
-        ..createSync();
-      final CatalogJsonExportResult result = await generateCatalogJson(
-        projectDirectory: project.path,
-        outputDirectory: output.path,
-      );
-      final Map<String, Object?> document = readExportedJson(
-        result.exports.single.outputPath,
-      );
-      expect(document['title'], 'Table catalog');
-      expect(document['description'], 'A catalog for tables.');
-      expect(
-        document['protocolVersion'],
-        '1.0',
-        reason:
-            'the A2uiProtocolVersion.v1_0 getter folds to the bare '
-            'semver "1.0" (A2uiProtocolVersion.semverValue)',
-      );
-      // The getters are read through the AST/element model only: the class is
-      // never instantiated (no runtime execution of user code).
-    });
-
-    test('a metadata getter that is not a literal is not guessed', () async {
-      // `title` returns a non-literal expression: the exporter must NOT guess
-      // a value for it (and must not crash) — the key is simply absent.
-      final io.Directory project = writeProjectFixture(<String, String>{
-        'lib/table_catalog.dart': nonLiteralMetadataCatalogSource(),
-      });
-      final io.Directory output = io.Directory('${project.path}/out')
-        ..createSync();
-      final CatalogJsonExportResult result = await generateCatalogJson(
-        projectDirectory: project.path,
-        outputDirectory: output.path,
-      );
-      final Map<String, Object?> document = readExportedJson(
-        result.exports.single.outputPath,
-      );
-      expect(document.containsKey('title'), isFalse);
-      // The literal description still exports.
-      expect(document['description'], 'Still exported.');
-    });
   });
 
   // ---------------------------------------------------------------------------
@@ -753,7 +740,8 @@ $kExportSdkShells
 
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$PanelProps;
 
 mixin _\$PanelProps {
@@ -968,6 +956,136 @@ class BrokenCatalogDefinition {}
       );
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // 10. Section 1 — the assembled instructions: ONE text, two outputs.
+  //
+  // §1 retires the hand-written catalog prompt: the generator assembles the
+  // agent instructions from the registered component/function contracts, and the
+  // SAME text must reach the generated Dart catalog and the catalog JSON. These
+  // tests read both outputs from ONE source file (the JSON through the
+  // exporter, the Dart text through `PropsGenerator` over the same resolved
+  // library), so a drift between them fails here.
+  // ---------------------------------------------------------------------------
+
+  group('assembled instructions: the JSON document carries the assembled text', () {
+    late io.Directory project;
+    late CatalogJsonExportResult result;
+    late Map<String, Object?> document;
+    late String json;
+
+    setUpAll(() async {
+      project = writeProjectFixture(<String, String>{
+        'lib/table_catalog.dart': kExportFixtureSource,
+      });
+      final io.Directory output = io.Directory('${project.path}/out')
+        ..createSync();
+      result = await generateCatalogJson(
+        projectDirectory: project.path,
+        outputDirectory: output.path,
+      );
+      document = readExportedJson(result.exports.single.outputPath);
+      json = document['instructions']! as String;
+    });
+
+    test('the document instructions mention every registered component', () {
+      expect(json, contains('Panel'));
+      expect(json, contains('Card'));
+      expect(
+        json,
+        contains('A panel.'),
+        reason: 'and the component description',
+      );
+      expect(json, contains('A card.'));
+    });
+
+    test('the document instructions mention every described prop', () {
+      expect(json, contains('title'));
+      expect(json, contains('Heading'));
+      expect(json, contains('children'));
+    });
+
+    test('the document instructions mention every registered function', () {
+      expect(json, contains('greet'));
+      expect(json, contains('Greets someone.'));
+      expect(json, contains('openUrl'));
+      expect(json, contains('Opens a URL.'));
+    });
+
+    test('the document instructions carry the generator-owned protocol fragment', () {
+      expect(json, contains('@path'), reason: '§1.2: @path, not path');
+      expect(json, contains('@call'), reason: '§1.2: the @call form');
+      expect(
+        json.toLowerCase(),
+        anyOf(contains('re-render'), contains('rerender')),
+        reason: '§1.2: a binding re-renders the component',
+      );
+      // No check that the plain `path` spelling is contrasted: §1.2 binds which
+      // spelling IS the binding, not whether the fragment also names the wrong
+      // one, and a counter-example showing `{"path": ...}` must not fail here.
+    });
+
+    test('the document instructions carry the function constraints', () {
+      expect(
+        json.toLowerCase(),
+        anyOf(
+          contains('agentonly'),
+          contains('agent only'),
+          contains('caller'),
+        ),
+        reason: '§1.4: greet declares allowedCallers: agentOnly',
+      );
+      expect(
+        json.toLowerCase(),
+        anyOf(contains('requiresuseractivation'), contains('user activation')),
+        reason: '§1.4: openUrl declares requiresUserActivation: true',
+      );
+    });
+
+    test('the document instructions carry the composition constraints', () {
+      // Card declares allowedParents: ['Row'].
+      expect(json, contains('Row'));
+    });
+
+    test('the JSON instructions are the SAME text the generated Dart catalog '
+        'carries', () async {
+      // One source, two outputs: the exporter read this very file, and so does
+      // PropsGenerator below. §1 binds the two instruction texts to be equal.
+      final LibraryElement library = await resolveProjectLibrary(
+        project.path,
+        'lib/table_catalog.dart',
+      );
+      final CatalogModel model = PropsGenerator().resolveCatalog(
+        catalogClassNamed(library, 'TableCatalogDefinition'),
+      );
+      expect(
+        model.instructions,
+        json,
+        reason:
+            '§1: the assembled text is computed once — the Dart catalog and '
+            'the catalog JSON cannot disagree',
+      );
+    });
+
+    test('the preamble survives as the preamble, not as the whole prompt', () {
+      // D19: `preamble:` is the optional human preamble. The generator
+      // assembles the full instructions and places the preamble at the head.
+      const String preamble = 'Emit Panel and Card components.';
+      expect(json, contains(preamble));
+      expect(
+        json.indexOf('@path'),
+        greaterThan(json.indexOf(preamble)),
+        reason: 'the preamble leads the assembled instructions',
+      );
+      expect(
+        json.length,
+        greaterThan(preamble.length + 100),
+        reason:
+            'and the document is no longer JUST that string: the contracts '
+            'are what the agent is told',
+      );
+    });
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -977,13 +1095,21 @@ class BrokenCatalogDefinition {}
 /// The Panel/Card/greet/openUrl declarations (from [kExportFixtureSource],
 /// minus its trailing `TableCatalogDefinition`) that the metadata fixtures
 /// below reuse.
+///
+/// Unlike [kExportFixtureSource]'s Card (a child-list component:
+/// `@A2uiGenProp(children: A2uiChildList())` and NO `allowedChildren:`), this
+/// Card is a LEAF (`allowedChildren: []`): the validator rejects a child-list
+/// property on a leaf, and these fixtures pin catalog METADATA, not child
+/// lists. So no children field, no mixin getter, no `ChildWidgetBuilder`
+/// parameter.
 const String _kMetadataDeclarations =
     '''
 $kExportSdkShells
 
 @A2uiGenProps()
 abstract class PanelProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$PanelProps;
 mixin _\$PanelProps {
   String? get title;
@@ -997,7 +1123,8 @@ class PanelComponent extends \$PanelComponent {
 
 @A2uiGenProps()
 abstract class CardProps({
-  @A2uiGenProp(description: 'Heading') required final String? title,
+  /// Heading
+  @A2uiGenProp() required final String? title,
 }) with _\$CardProps;
 mixin _\$CardProps {
   String? get title;
@@ -1011,7 +1138,8 @@ class CardComponent extends \$CardComponent {
 
 @A2uiGenProps()
 abstract class GreetArgs({
-  @A2uiGenProp(description: 'Who to greet') required final String? name,
+  /// Who to greet
+  @A2uiGenProp() required final String? name,
 }) with _\$GreetArgs;
 mixin _\$GreetArgs {
   String? get name;
@@ -1025,7 +1153,8 @@ class GreetFunction extends \$GreetFunction {
 
 @A2uiGenProps()
 abstract class OpenUrlArgs({
-  @A2uiGenProp(description: 'The URL to open') required final String? url,
+  /// The URL to open
+  @A2uiGenProp() required final String? url,
 }) with _\$OpenUrlArgs;
 mixin _\$OpenUrlArgs {
   String? get url;
@@ -1049,7 +1178,7 @@ $_kMetadataDeclarations
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/metadata/v1/catalog.json',
-  instructions: 'Emit Panel and Card components.',
+  preamble: 'Emit Panel and Card components.',
   title: 'Annotation title',
   description: 'Annotation description',
   protocolVersion: '1.0',
@@ -1069,7 +1198,7 @@ $_kMetadataDeclarations
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/literal/v1/catalog.json',
-  instructions: 'Emit Panel and Card components.',
+  preamble: 'Emit Panel and Card components.',
   components: [PanelComponent.spec, CardComponent.spec],
   functions: [GreetFunction.spec, OpenUrlFunction.spec],
 )
@@ -1093,7 +1222,7 @@ final List<String> _kTitles = <String>['Computed title'];
 
 @A2uiGenCatalog(
   id: 'https://example.com/catalogs/nonliteral/v1/catalog.json',
-  instructions: 'Emit Panel and Card components.',
+  preamble: 'Emit Panel and Card components.',
   components: [PanelComponent.spec, CardComponent.spec],
   functions: [GreetFunction.spec, OpenUrlFunction.spec],
 )

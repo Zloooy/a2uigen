@@ -12,14 +12,13 @@ part 'table_component.a2ui.g.dart';
 /// `cells` are plain strings, one per column.
 @A2uiGenProps()
 abstract class TableRow({
-  @A2uiGenProp(description: 'The row cells, one string per column')
-  @override
-  required final List<String> cells,
+  /// The row cells, one string per column
+  @A2uiGenProp() @override required final List<String> cells,
 }) with _$TableRow;
 
 /// The `Table` component's props: the single source of truth for its contract.
 ///
-/// The generator reads this class's `const factory` parameters and emits the
+/// The generator reads this class's primary-constructor parameters and emits the
 /// JSON schema, `tableComponentApi`, `tablePropsFrom`, and the
 /// `$TableComponent` base into `table_component.a2ui.g.dart`.
 ///
@@ -28,12 +27,11 @@ abstract class TableRow({
 /// `@A2uiGenProps` class — and classifies as an array of objects.
 @A2uiGenProps()
 abstract class TableProps({
-  @A2uiGenProp(description: 'Column headers')
-  @override
-  required final List<String> columns,
-  @A2uiGenProp(description: 'The table body, one row per entry')
-  @override
-  final List<TableRow>? rows,
+  /// Column headers
+  @A2uiGenProp() @override required final List<String> columns,
+
+  /// The table body, one row per entry
+  @A2uiGenProp() @override final List<TableRow>? rows,
 }) with _$TableProps;
 
 /// The `Table` component's implementation: the generated
@@ -46,16 +44,16 @@ abstract class TableProps({
 ///
 /// `build` here is the A2UI business-logic method, not a widget `build`. Props
 /// arrive only as the typed [props] record. A `Table` has no child property and
-/// declares an empty `allowedChildren`, so this method takes no
+/// omits `allowedChildren`, which makes it a leaf, so this method takes no
 /// `ChildWidgetBuilder`.
 // The generator resolves this annotation by class name and reads the static
-// `build` method; empty `allowedChildren` marks the Table a leaf, so the
-// generated base drops the fourth `builder` argument.
-@A2uiGenComponent('Table', allowedChildren: [])
+// `build` method; an omitted `allowedChildren` with no child prop marks the
+// Table a leaf, so the generated base drops the fourth `builder` argument.
+@A2uiGenComponent('Table')
 class TableComponent extends $TableComponent {
   TableComponent() : super();
 
-  /// The catalog entry carrier this class inherits from `$TableComponent`
+  /// The catalog entry carrier this class takes from `$TableComponent`
   /// (`static const ComponentSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(components: [TableComponent.spec])` entry names this class.
   static const ComponentSpec spec = $TableComponent.spec;

@@ -19,19 +19,22 @@ packages develop together in this repository.
 
 ```sh
 cd packages/a2uigen
-fvm flutter pub get
-fvm flutter test
+flutter pub get
+flutter test
 ```
 
-## Example app
+## Guide and example app
 
-See [`packages/a2uigen/example/README.md`](packages/a2uigen/example/README.md).
+The end-to-end guide — props, a leaf component, a container, a writable
+property, a catalog function, the catalog definition, and how to run
+`build_runner` — is
+[`packages/a2uigen/example/README.md`](packages/a2uigen/example/README.md).
 
 ```sh
 cd packages/a2uigen/example
-fvm flutter pub get
-fvm dart run build_runner build --delete-conflicting-outputs
-fvm flutter run
+flutter pub get
+dart run build_runner build --delete-conflicting-outputs
+flutter run
 ```
 
 The example depends on both packages via local path dependencies and

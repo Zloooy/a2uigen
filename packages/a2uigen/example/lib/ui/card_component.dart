@@ -8,12 +8,12 @@ part 'card_component.a2ui.g.dart';
 
 /// The `Card` component's props: the single source of truth for its contract.
 ///
-/// `child` carries `@A2uiGenChild()` and classifies as a `Child` property: a
+/// `child` carries an [A2uiChild] and classifies as a `Child` property: a
 /// `Card` frames exactly one other component.
 @A2uiGenProps()
 abstract class CardProps({
-  @A2uiGenChild()
-  @A2uiGenProp(description: 'The single component to frame')
+  /// The single component to frame
+  @A2uiGenProp(child: A2uiChild())
   @override
   final ComponentNode<ComponentImplementation>? child,
 }) with _$CardProps;
@@ -29,7 +29,7 @@ abstract class CardProps({
 class CardComponent extends $CardComponent {
   CardComponent();
 
-  /// The catalog entry carrier this class inherits from `$CardComponent`
+  /// The catalog entry carrier this class takes from `$CardComponent`
   /// (`static const ComponentSpec spec`), re-declared so the
   /// `@A2uiGenCatalog(components: [CardComponent.spec])` entry names this class.
   static const ComponentSpec spec = $CardComponent.spec;

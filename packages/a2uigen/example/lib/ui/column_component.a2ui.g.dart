@@ -43,83 +43,55 @@ class _ColumnProps implements ColumnProps {
   }) => _ColumnProps(children: children ?? this.children);
 }
 
-final ComponentApi columnComponentApi = ComponentApi(
-  name: 'Column',
-  schema: Schema.fromMap(<String, Object?>{
-    'type': 'object',
-    'properties': <String, Object?>{
-      'component': <String, Object?>{'const': 'Column'},
-      'children': <String, Object?>{
-        'anyOf': <Object?>[
-          <String, Object?>{
-            'type': 'array',
-            'items': <String, Object?>{
+const Map<String, Object?> _columnSchema = <String, Object?>{
+  'type': 'object',
+  'properties': <String, Object?>{
+    'component': <String, Object?>{'const': 'Column'},
+    'children': <String, Object?>{
+      'anyOf': <Object?>[
+        <String, Object?>{
+          'type': 'array',
+          'items': <String, Object?>{
+            'commonTypesRef': 'common_types.json#/\$defs/ComponentId',
+          },
+        },
+        <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'componentId': <String, Object?>{
               'commonTypesRef': 'common_types.json#/\$defs/ComponentId',
             },
+            'path': <String, Object?>{'type': 'string'},
           },
-          <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              'componentId': <String, Object?>{
-                'commonTypesRef': 'common_types.json#/\$defs/ComponentId',
-              },
-              'path': <String, Object?>{'type': 'string'},
-            },
-            'required': <Object?>['componentId', 'path'],
-          },
-        ],
-        'commonTypesRef': 'common_types.json#/\$defs/ChildList',
-        'description': 'The child components, stacked top to bottom',
-      },
-      'weight': <String, Object?>{
-        'type': 'number',
-        'description': 'The relative weight of this component within a Row or Column. This is similar to the CSS \'flex-grow\' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column.',
-        'catalogDefRef': '#/\$defs/Weight',
-      },
+          'required': <Object?>['componentId', 'path'],
+        },
+      ],
+      'commonTypesRef': 'common_types.json#/\$defs/ChildList',
+      'description': 'The child components, stacked top to bottom',
     },
-    'required': <Object?>['component'],
-  }),
+    'weight': <String, Object?>{
+      'type': 'number',
+      'description': 'The relative weight of this component within a Row or Column. This is similar to the CSS \'flex-grow\' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column.',
+      'catalogDefRef': '#/\$defs/Weight',
+    },
+  },
+  'required': <Object?>['component'],
+};
+
+final ComponentApi columnComponentApi = ComponentApi(
+  name: 'Column',
+  schema: Schema.fromMap(_columnSchema),
 );
 
-ColumnProps columnPropsFrom(ComponentProps raw) {
+ColumnProps columnPropsFrom(
+  ComponentProps raw,
+  ComponentNode<ComponentImplementation> node,
+) {
   return _ColumnProps(children: raw.children('children'));
 }
 
 class $ColumnComponent extends ComponentImplementation {
-  static const ComponentSpec spec = ComponentSpec('Column', <String, Object?>{
-    'type': 'object',
-    'properties': <String, Object?>{
-      'component': <String, Object?>{'const': 'Column'},
-      'children': <String, Object?>{
-        'anyOf': <Object?>[
-          <String, Object?>{
-            'type': 'array',
-            'items': <String, Object?>{
-              'commonTypesRef': 'common_types.json#/\$defs/ComponentId',
-            },
-          },
-          <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              'componentId': <String, Object?>{
-                'commonTypesRef': 'common_types.json#/\$defs/ComponentId',
-              },
-              'path': <String, Object?>{'type': 'string'},
-            },
-            'required': <Object?>['componentId', 'path'],
-          },
-        ],
-        'commonTypesRef': 'common_types.json#/\$defs/ChildList',
-        'description': 'The child components, stacked top to bottom',
-      },
-      'weight': <String, Object?>{
-        'type': 'number',
-        'description': 'The relative weight of this component within a Row or Column. This is similar to the CSS \'flex-grow\' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column.',
-        'catalogDefRef': '#/\$defs/Weight',
-      },
-    },
-    'required': <Object?>['component'],
-  });
+  static const ComponentSpec spec = ComponentSpec('Column', _columnSchema);
 
   $ColumnComponent()
     : super(
@@ -134,7 +106,7 @@ class $ColumnComponent extends ComponentImplementation {
             ) => ColumnComponent.build(
               context,
               A2uiGenNode(node),
-              columnPropsFrom(raw),
+              columnPropsFrom(raw, node),
               buildChild,
             ),
       );

@@ -4,7 +4,7 @@ description: >-
   @A2uiGenComponent, @A2uiGenFunction, and @A2uiGenCatalog markers an app declares so
   build_runner can emit its A2UI schemas, props decoders, and catalog
   registries.
-version: 0.3.1
+version: 0.4.0
 repository: https://github.com/Zloooy/a2uigen
 issue_tracker: https://github.com/Zloooy/a2uigen/issues
 
@@ -17,9 +17,9 @@ dependencies:
   # of `@A2uiGenFunction.returnType`/`.allowedCallers` and
   # `FunctionSpec.returnType`/`.allowedCallers`, so the emitted parts can bind
   # one bare name to the SDK enums in the host file.
-  a2ui_core: ^0.9.0
+  a2ui_core: ^0.11.0
   # A2uiGenNode wraps the a2ui_flutter ComponentNode handed to annotated builders.
-  a2ui_flutter: ^0.5.0
+  a2ui_flutter: ^0.7.0
 
 dev_dependencies:
   lints: ^6.0.0
