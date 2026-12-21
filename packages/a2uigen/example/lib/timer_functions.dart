@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
-import 'package:a2ui_core/a2ui_core.dart';
 import 'package:json_schema_builder/json_schema_builder.dart';
+import 'package:a2ui_core/a2ui_core.dart';
 
 part 'timer_functions.a2ui.g.dart';
 
@@ -36,18 +36,6 @@ void writeTimerTick(DataContext context, String name, int seconds) {
   context.dataModel.set(paths.clock, formatClock(seconds));
 }
 
-/// The `startTimer` function's arguments.
-@A2uiGenProps()
-abstract class StartTimerArgs({
-  /// The timer name; its ticks write `/timers/<name>`
-  @A2uiGenProp() @override required final String name,
-
-  /// The whole seconds to count down from; the timer stops at zero.
-  ///
-  /// Omit it for a stopwatch that counts up and runs until stopTimer.
-  @A2uiGenProp() @override final int? seconds,
-}) with _$StartTimerArgs;
-
 /// The `startTimer` function's implementation: starts (or restarts) the named
 /// timer at zero and ticks it every second into the data model.
 ///
@@ -75,41 +63,41 @@ class StartTimerFunction extends $StartTimerFunction {
   /// this class.
   static const FunctionSpec spec = $StartTimerFunction.spec;
 
-  static void call(StartTimerArgs args, DataContext context) {
-    appTimers.remove(args.name)?.cancel();
-    final int? from = args.seconds;
+  static void call({
+    /// The timer name; its ticks write `/timers/<name>`
+    required String name,
+
+    /// The whole seconds to count down from; the timer stops at zero.
+    ///
+    /// Omit it for a stopwatch that counts up and runs until stopTimer.
+    int? seconds,
+    required DataContext context,
+  }) {
+    appTimers.remove(name)?.cancel();
+    final int? from = seconds;
     if (from == null) {
       // Stopwatch: count up from zero until stopTimer stops it.
-      writeTimerTick(context, args.name, 0);
-      appTimers[args.name] = Timer.periodic(
+      writeTimerTick(context, name, 0);
+      appTimers[name] = Timer.periodic(
         const Duration(seconds: 1),
-        (Timer timer) => writeTimerTick(context, args.name, timer.tick - 1),
+        (Timer timer) => writeTimerTick(context, name, timer.tick - 1),
       );
       return;
     }
     // Countdown: show the full duration, then tick down and stop at zero.
     final int start = from < 0 ? 0 : from;
-    writeTimerTick(context, args.name, start);
+    writeTimerTick(context, name, start);
     if (start == 0) return;
-    appTimers[args.name] = Timer.periodic(const Duration(seconds: 1), (
-      Timer timer,
-    ) {
+    appTimers[name] = Timer.periodic(const Duration(seconds: 1), (Timer timer) {
       final int remaining = start - timer.tick;
-      writeTimerTick(context, args.name, remaining < 0 ? 0 : remaining);
+      writeTimerTick(context, name, remaining < 0 ? 0 : remaining);
       if (remaining <= 0) {
         timer.cancel();
-        appTimers.remove(args.name);
+        appTimers.remove(name);
       }
     });
   }
 }
-
-/// The `stopTimer` function's arguments.
-@A2uiGenProps()
-abstract class StopTimerArgs({
-  /// The timer name to stop
-  @A2uiGenProp() @override required final String name,
-}) with _$StopTimerArgs;
 
 /// The `stopTimer` function's implementation: cancels the named timer,
 /// leaving its last value in the data model (so the surface keeps showing
@@ -131,19 +119,15 @@ class StopTimerFunction extends $StopTimerFunction {
   /// this class.
   static const FunctionSpec spec = $StopTimerFunction.spec;
 
-  static void call(StopTimerArgs args, DataContext context) {
-    appTimers.remove(args.name)?.cancel();
+  static void call({
+    /// The timer name to stop
+    required String name,
+  }) {
+    appTimers.remove(name)?.cancel();
   }
 }
 
-/// The `formatTime` function's arguments.
-@A2uiGenProps()
-abstract class FormatTimeArgs({
-  /// The whole seconds to format, e.g. the data path a timer ticks into
-  @A2uiGenProp() @override required final int seconds,
-}) with _$FormatTimeArgs;
-
-/// The `formatTime` function's implementation: renders [FormatTimeArgs.seconds]
+/// The `formatTime` function's implementation: renders `seconds`
 /// as an `mm:ss` clock (`65` → `"01:05"`, negatives clamp to `"00:00"`).
 ///
 /// A pure value function: it reads its argument resolved from the data model,
@@ -166,6 +150,8 @@ class FormatTimeFunction extends $FormatTimeFunction {
   /// this class.
   static const FunctionSpec spec = $FormatTimeFunction.spec;
 
-  static String call(FormatTimeArgs args, DataContext context) =>
-      formatClock(args.seconds);
+  static String call({
+    /// The whole seconds to format, e.g. the data path a timer ticks into
+    required int seconds,
+  }) => formatClock(seconds);
 }

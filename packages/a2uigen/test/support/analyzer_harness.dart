@@ -54,16 +54,16 @@
 /// [AnalysisContextCollection] here points `sdkPath` at `sky_engine`. So a
 /// fixture source that does `import 'package:a2ui_flutter/a2ui_flutter.dart'`
 /// pulls in `package:flutter/widgets.dart`, which transitively imports
-/// `dart:ui`, and that import does not resolve in the harness — under
-/// `flutter test` as well as under `dart test`. It does NOT break the rest of
+/// `dart:ui`, and that import does not resolve in the harness under
+/// `dart test`. It does NOT break the rest of
 /// the config (an unresolvable import degrades that one library; it does not
 /// drop the project's packages), but the fixture's `Widget` / `BuildContext`
 /// types would read as unresolved, so fixtures declare their own plain shells
 /// (see `catalog_export_fixture.dart`'s `kExportSdkShells`) and never import
 /// `package:a2ui_flutter/`.
 ///
-/// Separately: the suites import `package:flutter_test`, so they run under
-/// `flutter test`, not `dart test`.
+/// The suites run under `dart test`; Flutter-dependent suites live in
+/// `example/test`.
 library;
 
 import 'dart:convert';
@@ -74,19 +74,21 @@ import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/file_system/physical_file_system.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
-/// The Dart SDK root the analyzer reads. Under `flutter test` the resolved
-/// executable is the engine's `flutter_tester`, so walk up to the directory
-/// containing `bin/cache/dart-sdk`.
+/// The Dart SDK root the analyzer reads: the nearest ancestor of the running
+/// `dart` executable that holds the SDK's `version` file and `lib/` directory
+/// (the standalone SDK, or the `bin/cache/dart-sdk` of a Flutter SDK).
 ///
 /// This is the only SDK-locator in the test tree.
 String dartSdkPath() {
   io.Directory dir = io.File(io.Platform.resolvedExecutable).parent;
   for (int i = 0; i < 8; i++) {
-    final String candidate = '${dir.path}/bin/cache/dart-sdk';
-    if (io.File('$candidate/version').existsSync()) return candidate;
+    if (io.File('${dir.path}/version').existsSync() &&
+        io.Directory('${dir.path}/lib').existsSync()) {
+      return dir.path;
+    }
     dir = dir.parent;
   }
   throw StateError(
@@ -94,39 +96,11 @@ String dartSdkPath() {
   );
 }
 
-/// The Dart `dart` executable, for spawning the catalog-export CLI.
-///
-/// Under `flutter test` [io.Platform.resolvedExecutable] is the
-/// `flutter_tester`, not `dart`, so spawning it as `dart run …` misbehaves.
-/// Derive the `dart` binary by walking up from the running executable to a
-/// sibling `dart-sdk/bin/dart` (works for Flutter SDK layouts on any platform).
-/// Falls back to [io.Platform.resolvedExecutable] when it is already `dart`, or
-/// to `dart` on PATH as a last resort.
+/// The `dart` executable, for spawning the catalog-export CLI. The suites run
+/// under `dart test`, so the running executable is already `dart`.
 ///
 /// This is the only `dart`-binary locator in the test tree.
-String dartExecutable() {
-  final String resolved = io.Platform.resolvedExecutable;
-  final String name = io.File(resolved).uri.pathSegments.last;
-  final bool isWindows = io.Platform.isWindows;
-  final String dartName = isWindows ? 'dart.exe' : 'dart';
-  final String testerName = isWindows ? 'flutter_tester.exe' : 'flutter_tester';
-  if (name == dartName) return resolved;
-  if (name == testerName) {
-    io.Directory dir = io.File(resolved).parent;
-    for (int i = 0; i < 8; i++) {
-      final io.File candidate = io.File(
-        '${dir.path}${io.Platform.pathSeparator}dart-sdk'
-        '${io.Platform.pathSeparator}bin'
-        '${io.Platform.pathSeparator}$dartName',
-      );
-      if (candidate.existsSync()) return candidate.absolute.path;
-      final io.Directory parent = dir.parent;
-      if (parent.path == dir.path) break;
-      dir = parent;
-    }
-  }
-  return dartName;
-}
+String dartExecutable() => io.Platform.resolvedExecutable;
 
 /// Copies THIS package's resolved `.dart_tool/package_config.json` into
 /// [projectRoot]/.dart_tool/, repointing the entry named [rewritePackageName]

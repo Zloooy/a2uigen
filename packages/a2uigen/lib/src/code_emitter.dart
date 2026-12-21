@@ -37,7 +37,9 @@ import 'props_model.dart'
         FunctionModel,
         PropFieldEntry,
         PropFieldKind,
-        PropsModel;
+        PropsModel,
+        ServiceParam,
+        ServiceParamKind;
 import 'schema_assembler.dart';
 
 /// A catalog declaration resolved for emission: the `@A2uiGenCatalog` data plus
@@ -110,14 +112,18 @@ class CodeEmitter {
       out.writeln(_emitNestedDecoder(field));
       out.writeln();
     }
-    out.writeln(_emitPropsPair(model));
-    out.writeln();
+    if (!model.directParams) {
+      out.writeln(_emitPropsPair(model));
+      out.writeln();
+    }
     out.writeln(_emitSchemaConst(model));
     out.writeln();
     out.writeln(_emitComponentApi(model));
     out.writeln();
-    out.writeln(_emitDecoder(model));
-    out.writeln();
+    if (!model.directParams) {
+      out.writeln(_emitDecoder(model));
+      out.writeln();
+    }
     out.writeln(_emitAdapter(model));
     return out.toString().trimRight();
   }
@@ -253,18 +259,16 @@ class CodeEmitter {
       out.writeln(_emitNestedDecoder(field));
       out.writeln();
     }
-    // The args class is the same primary-constructor shape as a props class
-    // (`abstract class XArgs({...}) with _$XArgs`), so the part file supplies
-    // the mixin contract and its concrete storage exactly as the component
-    // route does — otherwise the host's `with _$AlertArgs` names a mixin that
-    // nothing declares, and the generated decoder cannot construct an
-    // abstract class.
-    out.writeln(_emitArgsPair(model));
-    out.writeln();
+    if (!model.directParams) {
+      out.writeln(_emitArgsPair(model));
+      out.writeln();
+    }
     out.writeln(_emitFunctionApi(model));
     out.writeln();
-    out.writeln(_emitArgsDecoder(model));
-    out.writeln();
+    if (!model.directParams) {
+      out.writeln(_emitArgsDecoder(model));
+      out.writeln();
+    }
     out.writeln(_emitFunctionImpl(model));
     if (model.needsListHelper && (emitted?.add('list') ?? true)) {
       out.writeln();
@@ -872,12 +876,6 @@ class CodeEmitter {
     final String api = _functionApiName(model);
     final List<String> lines = <String>[
       'class ${model.functionBaseName} extends FunctionImplementation {',
-      // DECIDED ("catalog entries are `static const` spec fields"): the carrier is
-      // the FIRST member, so the impl class inherits a const catalog entry
-      // (`AlertFunction.spec`). It carries the raw args schema map — the identical
-      // literal the generated api wraps in `Schema.fromMap` — because
-      // `Schema.fromMap` is non-const. The metadata follows the same
-      // omit-by-default rule as the super() arguments below.
       '  static const FunctionSpec spec = FunctionSpec(',
       "    '${_escape(model.functionName)}',",
       '    ${_dartLiteral(SchemaAssembler().emitArgs(model, traits: model.traits), inline: true)},',
@@ -891,8 +889,6 @@ class CodeEmitter {
         '    requiresUserActivation: $activation,',
       '  );',
       '',
-      // Not `const`, for the same reason as the component `$`-base: the generated
-      // `<camel>FunctionApi` it reads from is `final`.
       '  ${model.functionBaseName}() : super(',
       '    name: $api.name,',
       '    argumentSchema: $api.argumentSchema,',
@@ -905,28 +901,95 @@ class CodeEmitter {
       '  );',
       '',
       '  @override',
-      // The SDK's execute takes an optional third CancellationSignal parameter; a
-      // two-parameter override is narrower than the base and the analyzer rejects
-      // it, so the optional parameter is declared and dropped.
       '  Object? execute(',
       '    Map<String, dynamic> args,',
       '    DataContext context, [',
       '    CancellationSignal? cancellationSignal,',
       '  ]) {',
-      // A void body cannot ride a `return` from an `Object?` signature, so it is
-      // forwarded as a statement and the call's result is null.
-      if (model.bodyReturnsVoid) ...<String>[
-        '    ${model.functionClassName}.${model.bodyName}('
-            '${_argsDecoderName(model)}(args, context), context);',
-        '    return null;',
-      ] else ...<String>[
-        '    return ${model.functionClassName}.${model.bodyName}('
-            '${_argsDecoderName(model)}(args, context), context);',
-      ],
+      ..._emitDirectFunctionExecuteBody(model),
       '  }',
       '}',
     ];
     return lines.join('\n');
+  }
+
+  List<String> _emitDirectFunctionExecuteBody(FunctionModel model) {
+    if (!model.directParams) {
+      if (model.bodyReturnsVoid) {
+        return <String>[
+          '    ${model.functionClassName}.${model.bodyName}('
+              '${_argsDecoderName(model)}(args, context), context);',
+          '    return null;',
+        ];
+      }
+      return <String>[
+        '    return ${model.functionClassName}.${model.bodyName}('
+            '${_argsDecoderName(model)}(args, context), context);',
+      ];
+    }
+
+    final List<String> out = <String>[];
+    out.add(
+      '    final Map<String, Object?> raw = args.cast<String, Object?>();',
+    );
+    for (final PropFieldEntry field in model.fields) {
+      if (_isRoleField(field)) {
+        final _AssertLines fieldAsserts = _decoderAsserts(
+          model.functionName,
+          field,
+          _argsReadExpression(field),
+        );
+        out.addAll(fieldAsserts.locals);
+        out.addAll(fieldAsserts.lines);
+      } else {
+        out.addAll(_codecDecodeLocalsForFunction(field));
+        final _AssertLines fieldAsserts = _decoderAssertsForCodecField(
+          model.functionName,
+          field,
+          component: false,
+        );
+        out.addAll(fieldAsserts.locals);
+        out.addAll(fieldAsserts.lines);
+      }
+    }
+
+    final String call =
+        '    ${model.bodyReturnsVoid ? '' : 'return '}${model.functionClassName}.${model.bodyName}(';
+    out.add(call);
+    for (final PropFieldEntry field in model.fields) {
+      final String valueExpr = _argsFieldValueExpr(
+        field,
+        owner: model.argsClassName,
+      );
+      if (field.kind == PropFieldKind.writable) {
+        out.add("      ${field.name}: ${_writableWrapperExprFunction(field)},");
+      } else {
+        out.add('      ${field.name}: $valueExpr,');
+      }
+    }
+    for (final ServiceParam service in model.serviceParams) {
+      switch (service.kind) {
+        case ServiceParamKind.dataContext:
+          out.add('      ${service.name}: context,');
+        case ServiceParamKind.buildContext:
+        case ServiceParamKind.node:
+        case ServiceParamKind.buildChild:
+          // should not happen
+          break;
+      }
+    }
+    out.add('    );');
+    if (model.bodyReturnsVoid) out.add('    return null;');
+    return out;
+  }
+
+  String _writableWrapperExprFunction(PropFieldEntry field) {
+    final String valueExpr = _argsFieldValueExpr(field, owner: 'writable');
+    // Function args writable: preserve behavior; no ComponentNode dispatch here.
+    // Best effort: writable binding not supported the same way as component props.
+    final String canWrite = 'false';
+    final String onWrite = 'null';
+    return "A2uiWritable<${_writableValueType(field)}>(value: $valueExpr, canWrite: $canWrite, onWrite: $onWrite)";
   }
 
   // ---------------------------------------------------------------------------
@@ -2045,46 +2108,145 @@ class CodeEmitter {
       args.add('allowedChildren: ${_listLiteral(children)}');
     }
     final bool buildChild = model.takesBuildChild;
-    // A leaf (empty allowedChildren, no child field) has a builder that takes no
-    // buildChild; the renderer still passes four arguments, so the base drops the
-    // fourth as `Object? _`.
     final List<String> lines = <String>[
       'class ${model.componentBaseName} extends ComponentImplementation {',
-      // DECIDED ("catalog entries are `static const` spec fields"): the carrier is
-      // the FIRST member, so the impl class inherits a const catalog entry
-      // (`TableComponent.spec`). It carries the raw schema map — the identical
-      // literal the generated api wraps in `Schema.fromMap` — because
-      // `Schema.fromMap` is non-const. The metadata follows the same
-      // omit-by-default rule as the super() arguments below.
       '  static const ComponentSpec spec = ComponentSpec(',
       "    '${_escape(model.componentName)}',",
       '    ${_schemaConstName(model)},',
       if (model.allowedParents case final List<String> parents)
-        '    allowedParents: ${_listLiteral(parents)},',
+        "    allowedParents: ${_listLiteral(parents)},",
       if (model.allowedChildren case final List<String> children)
-        '    allowedChildren: ${_listLiteral(children)},',
+        "    allowedChildren: ${_listLiteral(children)},",
       '  );',
       '',
-      // The base is NOT `const`: the generated `<camel>ComponentApi` it reads
-      // `name`/`schema` from is a `final` top-level, so `super(...)` cannot be a
-      // const expression.
       '  ${model.componentBaseName}() : super(',
       for (final String arg in args) '    $arg,',
       '    builder: (BuildContext context,',
       '        ComponentNode<ComponentImplementation> node,',
       '        ComponentProps raw,',
-      if (buildChild) '        ChildWidgetBuilder buildChild) =>',
-      if (!buildChild) '        Object? _) =>',
-      '        ${model.componentClassName}.build(',
-      '          context,',
-      '          A2uiGenNode(node),',
-      '          ${_decoderCall(model)},',
-      if (buildChild) '          buildChild,',
-      '        ),',
+      if (buildChild) '        ChildWidgetBuilder buildChild) {',
+      if (!buildChild) '        Object? _) {',
+      ..._emitDirectComponentBuildBody(model),
+      '        },',
       '  );',
       '}',
     ];
     return lines.join('\n');
+  }
+
+  List<String> _emitDirectComponentBuildBody(PropsModel model) {
+    if (!model.directParams) {
+      final bool buildChild = model.takesBuildChild;
+      return <String>[
+        '      return ${model.componentClassName}.build(',
+        '          context,',
+        '          A2uiGenNode(node),',
+        '          ${_decoderCall(model)},',
+        if (buildChild) '          buildChild,',
+        '        );',
+      ];
+    }
+    final List<String> out = <String>[];
+    for (final PropFieldEntry field in model.fields) {
+      if (_isRoleField(field)) {
+        final _AssertLines fieldAsserts = _decoderAsserts(
+          model.componentName,
+          field,
+          _readExpression(model, field),
+        );
+        out.addAll(fieldAsserts.locals.map((String l) => '    $l'.trimRight()));
+        out.addAll(fieldAsserts.lines.map((String l) => '    $l'.trimRight()));
+      } else {
+        out.addAll(
+          _codecDecodeLocalsForComponent(field)
+              .map((String l) => '    $l'.trimRight()),
+        );
+        final _AssertLines fieldAsserts = _decoderAssertsForCodecField(
+          model.componentName,
+          field,
+          component: true,
+        );
+        out.addAll(fieldAsserts.locals.map((String l) => '    $l'.trimRight()));
+        out.addAll(fieldAsserts.lines.map((String l) => '    $l'.trimRight()));
+      }
+    }
+
+    out.add('      return ${model.componentClassName}.build(');
+    for (final PropFieldEntry field in model.fields) {
+      if (field.kind == PropFieldKind.writable) {
+        out.add("        ${field.name}: ${_writableWrapperExpr(field)},");
+      } else {
+        out.add(
+          '        ${field.name}: ${_componentFieldValueExpr(model, field)},',
+        );
+      }
+    }
+    for (final ServiceParam service in model.serviceParams) {
+      switch (service.kind) {
+        case ServiceParamKind.buildContext:
+          out.add('        ${service.name}: context,');
+        case ServiceParamKind.node:
+          out.add('        ${service.name}: A2uiGenNode(node),');
+        case ServiceParamKind.dataContext:
+          out.add('        ${service.name}: node.context!.data,');
+        case ServiceParamKind.buildChild:
+          out.add('        ${service.name}: buildChild,');
+      }
+    }
+    out.add('      );');
+    return out;
+  }
+
+  String _writableWrapperExpr(PropFieldEntry field) {
+    final String key = "'${field.name}'";
+    final String valueExpr = _componentFieldValueExprForWritable(field);
+    final String onWrite = _writableOnWriteExpr(field);
+    final String canWrite = "raw.writable($key) != null";
+    return "A2uiWritable<${_writableValueType(field)}>(value: $valueExpr, canWrite: $canWrite, onWrite: $onWrite)";
+  }
+
+  String _componentFieldValueExprForWritable(PropFieldEntry field) {
+    if (_isRoleField(field)) {
+      return _readExpressionWritableValue(field);
+    }
+    return _codecValueExpr(field, owner: 'writable');
+  }
+
+  String _readExpressionWritableValue(PropFieldEntry field) {
+    final String key = "'${field.name}'";
+    if (field.enumTypeName != null) {
+      final String rawRead = 'raw.string($key)';
+      if (field.required && !field.nullable) {
+        return _enumFallback(field, rawRead);
+      }
+      return '${field.enumTypeName}.fromJson($rawRead)';
+    }
+    return switch (field.scalar?.name) {
+      'string' => "raw.string($key) ?? ''",
+      'boolean' => 'raw.boolean($key) ?? false',
+      _ =>
+        field.isInteger
+            ? '(raw.number($key)?.round() ?? 0)'
+            : '(raw.number($key) ?? 0)',
+    };
+  }
+
+  String _writableValueType(PropFieldEntry field) {
+    if (field.enumTypeName != null) {
+      final String base = field.enumTypeName!;
+      return (field.nullable && !field.required) ? '$base?' : base;
+    }
+    final String base = switch (field.scalar?.name) {
+      'string' => 'String',
+      'boolean' => 'bool',
+      _ =>
+        field.isInteger
+            ? 'int'
+            : field.isDouble
+            ? 'double'
+            : 'num',
+    };
+    return base;
   }
 
   // ---------------------------------------------------------------------------

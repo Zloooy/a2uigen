@@ -31,7 +31,7 @@ import 'dart:io' as io;
 
 import 'package:a2uigen/src/props_generator.dart' show PropsGenerator;
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'support/analyzer_harness.dart';
@@ -48,10 +48,12 @@ import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 class BuildContext {}
 
+class A2uiGenNode {}
+
 class Widget {}
 
 /// The plain-named context type the `@A2uiGenFunction` class's `call` method's
-/// second positional parameter must be — recognized by *declared name*.
+/// named parameter — recognized by *declared name*.
 class DataContext {}
 
 /// The enum the scenario props fields carry: normally resolved to the D11
@@ -107,19 +109,6 @@ const CompactSizeCodec compactSizeCodec = CompactSizeCodec();
 
 abstract class $TwoPanelComponent extends ComponentImplementation {}
 
-@A2uiGenProps()
-abstract class TwoPanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $TwoPanelProps;
-
-mixin $TwoPanelProps {
-  String? get title;
-  TextSize? get size;
-}
-
 @A2uiGenComponent('TwoPanel', allowedChildren: [])
 class TwoPanelComponent extends $TwoPanelComponent {
   const TwoPanelComponent();
@@ -130,23 +119,19 @@ class TwoPanelComponent extends $TwoPanelComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(BuildContext context, A2uiGenNode node, TwoPanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    /// Text size
+    TextSize? size,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 /// A props class with NO codec-requiring field — the control for the negative
 /// assertions below: its chunk legitimately carries neither codec spelling.
 abstract class $PlainPanelComponent extends ComponentImplementation {}
-
-@A2uiGenProps()
-abstract class PlainPanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with $PlainPanelProps;
-
-mixin $PlainPanelProps {
-  String? get title;
-}
 
 @A2uiGenComponent('PlainPanel', allowedChildren: [])
 class PlainPanelComponent extends $PlainPanelComponent {
@@ -158,8 +143,12 @@ class PlainPanelComponent extends $PlainPanelComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(BuildContext context, A2uiGenNode node, PlainPanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 /// The SECOND codec-covered component: its `size` field sits after the first
@@ -167,16 +156,6 @@ class PlainPanelComponent extends $PlainPanelComponent {
 /// the per-owner assertions below prove level 2 reached the SECOND component,
 /// not just the first.
 abstract class $TwoCardComponent extends ComponentImplementation {}
-
-@A2uiGenProps()
-abstract class TwoCardProps({
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $TwoCardProps;
-
-mixin $TwoCardProps {
-  TextSize? get size;
-}
 
 @A2uiGenComponent('TwoCard', allowedChildren: [])
 class TwoCardComponent extends $TwoCardComponent {
@@ -188,19 +167,15 @@ class TwoCardComponent extends $TwoCardComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(BuildContext context, A2uiGenNode node, TwoCardProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Text size
+    TextSize? size,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-@A2uiGenProps()
-abstract class TwoGreetArgs({
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $TwoGreetArgs;
-
-mixin $TwoGreetArgs {
-  TextSize? get size;
-}
+abstract class $TwoGreetFunction extends FunctionImplementation {}
 
 @A2uiGenFunction('twoGreet', returnType: A2uiReturnType.string)
 class TwoGreetFunction extends $TwoGreetFunction {
@@ -212,8 +187,11 @@ class TwoGreetFunction extends $TwoGreetFunction {
     returnType: A2uiReturnType.string,
   );
 
-  static String call(TwoGreetArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// Text size
+    TextSize? size,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -284,16 +262,6 @@ const RoomySizeCodec roomySizeCodec = RoomySizeCodec();
 
 abstract class $ConfPanelComponent extends ComponentImplementation {}
 
-@A2uiGenProps()
-abstract class ConfPanelProps({
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $ConfPanelProps;
-
-mixin $ConfPanelProps {
-  TextSize? get size;
-}
-
 @A2uiGenComponent('ConfPanel', allowedChildren: [])
 class ConfPanelComponent extends $ConfPanelComponent {
   const ConfPanelComponent();
@@ -304,21 +272,15 @@ class ConfPanelComponent extends $ConfPanelComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(BuildContext context, A2uiGenNode node, ConfPanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Text size
+    TextSize? size,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 abstract class $ConfCardComponent extends ComponentImplementation {}
-
-@A2uiGenProps()
-abstract class ConfCardProps({
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $ConfCardProps;
-
-mixin $ConfCardProps {
-  TextSize? get size;
-}
 
 @A2uiGenComponent('ConfCard', allowedChildren: [])
 class ConfCardComponent extends $ConfCardComponent {
@@ -330,8 +292,12 @@ class ConfCardComponent extends $ConfCardComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(BuildContext context, A2uiGenNode node, ConfCardProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Text size
+    TextSize? size,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -383,16 +349,6 @@ const CompactSizeCodec compactSizeCodec = CompactSizeCodec();
 
 abstract class $HalfPanelComponent extends ComponentImplementation {}
 
-@A2uiGenProps()
-abstract class HalfPanelProps({
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $HalfPanelProps;
-
-mixin $HalfPanelProps {
-  TextSize? get size;
-}
-
 @A2uiGenComponent('HalfPanel', allowedChildren: [])
 class HalfPanelComponent extends $HalfPanelComponent {
   const HalfPanelComponent();
@@ -403,8 +359,12 @@ class HalfPanelComponent extends $HalfPanelComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(BuildContext context, A2uiGenNode node, HalfPanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Text size
+    TextSize? size,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -476,17 +436,8 @@ const RoomySizeCodec roomySizeCodec = RoomySizeCodec();
 
 abstract class $NarrowPanelComponent extends ComponentImplementation {}
 
-@A2uiGenProps(codecs: <A2uiCodec<Object?>>[roomySizeCodec])
-abstract class NarrowPanelProps({
-  /// Text size
-  @A2uiGenProp() final TextSize? size,
-}) with $NarrowPanelProps;
-
-mixin $NarrowPanelProps {
-  TextSize? get size;
-}
-
-@A2uiGenComponent('NarrowPanel', allowedChildren: [])
+@A2uiGenComponent('NarrowPanel', allowedChildren: [],
+    codecs: <A2uiCodec<Object?>>[roomySizeCodec])
 class NarrowPanelComponent extends $NarrowPanelComponent {
   const NarrowPanelComponent();
 
@@ -496,25 +447,15 @@ class NarrowPanelComponent extends $NarrowPanelComponent {
     allowedChildren: <String>[],
   );
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    NarrowPanelProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// Text size
+    TextSize? size,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 abstract class $NarrowGreetFunction extends FunctionImplementation {}
-
-@A2uiGenProps()
-abstract class NarrowGreetArgs({
-  /// Text size
-  @A2uiGenProp(codec: compactSizeCodec)
-  final TextSize? size,
-}) with $NarrowGreetArgs;
-
-mixin $NarrowGreetArgs {
-  TextSize? get size;
-}
 
 @A2uiGenFunction('narrowGreet', returnType: A2uiReturnType.string)
 class NarrowGreetFunction extends $NarrowGreetFunction {
@@ -526,8 +467,11 @@ class NarrowGreetFunction extends $NarrowGreetFunction {
     returnType: A2uiReturnType.string,
   );
 
-  static String call(NarrowGreetArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// Text size
+    @A2uiGenProp(codec: compactSizeCodec) TextSize? size,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -807,7 +751,7 @@ void main() {
             'generated codec in the other',
       );
       expectMessage(error, <String>[
-        'The @A2uiGenProps class "HalfPanelProps" resolves type "TextSize" '
+        'The @A2uiGenProps class "HalfPanelComponent" resolves type "TextSize" '
             'differently in catalog',
         'HalfCodecsCatalogDefinition',
         'HalfPlainCatalogDefinition',

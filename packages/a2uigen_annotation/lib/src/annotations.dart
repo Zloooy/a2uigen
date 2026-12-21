@@ -14,6 +14,8 @@
 /// Anything else fails the build naming the enum, field, and props class.
 library;
 
+import 'dart:convert';
+
 import 'package:a2ui_core/a2ui_core.dart';
 
 import 'codec.dart';
@@ -27,6 +29,9 @@ class A2uiGenRef {
 
   /// Creates the ref carrying [$ref].
   const A2uiGenRef.def(this._ref);
+
+  /// The raw `$ref` string this carrier holds.
+  String get ref => _ref;
 
   /// The published `DataBinding` def ref.
   static const A2uiGenRef dataBinding = A2uiGenRef.def(
@@ -73,6 +78,8 @@ class A2uiGenComponent {
     this.allowedChildren,
     this.allowAnyChild = false,
     this.validate,
+    this.traits,
+    this.codecs = const <A2uiCodec<Object?>>[],
   });
 
   /// The component's contract name, the `ComponentApi.name` (e.g. `'Table'`).
@@ -95,6 +102,13 @@ class A2uiGenComponent {
   /// Dart-only switch for whether `CodeEmitter` emits the decoder's `assert`
   /// checks; `null` means enabled.
   final bool? validate;
+
+  /// Schema traits merged into the emitted object schema (moved from top-level
+  /// Props class in the named-method API).
+  final Map<String, Object?>? traits;
+
+  /// Codecs registered at the component declaration level.
+  final List<A2uiCodec<Object?>> codecs;
 }
 
 /// Names the catalog function an implementation class implements, and declares
@@ -110,6 +124,7 @@ class A2uiGenFunction {
     this.allowedCallers,
     this.requiresUserActivation,
     this.traits,
+    this.codecs = const <A2uiCodec<Object?>>[],
   });
 
   /// The function's contract name, the `FunctionApi.name` (e.g. `'formatPrice'`).
@@ -132,6 +147,9 @@ class A2uiGenFunction {
   /// merged at the top level; a key or `$defs` entry that collides with what the
   /// generator already writes is a build error.
   final Map<String, Object?>? traits;
+
+  /// Codecs registered at the function declaration level.
+  final List<A2uiCodec<Object?>> codecs;
 }
 
 /// The value-form axis for a property that carries `@call`-whitelisted values.
@@ -226,15 +244,47 @@ class A2uiCall {
   final List<Object?>? oneOf;
 }
 
-/// The writable-role carrier for an `@A2uiGenProp(writable: ...)` property.
+/// A live reactive binding to a writable A2UI value of type [T].
 ///
-/// Not an annotation: a const value held by [A2uiGenProp.writable]. A writable
-/// property is a plain primary-constructor parameter declared without `final`,
-/// `var` or `const` and without a `this.`/`super.` prefix; the generated mixin
-/// supplies the getter, setter, and `canWrite<Pascal>` capability getter.
-class A2uiWritable {
-  /// Creates the writable carrier.
-  const A2uiWritable();
+/// A parameter of type `A2uiWritable<T>` declares writable intent. The wrapper
+/// represents a live reactive binding, not a copied [T]: reads expose the
+/// current value and writes flow back through the bound data path when the
+/// binding is writable.
+///
+/// [A2uiWritable<T?>] means a writable nullable value; `A2uiWritable<T>?` means
+/// an optional binding.
+class A2uiWritable<T> {
+  /// Creates a writable binding wrapper.
+  ///
+  /// [value] is the current bound value. [canWrite] reports whether this
+  /// binding currently accepts writes. [_onWrite], when provided, applies a write
+  /// through the bound data path.
+  const A2uiWritable({
+    required this.value,
+    this.canWrite = false,
+    this._onWrite,
+  });
+
+  final void Function(T value)? _onWrite;
+
+  /// The current bound value.
+  final T value;
+
+  /// Whether this binding currently accepts writes.
+  final bool canWrite;
+
+  /// Writes [newValue] back through the bound data path.
+  ///
+  /// Returns `true` when the write was accepted. Returns `false` when this
+  /// binding is read-only; the write is not applied and is not silently dropped.
+  bool write(T newValue) {
+    final void Function(T value)? apply = _onWrite;
+    if (!canWrite || apply == null) {
+      return false;
+    }
+    apply(newValue);
+    return true;
+  }
 }
 
 /// The single-child-role carrier for an `@A2uiGenProp(child: ...)` property.
@@ -259,49 +309,235 @@ class A2uiChildList {
 
 /// Describes one property of an `@A2uiGenProps()` class for the emitted schema.
 ///
-/// The property's role is carried by at most one nested carrier (`action`,
-/// `call`, `writable`, `child`, or `children`); declaring more than one is a
-/// build error. Use [codec] to override the inferred codec for this property.
+/// Use the role-specific named constructors for actions, calls, child, and
+/// child-list properties. The general constructor is for ordinary properties
+/// that need only an explicit codec or validation setting. Ordinary props need
+/// no annotation.
 class A2uiGenProp {
-  /// Creates the description for one property.
-  const A2uiGenProp({
-    this.required,
-    this.validate,
-    this.action,
-    this.call,
-    this.writable,
-    this.child,
-    this.children,
-    this.codec,
-  });
+  /// Creates the description for an ordinary property.
+  const A2uiGenProp({this.validate, this.codec})
+    : actionContract = null,
+      callContract = null,
+      variants = null,
+      minItems = null;
 
-  /// Overrides the requiredness read off the constructor parameter.
-  final bool? required;
+  /// Creates the description for an action property.
+  const A2uiGenProp.action({
+    this.validate,
+    this.codec,
+    ActionContract? contract,
+    this.variants,
+  }) : actionContract = contract,
+       callContract = null,
+       minItems = null;
+
+  /// Creates the description for a call/value property.
+  const A2uiGenProp.call({
+    this.validate,
+    this.codec,
+    CallContract? contract,
+    this.variants,
+  }) : actionContract = null,
+       callContract = contract,
+       minItems = null;
+
+  /// Creates the description for a single-child property.
+  const A2uiGenProp.child({this.validate, this.codec})
+    : actionContract = null,
+      callContract = null,
+      variants = null,
+      minItems = null;
+
+  /// Creates the description for a child-list property.
+  const A2uiGenProp.children({this.validate, this.codec, this.minItems})
+    : actionContract = null,
+      callContract = null,
+      variants = null;
 
   /// Dart-only switch for whether `CodeEmitter` emits this field's decoder
   /// `assert` checks; `null` (default) **inherits the component's**
   /// [`@A2uiGenComponent.validate`](#A2uiGenComponent).
   final bool? validate;
 
-  /// The action-role carrier, or null when this property is not an action.
-  final A2uiAction? action;
-
-  /// The call-role carrier, or null when this property is not a call.
-  final A2uiCall? call;
-
-  /// The writable-role carrier, or null when this property is not writable.
-  final A2uiWritable? writable;
-
-  /// The single-child-role carrier, or null when this property is not a child.
-  final A2uiChild? child;
-
-  /// The child-list-role carrier, or null when this property is not a child list.
-  final A2uiChildList? children;
-
   /// The codec for this property (D9 level 4). When set, it overrides any
   /// catalog/props-class/global codec for the property's type. `null` (default)
   /// means resolve the codec by type from the enclosing registration levels.
   final A2uiCodec<Object?>? codec;
+
+  /// The action-kind axis for an action property.
+  final ActionContract? actionContract;
+
+  /// The value-form axis for a call property.
+  final CallContract? callContract;
+
+  /// Schema alternatives for action/call properties.
+  ///
+  /// `null` means use the normal schema for that role. A non-empty list means
+  /// emit a JSON Schema `oneOf` over those alternatives. An empty list is a
+  /// generation error.
+  final List<A2uiSchema>? variants;
+
+  /// Child-list minimum item count, or null when unconstrained.
+  final int? minItems;
+}
+
+/// An immutable, const-constructible JSON Schema node.
+///
+/// Use typed constructors for common A2UI schema references and function-call
+/// branches, [A2uiSchema.raw] for an arbitrary JSON Schema map, and composition
+/// constructors like [A2uiSchema.oneOf] to combine alternatives.
+sealed class A2uiSchema {
+  const A2uiSchema();
+
+  /// A schema reference node pointing at [ref].
+  const factory A2uiSchema.ref(A2uiGenRef ref) = A2uiRefSchema;
+
+  /// A function-call branch described by [spec].
+  const factory A2uiSchema.functionCall(FunctionSpec spec) =
+      A2uiFunctionCallSchema;
+
+  /// An arbitrary JSON Schema map preserved verbatim.
+  const factory A2uiSchema.raw(Map<String, Object?> map) = A2uiRawSchema;
+
+  /// A composition that accepts any of [alternatives].
+  const factory A2uiSchema.oneOf(List<A2uiSchema> alternatives) =
+      A2uiOneOfSchema;
+
+  /// A composition that requires all of [alternatives].
+  const factory A2uiSchema.allOf(List<A2uiSchema> alternatives) =
+      A2uiAllOfSchema;
+
+  /// A composition that accepts any of [alternatives] (JSON Schema `anyOf`).
+  const factory A2uiSchema.anyOf(List<A2uiSchema> alternatives) =
+      A2uiAnyOfSchema;
+
+  /// Reconstructs a schema node from a JSON-encoded schema [json] string.
+  ///
+  /// The decoded value must be a JSON object (a map). The resulting node
+  /// preserves the map verbatim and round-trips through [toJson].
+  factory A2uiSchema.fromJson(String json) {
+    final Object? decoded = jsonDecode(json);
+    if (decoded is! Map) {
+      throw ArgumentError.value(
+        json,
+        'json',
+        'A2uiSchema.fromJson expects a JSON object.',
+      );
+    }
+    return A2uiSchema.raw(_deepCastMap(decoded));
+  }
+
+  /// Serializes this schema node to a JSON Schema map.
+  Map<String, Object?> toJson();
+
+  static Map<String, Object?> _deepCastMap(Map<Object?, Object?> value) {
+    return <String, Object?>{
+      for (final MapEntry<Object?, Object?> entry in value.entries)
+        '${entry.key}': _deepCastValue(entry.value),
+    };
+  }
+
+  static Object? _deepCastValue(Object? value) {
+    if (value is Map) {
+      return _deepCastMap(value.cast<Object?, Object?>());
+    }
+    if (value is List) {
+      return <Object?>[for (final Object? item in value) _deepCastValue(item)];
+    }
+    return value;
+  }
+}
+
+/// A schema node that references a known A2UI `$ref`.
+final class A2uiRefSchema extends A2uiSchema {
+  /// Creates a ref node for [ref].
+  const A2uiRefSchema(this.ref);
+
+  /// The referenced A2UI schema definition.
+  final A2uiGenRef ref;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{r'$ref': ref.ref};
+}
+
+/// A schema node representing a function-call branch for [spec].
+final class A2uiFunctionCallSchema extends A2uiSchema {
+  /// Creates a function-call node for [spec].
+  const A2uiFunctionCallSchema(this.spec);
+
+  /// The function specification this branch calls.
+  final FunctionSpec spec;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'object',
+    'properties': <String, Object?>{
+      r'$call': <String, Object?>{'const': spec.name},
+      'args': spec.argumentSchemaMap,
+    },
+    'required': <Object?>[r'$call', 'args'],
+    'additionalProperties': false,
+  };
+}
+
+/// A raw JSON Schema map preserved verbatim.
+final class A2uiRawSchema extends A2uiSchema {
+  /// Creates a raw schema node wrapping [map].
+  const A2uiRawSchema(this.map);
+
+  /// The underlying JSON Schema map.
+  final Map<String, Object?> map;
+
+  @override
+  Map<String, Object?> toJson() => map;
+}
+
+/// A JSON Schema `oneOf` composition.
+final class A2uiOneOfSchema extends A2uiSchema {
+  /// Creates a `oneOf` composition over [alternatives].
+  const A2uiOneOfSchema(this.alternatives);
+
+  /// The alternative schemas.
+  final List<A2uiSchema> alternatives;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'oneOf': <Object?>[
+      for (final A2uiSchema alternative in alternatives) alternative.toJson(),
+    ],
+  };
+}
+
+/// A JSON Schema `allOf` composition.
+final class A2uiAllOfSchema extends A2uiSchema {
+  /// Creates an `allOf` composition over [alternatives].
+  const A2uiAllOfSchema(this.alternatives);
+
+  /// The composed schemas.
+  final List<A2uiSchema> alternatives;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'allOf': <Object?>[
+      for (final A2uiSchema alternative in alternatives) alternative.toJson(),
+    ],
+  };
+}
+
+/// A JSON Schema `anyOf` composition.
+final class A2uiAnyOfSchema extends A2uiSchema {
+  /// Creates an `anyOf` composition over [alternatives].
+  const A2uiAnyOfSchema(this.alternatives);
+
+  /// The alternative schemas.
+  final List<A2uiSchema> alternatives;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'anyOf': <Object?>[
+      for (final A2uiSchema alternative in alternatives) alternative.toJson(),
+    ],
+  };
 }
 
 /// The const data carrier the generated component base declares as a

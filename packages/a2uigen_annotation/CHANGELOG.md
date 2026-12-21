@@ -2,6 +2,48 @@
 
 All notable changes to `a2uigen_annotation` are documented here.
 
+## 0.5.0
+
+### Added
+- `A2uiWritable<T>`: a generic runtime binding type that declares writable intent
+  by parameter type (replacing the zero-argument `A2uiWritable()` carrier).
+  Exposes `value`, `canWrite`, and `write(...)` (non-silent: returns `false`
+  when the binding is read-only).
+- `A2uiSchema`: an immutable, const-constructible JSON Schema node type with
+  `ref`, `functionCall`, `raw`, `oneOf`, `allOf`, and `anyOf` constructors.
+- `A2uiGenProp` role-specific named constructors: `.action`, `.call`, `.child`,
+  and `.children`, alongside the general constructor. `variants` carries schema
+  alternatives; `minItems` applies to child lists.
+- `A2uiGenComponent` and `A2uiGenFunction` now carry `traits` and `codecs`.
+- `ComponentSpec` and `FunctionSpec` const carriers for typed catalog
+  registration.
+
+### Changed
+- Annotation surface moved to the class-container + named-method model:
+  components and functions are annotated implementation classes whose named
+  `build({...})` / `call({...})` parameters are the contract.
+- `A2uiGenProp` no longer carries `required`, `writable`, `calls`, or a raw
+  `oneOf`: requiredness comes from Dart's `required`, writability from
+  `A2uiWritable<T>`, and the call whitelist from `variants`.
+- Codec resolution unwraps `A2uiWritable<T>` first; codec generic compatibility
+  is checked via analyzer types rather than type-name strings.
+- `A2uiGenProp.variants == null` means use the normal schema for that role; a
+  non-empty list emits a JSON Schema `oneOf`; an empty list is a generation
+  error.
+
+### Removed
+- Top-level Props/Args carrier classes as the component/function contract
+  anchor (nested `@A2uiGenProps` models remain for reusable nested value
+  models).
+- `A2uiGenProp.required`, `.writable`, `.calls`, and direct `.oneOf`.
+
+### Migration
+- Move property declarations onto named parameters of `build` / `call`.
+- Replace `@A2uiGenProp(writable: A2uiWritable())` with an `A2uiWritable<T>`
+  parameter type.
+- Express call whitelists as `A2uiSchema.functionCall(spec)` nodes in
+  `variants`.
+
 ## 0.4.0
 
 ### Changed

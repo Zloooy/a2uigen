@@ -1,6 +1,6 @@
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
-import 'package:a2ui_core/a2ui_core.dart';
 import 'package:json_schema_builder/json_schema_builder.dart';
+import 'package:a2ui_core/a2ui_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 part 'alert_function.a2ui.g.dart';
@@ -14,25 +14,14 @@ AlertDialogHandler? alertDialogHandler;
 /// [AlertFunction.call] calls through [alertDialogHandler] with.
 typedef AlertDialogHandler = void Function(String text);
 
-/// The `alert` function's arguments: the single source of truth for its
-/// contract, emitted as the `FunctionApi`'s `argumentSchema`.
-///
-/// An args class may not carry a `writable`/`child`/`childList`/`action` field:
-/// a function decodes its arguments from a raw map.
-@A2uiGenProps()
-abstract class AlertArgs({
-  /// The text to show in the alert
-  @A2uiGenProp() @override required final String text,
-}) with _$AlertArgs;
-
-/// The `alert` function's implementation: shows [AlertArgs.text] in a modal
+/// The `alert` function's implementation: shows `text` in a modal
 /// Material [AlertDialog].
 ///
-/// The contract is generated from [AlertArgs]; the annotation marks this class
-/// for `a2uigen`, which emits the `$AlertFunction` base it extends.
-/// `requiresUserActivation` means it runs only from a user-triggered action, so
-/// a streamed surface cannot pop a modal on its own. The body returns nothing;
-/// failures to reach a `Navigator` are silent — see [alertDialogHandler].
+/// The annotation marks this class for `a2uigen`, which emits the `$AlertFunction`
+/// base it extends. `requiresUserActivation` means it runs only from a
+/// user-triggered action, so a streamed surface cannot pop a modal on its own.
+/// The body returns nothing; failures to reach a `Navigator` are silent — see
+/// [alertDialogHandler].
 @A2uiGenFunction(
   'alert',
   returnType: A2uiReturnType.void_,
@@ -50,7 +39,10 @@ class AlertFunction extends $AlertFunction {
   /// `@A2uiGenCatalog(functions: [AlertFunction.spec])` entry names this class.
   static const FunctionSpec spec = $AlertFunction.spec;
 
-  static void call(AlertArgs args, DataContext context) {
-    alertDialogHandler?.call(args.text);
+  static void call({
+    /// The text to show in the alert
+    required String text,
+  }) {
+    alertDialogHandler?.call(text);
   }
 }

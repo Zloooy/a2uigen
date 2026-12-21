@@ -44,9 +44,7 @@ class PropsGenerator {
         propsClasses[klass.name ?? ''] = klass;
       }
     }
-    // The `@A2uiGenComponent` implementation classes, in declaration order. A class
-    // whose static `build` method's props parameter does not name a declared
-    // `@A2uiGenProps` class is skipped here (not a new-mode component).
+    // The `@A2uiGenComponent` implementation classes, in declaration order.
     final List<InterfaceElement> componentClasses = <InterfaceElement>[];
     for (final InterfaceElement klass in library.classes) {
       if (!index.hasAnnotation(
@@ -56,8 +54,6 @@ class PropsGenerator {
       )) {
         continue;
       }
-      final String? propsName = LibraryIndex.buildPropsParameterName(klass);
-      if (propsName == null || !propsClasses.containsKey(propsName)) continue;
       componentClasses.add(klass);
     }
     final List<InterfaceElement> catalogDefinitions = library.classes
@@ -87,44 +83,15 @@ class PropsGenerator {
     final Map<String, PropsModel> models = <String, PropsModel>{};
     final List<PropsModel> componentModels = <PropsModel>[];
     for (final InterfaceElement componentClass in componentClasses) {
-      final String? propsName = LibraryIndex.buildPropsParameterName(
-        componentClass,
-      );
-      // Defensive: the index loop above only keeps classes whose props parameter
-      // names a declared `@A2uiGenProps` class.
-      if (propsName == null || !propsClasses.containsKey(propsName)) {
-        throw InvalidGenerationSourceError(
-          'The @A2uiGenComponent class "${componentClass.name}" takes a props '
-          'type named "$propsName", which the library declares no @A2uiGenProps '
-          'class for.',
-          element: componentClass,
-        );
-      }
       final PropsModel model = reader.readProps(componentClass);
       models[componentClass.name ?? ''] = model;
       componentModels.add(model);
     }
 
-    // 3. Read every `@A2uiGenFunction` implementation class paired with its args
-    //    class, in class declaration order.
+    // 3. Read every `@A2uiGenFunction` implementation class, in class declaration order.
     final Map<String, FunctionModel> functionModels = <String, FunctionModel>{};
     final List<FunctionModel> functionModelList = <FunctionModel>[];
     for (final InterfaceElement functionClass in functionClasses) {
-      final String? argsName = LibraryIndex.callArgsParameterName(
-        functionClass,
-      );
-      final InterfaceElement? argsClass = argsName == null
-          ? null
-          : (propsClasses[argsName] ??
-                index.resolveImportedProps(annotations, library, argsName));
-      if (argsClass == null) {
-        throw InvalidGenerationSourceError(
-          'The @A2uiGenFunction class "${functionClass.name}" takes the args '
-          'class "${index.callArgsParameterNameForError(functionClass)}", which the '
-          'library declares no @A2uiGenProps class for.',
-          element: functionClass,
-        );
-      }
       final FunctionModel model = reader.readFunction(functionClass);
       functionModels[functionClass.name ?? ''] = model;
       functionModelList.add(model);

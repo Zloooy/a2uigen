@@ -18,7 +18,7 @@
 ///
 /// ## Rewriting
 ///
-/// `A2UIGEN_UPDATE_GOLDENS=1 flutter test test/catalog_json_golden_test.dart`
+/// `A2UIGEN_UPDATE_GOLDENS=1 dart test test/catalog_json_golden_test.dart`
 /// re-captures the document from the current exporter.
 library;
 
@@ -27,13 +27,13 @@ import 'dart:io' as io;
 
 import 'package:a2ui_core/a2ui_core.dart' as core;
 import 'package:a2uigen/src/catalog_json_export.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/golden_files.dart';
 
 /// The example package directory, relative to the a2uigen package root (the
-/// `flutter test` cwd).
+/// `dart test` cwd).
 const String kExampleProject = 'example';
 
 /// The golden (relative to `test/goldens/`) holding the exported document.
@@ -181,7 +181,7 @@ void main() {
           isTrue,
           reason:
               'missing ${p.join('test', 'goldens', 'catalogs')}: capture the '
-              'goldens with $kUpdateGoldensVar=1 flutter test '
+              'goldens with $kUpdateGoldensVar=1 dart test '
               'test/catalog_json_golden_test.dart',
         );
         final Set<String> onDisk = dir

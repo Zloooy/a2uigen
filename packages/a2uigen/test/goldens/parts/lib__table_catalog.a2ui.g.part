@@ -54,17 +54,17 @@ Properties:
 Component: CheckBox
 Properties:
 - label (required, string): The text shown beside the box
-- value (optional, boolean, writable): The data path the box reads and writes
+- value (required, boolean, writable): The data path the box reads and writes
 
 Component: TextField
 Properties:
 - label (required, string): The text shown above the field
-- value (optional, string, writable): The data path the field reads and writes
+- value (required, string, writable): The data path the field reads and writes
 
 Component: DurationPicker
 Properties:
 - label (required, string): The text shown above the field
-- value (optional, integer, writable): The data path holding a duration in whole minutes
+- value (required, integer, writable): The data path holding a duration in whole minutes
 
 Function: alert
 Description: Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button's onPress. This function has no return value.

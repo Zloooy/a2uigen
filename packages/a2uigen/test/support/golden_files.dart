@@ -25,7 +25,7 @@ library;
 
 import 'dart:io' as io;
 
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
 /// The environment variable that switches the golden gates to capture mode.
@@ -33,13 +33,13 @@ const String kUpdateGoldensVar = 'A2UIGEN_UPDATE_GOLDENS';
 
 /// The `--dart-define` spelling of the same switch.
 ///
-/// `flutter test` forwards `--dart-define` into the test isolate but not the
+/// `dart test` forwards `--dart-define` into the test isolate but not the
 /// process environment, so this is the fallback for a runner that cannot set
 /// the environment variable:
-/// `flutter test test/part_golden_test.dart --dart-define=A2UIGEN_UPDATE_GOLDENS=1`.
+/// `dart test test/part_golden_test.dart --dart-define=A2UIGEN_UPDATE_GOLDENS=1`.
 const String kUpdateGoldensDefine = String.fromEnvironment(kUpdateGoldensVar);
 
-/// This package's root directory: `flutter test` runs with the package
+/// This package's root directory: `dart test` runs with the package
 /// directory as the process cwd.
 String packageRoot() => io.Directory.current.absolute.path;
 
@@ -110,7 +110,7 @@ void expectGolden({
     fail(
       'no golden for $label at $goldenRelative. Capture the current generator '
       'output with:\n'
-      '    $kUpdateGoldensVar=1 flutter test $suite',
+      '    $kUpdateGoldensVar=1 dart test $suite',
     );
   }
   final String expected = goldenTextFor(generated);
@@ -207,7 +207,7 @@ String diffReport(
   }
   buffer.writeln(
     'Re-capture the goldens only when the difference is intended:\n'
-    '    $kUpdateGoldensVar=1 flutter test $suite',
+    '    $kUpdateGoldensVar=1 dart test $suite',
   );
   final String report = buffer.toString();
   return report.endsWith('\n') ? report : '$report\n';

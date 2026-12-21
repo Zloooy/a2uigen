@@ -83,8 +83,8 @@ void main() {
       expect(carried.oneOf!.single, same(A2uiGenRef.functionCall));
     });
 
-    test('A2uiWritable and A2uiChild are dataless carriers', () {
-      expect(const A2uiWritable(), isA<A2uiWritable>());
+    test('A2uiWritable and A2uiChild are const carriers', () {
+      expect(const A2uiWritable<int>(value: 1), isA<A2uiWritable<int>>());
       expect(const A2uiChild(), isA<A2uiChild>());
     });
 
@@ -93,18 +93,23 @@ void main() {
       expect(const A2uiChildList(minItems: 2).minItems, 2);
     });
 
-    test('each carrier is const-evaluable in an @A2uiGenProp position', () {
-      const A2uiGenProp fromAction = A2uiGenProp(action: A2uiAction());
-      const A2uiGenProp fromCall = A2uiGenProp(call: A2uiCall());
-      const A2uiGenProp fromWritable = A2uiGenProp(writable: A2uiWritable());
-      const A2uiGenProp fromChild = A2uiGenProp(child: A2uiChild());
-      const A2uiGenProp fromChildren = A2uiGenProp(children: A2uiChildList());
-      expect(fromAction.action, isA<A2uiAction>());
-      expect(fromCall.call, isA<A2uiCall>());
-      expect(fromWritable.writable, isA<A2uiWritable>());
-      expect(fromChild.child, isA<A2uiChild>());
-      expect(fromChildren.children, isA<A2uiChildList>());
-    });
+    test(
+      'each role is const-evaluable through its @A2uiGenProp constructor',
+      () {
+        const A2uiGenProp fromAction = A2uiGenProp.action(
+          contract: ActionContract.any,
+        );
+        const A2uiGenProp fromCall = A2uiGenProp.call(
+          contract: CallContract.dynamicValue,
+        );
+        const A2uiGenProp fromChild = A2uiGenProp.child();
+        const A2uiGenProp fromChildren = A2uiGenProp.children(minItems: 2);
+        expect(fromAction.actionContract, same(ActionContract.any));
+        expect(fromCall.callContract, same(CallContract.dynamicValue));
+        expect(fromChild.minItems, isNull);
+        expect(fromChildren.minItems, 2);
+      },
+    );
   });
 
   group('carrier contracts are the axes the reader folds', () {
@@ -237,110 +242,77 @@ void main() {
     );
   });
 
-  group('@A2uiGenProp keeps flat metadata beside one nested carrier', () {
+  group('@A2uiGenProp keeps flat metadata beside one role constructor', () {
     test('an empty prop leaves every field null', () {
       const A2uiGenProp annotation = A2uiGenProp();
-      expect(annotation.required, isNull);
       expect(annotation.validate, isNull);
-      expect(annotation.action, isNull);
-      expect(annotation.call, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.child, isNull);
-      expect(annotation.children, isNull);
       expect(annotation.codec, isNull);
+      expect(annotation.actionContract, isNull);
+      expect(annotation.callContract, isNull);
+      expect(annotation.variants, isNull);
+      expect(annotation.minItems, isNull);
     });
 
-    test('a prop carries required/validate and no role carrier', () {
-      const annotation = A2uiGenProp(required: true, validate: false);
-      expect(annotation.required, isTrue);
+    test('a prop carries validate and no role axis', () {
+      const annotation = A2uiGenProp(validate: false);
       expect(annotation.validate, isFalse);
-      expect(annotation.action, isNull);
-      expect(annotation.call, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.child, isNull);
-      expect(annotation.children, isNull);
-      expect(annotation.codec, isNull);
+      expect(annotation.actionContract, isNull);
+      expect(annotation.callContract, isNull);
+      expect(annotation.variants, isNull);
+      expect(annotation.minItems, isNull);
     });
 
-    test('an action prop keeps its role carrier', () {
-      const A2uiAction carrier = A2uiAction(
+    test('an action prop keeps its contract and variants', () {
+      const variants = <A2uiSchema>[
+        A2uiSchema.ref(A2uiGenRef.dataBinding),
+        A2uiSchema.functionCall(alertSpec),
+      ];
+      const annotation = A2uiGenProp.action(
         contract: ActionContract.any,
-        oneOf: [A2uiGenRef.dataBinding, A2uiGenRef.functionCall],
+        variants: variants,
       );
-      const annotation = A2uiGenProp(required: true, action: carrier);
-      expect(annotation.action, same(carrier));
-      expect(annotation.action!.oneOf, hasLength(2));
-      expect(annotation.call, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.child, isNull);
-      expect(annotation.children, isNull);
+      expect(annotation.actionContract, same(ActionContract.any));
+      expect(annotation.variants, hasLength(2));
+      expect(annotation.variants, same(variants));
+      expect(annotation.callContract, isNull);
+      expect(annotation.minItems, isNull);
     });
 
-    test('a call prop keeps its role carrier', () {
-      const A2uiCall carrier = A2uiCall(
-        calls: [alertSpec],
-        contract: CallContract.dynamicValue,
-      );
-      const annotation = A2uiGenProp(call: carrier);
-      expect(annotation.call, same(carrier));
-      expect(annotation.call!.calls!.single, same(alertSpec));
-      expect(annotation.action, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.child, isNull);
-      expect(annotation.children, isNull);
+    test('a call prop keeps its contract', () {
+      const annotation = A2uiGenProp.call(contract: CallContract.dynamicValue);
+      expect(annotation.callContract, same(CallContract.dynamicValue));
+      expect(annotation.actionContract, isNull);
+      expect(annotation.variants, isNull);
     });
 
-    test('a writable prop keeps its role carrier', () {
-      const A2uiWritable carrier = A2uiWritable();
-      const annotation = A2uiGenProp(writable: carrier);
-      expect(annotation.writable, same(carrier));
-      expect(annotation.action, isNull);
-      expect(annotation.call, isNull);
-      expect(annotation.child, isNull);
-      expect(annotation.children, isNull);
+    test('a child prop carries no role axis', () {
+      const annotation = A2uiGenProp.child(validate: true);
+      expect(annotation.validate, isTrue);
+      expect(annotation.actionContract, isNull);
+      expect(annotation.callContract, isNull);
+      expect(annotation.minItems, isNull);
     });
 
-    test('a child prop keeps its role carrier', () {
-      const A2uiChild carrier = A2uiChild();
-      const annotation = A2uiGenProp(required: true, child: carrier);
-      expect(annotation.child, same(carrier));
-      expect(annotation.action, isNull);
-      expect(annotation.call, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.children, isNull);
-    });
-
-    test('a children prop keeps its carrier', () {
-      const A2uiChildList carrier = A2uiChildList(minItems: 2);
-      const annotation = A2uiGenProp(children: carrier);
-      expect(annotation.children, same(carrier));
-      expect(annotation.children!.minItems, 2);
-      expect(annotation.action, isNull);
-      expect(annotation.call, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.child, isNull);
+    test('a children prop keeps its minItems', () {
+      const annotation = A2uiGenProp.children(minItems: 2);
+      expect(annotation.minItems, 2);
+      expect(annotation.actionContract, isNull);
+      expect(annotation.callContract, isNull);
     });
 
     test('a prop carries its codec const-ly beside metadata (S1.2, D9)', () {
       const A2uiGenProp annotation = A2uiGenProp(codec: stringCodec);
       expect(annotation.codec, same(stringCodec));
-      expect(annotation.action, isNull);
-      expect(annotation.call, isNull);
-      expect(annotation.writable, isNull);
-      expect(annotation.child, isNull);
-      expect(annotation.children, isNull);
+      expect(annotation.actionContract, isNull);
+      expect(annotation.callContract, isNull);
     });
 
     test(
-      'a prop carries its codec beside a role carrier (S1.2, D9 level 4)',
+      'a prop carries its codec beside a role constructor (S1.2, D9 level 4)',
       () {
-        const A2uiWritable carrier = A2uiWritable();
-        const A2uiGenProp annotation = A2uiGenProp(
-          writable: carrier,
-          codec: stringCodec,
-        );
-        expect(annotation.writable, same(carrier));
+        const A2uiGenProp annotation = A2uiGenProp.child(codec: stringCodec);
         expect(annotation.codec, same(stringCodec));
+        expect(annotation.validate, isNull);
       },
     );
   });

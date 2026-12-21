@@ -32,7 +32,7 @@
 ///
 /// ## Rewriting
 ///
-/// `A2UIGEN_UPDATE_GOLDENS=1 flutter test test/part_golden_test.dart`
+/// `A2UIGEN_UPDATE_GOLDENS=1 dart test test/part_golden_test.dart`
 /// rewrites all 14 goldens from the current generator output. A mismatch that
 /// is not an intended change is a generator bug: fix the generator, never a
 /// golden by hand.
@@ -42,14 +42,14 @@ import 'dart:io' as io;
 
 import 'package:a2uigen/src/props_generator.dart';
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/analyzer_harness.dart';
 import 'support/golden_files.dart';
 
 /// The example package directory, relative to the a2uigen package root (the
-/// `flutter test` cwd). The example is a resolved package of its own, with a
+/// `dart test` cwd). The example is a resolved package of its own, with a
 /// `.dart_tool/package_config.json` that maps `a2uigen_annotation` /
 /// `a2ui_core` / `a2ui_flutter` at their real roots.
 const String kExampleProject = 'example';
@@ -62,7 +62,7 @@ const String kPartGoldenSuite = 'test/part_golden_test.dart';
 
 /// The capture command, spelled once for every failure message in this suite.
 final String _captureCommand =
-    '$kUpdateGoldensVar=1 flutter test $kPartGoldenSuite';
+    '$kUpdateGoldensVar=1 dart test $kPartGoldenSuite';
 
 /// One pinned part: the example library whose `generateLibrary` output the
 /// golden holds.

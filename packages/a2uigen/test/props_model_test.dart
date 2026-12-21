@@ -5,7 +5,7 @@ library;
 
 import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/common_schema.dart' show ScalarType;
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 PropsModel tablePropsModel() {
   return PropsModel(

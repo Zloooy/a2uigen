@@ -75,6 +75,7 @@ class PropsClassEmitter {
     final componentClassNames = <String>[];
     for (final LoadedComponent component in catalog.components) {
       final AnalysedComponentApi? api = analysed.components[component.name];
+      final List<String> namedParams = <String>[];
       final String source = _emitComponentFile(
         componentName: component.name,
         schema: component.schema,
@@ -82,6 +83,7 @@ class PropsClassEmitter {
         enums: analysed.enums,
         objectModels: analysed.objectModels,
         coverage: coverage,
+        namedParams: namedParams,
       );
       files['${_snakeCase(component.name)}_props.dart'] = source;
 
@@ -89,9 +91,12 @@ class PropsClassEmitter {
       componentClassNames.add(componentClassName);
       final String scaffoldName =
           '${_snakeCase(component.name)}_component.dart';
+      final _Split split = _splitAllOf(component.schema);
       files[scaffoldName] = _componentScaffold(
         componentName: component.name,
         propsFile: '${_snakeCase(component.name)}_props.dart',
+        namedParams: namedParams,
+        traits: _traitsForSplit(split, component.schema),
       );
       scaffolds.add(scaffoldName);
     }
@@ -99,6 +104,7 @@ class PropsClassEmitter {
     final functionClassNames = <String>[];
     for (final LoadedFunction function in catalog.functions) {
       final AnalysedFunctionApi? api = analysed.functions[function.name];
+      final List<String> namedParams = <String>[];
       final String source = _emitFunctionArgsFile(
         functionName: function.name,
         schema: function.argumentSchema,
@@ -106,15 +112,23 @@ class PropsClassEmitter {
         enums: analysed.enums,
         objectModels: analysed.objectModels,
         coverage: coverage,
+        namedParams: namedParams,
       );
       files['${_snakeCase(function.name)}_args.dart'] = source;
+
+      final FunctionApi? fnApi = catalog.catalog.functions[function.name];
+      final String dartReturnType = _dartReturnTypeForApi(fnApi);
 
       final String fnClassName = '${_pascalCase(function.name)}Function';
       functionClassNames.add(fnClassName);
       final String scaffoldName = '${_snakeCase(function.name)}_function.dart';
+      final _Split fnSplit = _splitAllOf(function.argumentSchema);
       files[scaffoldName] = _functionScaffold(
         functionName: function.name,
         argsFile: '${_snakeCase(function.name)}_args.dart',
+        namedParams: namedParams,
+        dartReturnType: dartReturnType,
+        traits: _traitsForSplit(fnSplit, function.argumentSchema),
       );
       scaffolds.add(scaffoldName);
     }
@@ -170,8 +184,12 @@ class _NestedClass {
 }
 
 class _FieldEmission {
-  _FieldEmission(this.lines);
+  _FieldEmission(this.lines, {this.paramLine});
   final List<String> lines;
+
+  /// The named-parameter declaration for the new-style build/call method,
+  /// e.g. `required String name` or `@A2uiGenProp(...) Object? value = null`.
+  final String? paramLine;
 }
 
 class _Split {
@@ -191,6 +209,7 @@ String _emitComponentFile({
   required Map<String, EnumType> enums,
   required Map<String, AnalysedObjectModel> objectModels,
   PropsCoverageReport? coverage,
+  List<String>? namedParams,
 }) {
   final _Split split = _splitAllOf(schema);
   final Map<String, Object?> propsSchema = split.objectMember ?? schema;
@@ -213,7 +232,7 @@ String _emitComponentFile({
     lines.add('/// ${_escapeDoc(description)}');
   }
 
-  // D17: traits (kept allOf members + other trait keys) represented in annotation.
+  // D17: traits kept on props class for compatibility and also emitted on component/function annotation.
   final Map<String, Object?>? traits = _traitsForSplit(split, schema);
   final String traitsArg = traits == null
       ? ''
@@ -239,6 +258,9 @@ String _emitComponentFile({
       coverage: coverage,
     );
     lines.addAll(field.lines);
+    if (namedParams != null && field.paramLine != null) {
+      namedParams.add(field.paramLine!);
+    }
   }
 
   lines.add('}) with _\$$className;');
@@ -258,6 +280,7 @@ String _emitFunctionArgsFile({
   required Map<String, EnumType> enums,
   required Map<String, AnalysedObjectModel> objectModels,
   PropsCoverageReport? coverage,
+  List<String>? namedParams,
 }) {
   final _Split split = _splitAllOf(schema);
   final Map<String, Object?> propsSchema = split.objectMember ?? schema;
@@ -303,6 +326,9 @@ String _emitFunctionArgsFile({
       coverage: coverage,
     );
     lines.addAll(field.lines);
+    if (namedParams != null && field.paramLine != null) {
+      namedParams.add(field.paramLine!);
+    }
   }
 
   lines.add('}) with _\$$className;');
@@ -364,7 +390,23 @@ _FieldEmission _emitField({
   }
   sb.write(',');
   lines.add(sb.toString());
-  return _FieldEmission(lines);
+
+  // Named-param form for the new-style build/call method (Step 2).
+  final StringBuffer pb = StringBuffer();
+  if (decision.propAnnotation != null) {
+    pb.write('@A2uiGenProp(');
+    pb.write(decision.propAnnotation);
+    pb.write(') ');
+  }
+  if (required) pb.write('required ');
+  pb.write(decision.dartType);
+  pb.write(' ');
+  pb.write(name);
+  if (decision.defaultLiteral != null) {
+    pb.write(' = ');
+    pb.write(decision.defaultLiteral);
+  }
+  return _FieldEmission(lines, paramLine: pb.toString());
 }
 
 class _TypeDecision {
@@ -1078,18 +1120,36 @@ Map<String, Object?> _schemaFromDescriptor(PropertyDescriptor desc) {
 String _componentScaffold({
   required String componentName,
   required String propsFile,
+  List<String> namedParams = const <String>[],
+  Map<String, Object?>? traits,
 }) {
   final className = '${componentName}Component';
+  final String paramsBlock = <String>[
+    ...namedParams.map((String p) => '    $p,'),
+    '    required BuildContext context,',
+    '    required A2uiGenNode node,',
+  ].join('\n');
+  final String traitsArg = traits == null
+      ? ''
+      : ', traits: ${_dartLiteral(traits)}';
   return '''// GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint
 
+import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 part '${_snakeCase(componentName)}_component.a2ui.g.dart';
 
-@A2uiGenComponent('$componentName')
-class $className extends _\$$className {
-  // TODO: implement build
+@A2uiGenComponent('$componentName'$traitsArg)
+class $className extends \$$className {
+  const $className();
+
+  static const ComponentSpec spec = \$$className.spec;
+
+  static Widget build({
+$paramsBlock
+  }) =>
+      throw UnimplementedError();
 }
 ''';
 }
@@ -1097,18 +1157,38 @@ class $className extends _\$$className {
 String _functionScaffold({
   required String functionName,
   required String argsFile,
+  List<String> namedParams = const <String>[],
+  String dartReturnType = 'Object?',
+  Map<String, Object?>? traits,
 }) {
   final className = '${_pascalCase(functionName)}Function';
+  final String paramsBlock = <String>[
+    ...namedParams.map((String p) => '    $p,'),
+    '    required DataContext context,',
+  ].join('\n');
+  final String body = dartReturnType == 'void'
+      ? '{\n    throw UnimplementedError();\n  }'
+      : '=>\n      throw UnimplementedError();';
+  final String traitsArg = traits == null
+      ? ''
+      : ', traits: ${_dartLiteral(traits)}';
   return '''// GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint
 
+import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 part '${_snakeCase(functionName)}_function.a2ui.g.dart';
 
-@A2uiGenFunction('$functionName')
-class $className extends _\$$className {
-  // TODO: implement call
+@A2uiGenFunction('$functionName'$traitsArg)
+class $className extends \$$className {
+  const $className();
+
+  static const FunctionSpec spec = \$$className.spec;
+
+  static $dartReturnType call({
+$paramsBlock
+  }) $body
 }
 ''';
 }
@@ -1163,6 +1243,30 @@ String _catalogDefinitionFile({
   lines.add('}');
   lines.add('');
   return lines.join('\n');
+}
+
+String _dartReturnTypeForApi(FunctionApi? api) {
+  final A2uiReturnType? rt = api?.returnType;
+  if (rt == null) return 'void';
+  if (rt == A2uiReturnType.string) return 'String';
+  if (rt == A2uiReturnType.number) return 'num';
+  if (rt == A2uiReturnType.boolean) return 'bool';
+  if (rt == A2uiReturnType.array) return 'List<Object?>';
+  if (rt == A2uiReturnType.object) return 'Map<String, Object?>';
+  if (rt == A2uiReturnType.any) return 'Object?';
+  if (rt == A2uiReturnType.void_) return 'void';
+  // Fallback: use name.
+  return switch (rt.name) {
+    'string' => 'String',
+    'number' => 'num',
+    'integer' => 'int',
+    'boolean' => 'bool',
+    'array' => 'List<Object?>',
+    'object' => 'Map<String, Object?>',
+    'any' => 'Object?',
+    'void_' || 'void' => 'void',
+    _ => 'Object?',
+  };
 }
 
 String _catalogBaseName(LoadedCatalog loaded) {

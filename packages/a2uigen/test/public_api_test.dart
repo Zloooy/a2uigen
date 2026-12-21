@@ -6,7 +6,7 @@ import 'dart:io' as io;
 
 import 'package:a2uigen/a2uigen.dart' as api;
 import 'package:build/build.dart' show Builder, BuilderOptions;
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 /// The barrel's two allowed export directives, in order, normalised.
 const List<String> kAllowedExports = <String>[

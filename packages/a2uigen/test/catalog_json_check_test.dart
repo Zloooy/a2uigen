@@ -34,7 +34,7 @@
 ///
 /// Run:
 /// ```
-/// cd packages/a2uigen && fvm flutter test test/catalog_json_check_test.dart
+/// cd packages/a2uigen && fvm dart test test/catalog_json_check_test.dart
 /// ```
 @Timeout(Duration(minutes: 8))
 library;
@@ -43,7 +43,7 @@ import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:a2uigen/src/catalog_json_export.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'catalog_export_fixture.dart';
 

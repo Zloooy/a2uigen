@@ -2,24 +2,15 @@
 /// into a [PropsModel] / [FunctionModel], classified by *Dart type*, not schema
 /// heuristics.
 ///
-/// The unified annotated implementation class is the reader's anchor: the
-/// `@A2uiGenComponent` class declares its business logic as a **static** `build`
-/// method and the `@A2uiGenFunction` class as a **static** `call` method, each
-/// extending the generated `$`-base. The reader locates that method, validates
-/// it, and reads the props/args class off the method parameter's *declared
-/// type* — never a name derived from a class name by suffix arithmetic.
+/// Step 2 (named-parameter API): the annotated class is the anchor. The
+/// `@A2uiGenComponent` class declares a static `build` method whose named
+/// parameters are the A2UI props plus any injected framework services
+/// (`BuildContext`, `A2uiGenNode`). The `@A2uiGenFunction` class declares a static
+/// `call` method whose named parameters are the A2UI args plus any injected
+/// `DataContext`. There is no top-level Props/Args class parameter.
 ///
-/// The props class is the single source of truth for the schema: the reader
-/// resolves its **primary constructor** through the element model. Unknown field
-/// types, a child field beside `allowedChildren: []`, and method-arity
-/// mismatches fail the build with an [InvalidGenerationSourceError].
-///
-/// Annotations are matched *structurally*, by declared class name, and the
-/// child/action ref types are recognized by name (`A2uiGenNodeRef`, `A2uiActionRef`).
-///
-/// This file is the facade; the jobs live in `props_model.dart`,
-/// `annotation_reader.dart`, `const_eval.dart`, `prop_classifier.dart`, and
-/// `prop_validator.dart`.
+/// Nested `@A2uiGenProps()` classes are still read (for nested object fields)
+/// through their primary constructor.
 library;
 
 import 'package:analyzer/dart/ast/ast.dart';
@@ -37,39 +28,20 @@ import 'prop_classifier.dart';
 import 'prop_validator.dart';
 import 'props_model.dart';
 
-/// Resolves `@A2uiGenProps()` classes into [PropsModel]s through the element model.
+/// Resolves `@A2uiGenComponent` / `@A2uiGenFunction` classes into models.
 class PropsReader {
   /// Creates a reader.
   PropsReader() {
     _classifier.onReadNested = (InterfaceElement nested) =>
-        _read(nested, component: null, validate: false);
+        _readNestedProps(nested, component: null, validate: false);
   }
 
-  /// Parses annotated declarations for the AST fallback: the route taken when an
-  /// annotation's constant cannot be computed.
   final ElementReader _reader = ElementReader();
-
-  /// Structural annotation matching (constant route, then declaration AST).
   late final AnnotationReader _annotations = AnnotationReader(_reader);
-
-  /// Field-kind decision, incl. the enum-class contract.
   late final PropClassifier _classifier = PropClassifier(_reader, _annotations);
-
-  /// Builder / function-signature / child consistency checks.
   final PropValidator _validator = PropValidator();
 
-  /// Resolves the `@A2uiGenComponent`-annotated implementation class
-  /// [componentClass] into a [PropsModel]. The class is the anchor: the reader
-  /// locates its **static** `build` method, validates the `$<Pascal>Component`
-  /// superclass, and reads the props class off the `build` method's
-  /// props-parameter *declared type*. A class with no `@A2uiGenComponent` is a
-  /// nested props class: read on its own, component-side checks skipped.
-  ///
-  /// Validation (each failure throws [InvalidGenerationSourceError]): the class
-  /// declares a static `build` method; extends the generated `$`-base; every
-  /// field's Dart type + annotation classifies; a child field beside an empty
-  /// `allowedChildren` is rejected; and the `build` arity matches the model
-  /// (three for a leaf, four for a child-bearing component).
+  /// Resolves an `@A2uiGenComponent`-annotated class into a [PropsModel].
   PropsModel readProps(InterfaceElement componentClass) {
     try {
       return _readProps(componentClass);
@@ -79,19 +51,6 @@ class PropsReader {
   }
 
   PropsModel _readProps(InterfaceElement componentClass) {
-    // Recognition is a canonical-URI checker call. The foreign /
-    // genuinely-unresolved gate runs here, before the component / nested
-    // decision, so an element carrying a same-named annotation from a foreign
-    // library fails the build naming both URIs rather than being silently
-    // skipped. The gate is keyed on the element model only and is silent for a
-    // stand-in library (the analyzer's `synthetic:` scheme, or a temp-path test
-    // harness): the fixtures declare the annotation shapes beside the host, so
-    // no URI can confirm the annotation package there and the checkers / AST
-    // routes own the element. An annotation class that does not resolve at all
-    // is likewise not a trigger here — reported by
-    // [AnnotationReader.readComponentAnnotation] /
-    // [AnnotationReader.readFunctionAnnotation] once the element is on the
-    // component / function route.
     if (_annotations.hasResolvableForeignA2uiAnnotation(componentClass)) {
       rejectForeignA2uiAnnotations(componentClass);
     }
@@ -100,15 +59,15 @@ class PropsReader {
       'A2uiGenComponent',
     );
     if (!isComponent) {
-      // The nested route: a props class with no @A2uiGenComponent of its own. No
-      // build method, no superclass convention, no allowedChildren of its own.
-      return _read(
+      // Nested @A2uiGenProps class route.
+      return _readNestedProps(
         componentClass,
         component: null,
         checkChildren: false,
         validate: false,
       );
     }
+
     final String className = componentClass.name ?? '';
     final ComponentAnnotation component = _annotations.readComponentAnnotation(
       componentClass,
@@ -119,36 +78,96 @@ class PropsReader {
       componentClass,
       PropValidator.buildMethodName,
     );
-    final InterfaceElement propsClass = propsClassOfBuildParameter(
-      component,
-      componentClass,
-      builder,
+
+    _annotations.library = componentClass.library;
+    _classifier.library = componentClass.library;
+
+    final _ParamSplit split = _splitParams(
+      owner: componentClass,
+      method: builder,
+      methodName: PropValidator.buildMethodName,
+      kind: _OwnerKind.component,
     );
-    // The child-vs-allowedChildren check runs only for a component.
-    return _read(
-      propsClass,
-      component: component,
-      checkChildren: true,
-      validate: component.validate,
+
+    // Read prop fields from non-service named params.
+    final List<PropFieldEntry> fields = <PropFieldEntry>[];
+    for (final FormalParameterElement parameter in split.propParams) {
+      fields.add(
+        _classifier.readField(
+          componentClass,
+          parameter,
+          componentValidate: component.validate,
+          dartDefault: _dartDefaultOf(parameter),
+        ),
+      );
+    }
+
+    final List<String>? allowedChildren = component.allowedChildren;
+    final bool allowAnyChild = component.allowAnyChild;
+    _validator.checkChildConsistency(
+      componentClass,
+      className,
+      fields,
+      allowedChildren,
+      allowAnyChild: allowAnyChild,
+      componentClassName: className,
+    );
+
+    final List<CodecRef> codecs = _annotations.readCodecsList(
+      componentClass,
+      'A2uiGenComponent',
+      className: className,
+    );
+    final Map<String, Object?>? traits = _readTraits(
+      componentClass,
+      annotationName: 'A2uiGenComponent',
+      fieldName: 'traits',
+    );
+    // D9: no duplicate codecs at one level.
+    CodecRegistry.validateNoDuplicateCodecs(
+      codecs: codecs,
+      levelName: '@A2uiGenComponent',
+      ownerName: className,
+      element: componentClass,
+    );
+    final CodecRegistry registry = CodecRegistry.shipped();
+    for (final PropFieldEntry field in fields) {
+      final String typeKey = CodecRegistry.typeKeyOfField(field);
+      final ResolvedCodec resolved = registry.resolveFieldByTypeKey(
+        field: field,
+        typeKey: typeKey,
+        listElementTypeKey: CodecRegistry.listElementTypeKeyOf(typeKey),
+        propsClassName: className,
+        element: componentClass,
+        catalogCodecs: const <CodecRef>[],
+        propsCodecs: codecs,
+      );
+      if (resolved.kind == ResolvedCodecKind.provided &&
+          resolved.codec != null) {
+        field.resolvedCodec = resolved.codec;
+      }
+    }
+
+    return PropsModel(
+      componentName: component.name ?? '',
+      propsClassName: className,
       componentClassName: className,
       componentBaseName: baseName,
-      builder: builder,
+      builderName: PropValidator.buildMethodName,
+      fields: fields,
+      description: component.description,
+      allowedParents: component.allowedParents,
+      allowedChildren: allowedChildren,
+      allowAnyChild: allowAnyChild,
+      validate: component.validate,
+      codecs: codecs,
+      traits: traits,
+      serviceParams: split.services,
+      directParams: true,
     );
   }
 
-  /// Resolves the `@A2uiGenFunction`-annotated implementation class [functionClass]
-  /// into a [FunctionModel]. The mirror of [readProps]: locates the static `call`
-  /// method, validates the `$<Pascal>Function` superclass, and reads the args
-  /// class off the first-parameter *declared type*. The args class is read through
-  /// the *same* classifier as a component's props; the child-vs-`allowedChildren`
-  /// check is skipped.
-  ///
-  /// Validation (each failure throws [InvalidGenerationSourceError]): the class
-  /// declares a static `call` method; extends the generated `$`-base; the `call`
-  /// method takes exactly two positional parameters; param 0's declared interface
-  /// type is an `@A2uiGenProps()` class; param 1 is named `DataContext` by declared
-  /// type name; and the return type is leniently assignable to the annotation's
-  /// `returnType` (or inferred from the method's Dart signature when omitted).
+  /// Resolves an `@A2uiGenFunction`-annotated class into a [FunctionModel].
   FunctionModel readFunction(InterfaceElement functionClass) {
     try {
       return _readFunction(functionClass);
@@ -168,40 +187,63 @@ class PropsReader {
       functionClass,
       PropValidator.callMethodName,
     );
-    final InterfaceElement argsClass = argsClassOfCallParameter(
-      functionClass,
-      body,
+
+    _annotations.library = functionClass.library;
+    _classifier.library = functionClass.library;
+
+    final _ParamSplit split = _splitParams(
+      owner: functionClass,
+      method: body,
+      methodName: PropValidator.callMethodName,
+      kind: _OwnerKind.function,
     );
-    // Whether the method's Dart return type is `void` — read before signature
-    // validation. The generated `execute` forwards a void body as a statement.
+
     final bool bodyReturnsVoid = body.type.returnType is VoidType;
-    // The Dart spelling of the declared return type — the emitter's void-vs-value
-    // split reads it off the model beside the bool.
     final String bodyReturnType = body.type.returnType.getDisplayString();
-    // The spelled `@A2uiGenFunction(returnType:)`, or the type inferred from the
-    // method's Dart signature when omitted.
     final A2uiReturnType? declared = function.returnType;
     final A2uiReturnType returnType =
         declared ?? _validator.inferReturnType(body.type.returnType);
-    final List<PropFieldEntry> fields = _readArgsFields(argsClass);
-    _validator.validateFunctionSignature(body, argsClass, declared);
-    final String argsName = argsClass.name ?? '';
-    final List<CodecRef> codecs = _annotations.readCodecsList(
-      argsClass,
-      'A2uiGenProps',
-      className: argsName,
+
+    final List<PropFieldEntry> fields = <PropFieldEntry>[];
+    for (final FormalParameterElement parameter in split.propParams) {
+      fields.add(
+        _classifier.readField(
+          functionClass,
+          parameter,
+          componentValidate: null,
+          dartDefault: _dartDefaultOf(parameter),
+        ),
+      );
+    }
+
+    // Validate return type (keeps existing check behavior).
+    _validator.validateFunctionReturn(
+      body,
+      className,
+      body.type.returnType,
+      declared,
     );
-    // D9: two codecs for the same type inside one level are a build error.
+
+    final List<CodecRef> codecs = _annotations.readCodecsList(
+      functionClass,
+      'A2uiGenFunction',
+      className: className,
+    );
     CodecRegistry.validateNoDuplicateCodecs(
       codecs: codecs,
-      levelName: '@A2uiGenProps',
-      ownerName: argsName,
-      element: argsClass,
+      levelName: '@A2uiGenFunction',
+      ownerName: className,
+      element: functionClass,
     );
-    final Map<String, Object?>? traits = _readPropsTraits(argsClass);
+    final Map<String, Object?>? traits = _readTraits(
+      functionClass,
+      annotationName: 'A2uiGenFunction',
+      fieldName: 'traits',
+    );
+
     return FunctionModel(
       functionName: function.name ?? '',
-      argsClassName: argsName,
+      argsClassName: className,
       functionClassName: className,
       functionBaseName: baseName,
       bodyName: PropValidator.callMethodName,
@@ -216,122 +258,16 @@ class PropsReader {
       topAnyOf: null,
       traits: traits,
       codecs: codecs,
+      serviceParams: split.services,
+      directParams: true,
     );
   }
 
-  /// The args class [body]'s first positional parameter names: its declared
-  /// `DartType`'s element when that resolves to an `@A2uiGenProps()` class, the
-  /// declaration AST's `TypeAnnotation` lexeme resolved through the class's
-  /// library when the type is an error type. A parameter that names no
-  /// `@A2uiGenProps()` class fails the build naming the annotated class and the
-  /// parameter type.
-  InterfaceElement argsClassOfCallParameter(
-    InterfaceElement functionClass,
-    MethodElement body,
-  ) {
-    final List<FormalParameterElement> parameters = body.formalParameters;
-    if (parameters.isEmpty) {
-      throw InvalidGenerationSourceError(
-        'The @A2uiGenFunction class "${functionClass.name}" declares a call '
-        'method with no parameters; it must take the @A2uiGenProps args class as '
-        'its first positional parameter.',
-        element: body,
-      );
-    }
-    return _propsClassOfParameter(
-      functionClass,
-      parameters.first,
-      what: 'args',
-    );
-  }
+  // ---------------------------------------------------------------------------
+  // Nested @A2uiGenProps class reading (old shape, still used for nested types)
+  // ---------------------------------------------------------------------------
 
-  /// The props class [builder]'s third positional parameter names, read the same
-  /// way as [argsClassOfCallParameter] reads the args class.
-  InterfaceElement propsClassOfBuildParameter(
-    ComponentAnnotation component,
-    InterfaceElement componentClass,
-    MethodElement builder,
-  ) {
-    final List<FormalParameterElement> parameters = builder.formalParameters;
-    if (parameters.length < 3) {
-      // The arity failure is the validator's message (it names the class and the
-      // model's child mode); report it with a leaf-shaped probe model.
-      _validator.validateBuilderSignature(
-        builder,
-        PropsModel(
-          componentName: component.name ?? '',
-          propsClassName: '',
-          componentClassName: componentClass.name ?? '',
-          componentBaseName: '\$${componentClass.name ?? ''}',
-          builderName: PropValidator.buildMethodName,
-          fields: const <PropFieldEntry>[],
-          allowedChildren: const <String>[],
-        ),
-      );
-      throw InvalidGenerationSourceError(
-        'The @A2uiGenComponent class "${componentClass.name}" declares a build '
-        'method with no props parameter; it must take exactly three positional '
-        'parameters: (BuildContext, A2uiGenNode, <Props>).',
-        element: builder,
-      );
-    }
-    return _propsClassOfParameter(componentClass, parameters[2], what: 'props');
-  }
-
-  /// The `@A2uiGenProps()` class [parameter]'s declared type names: the element
-  /// model first, the declaration AST lexeme through [owner]'s library as the
-  /// error-type fallback. Fails the build naming the annotated class and the
-  /// parameter type when the parameter names no such class.
-  InterfaceElement _propsClassOfParameter(
-    InterfaceElement owner,
-    FormalParameterElement parameter, {
-    required String what,
-  }) {
-    final DartType type = parameter.type;
-    if (type is InterfaceType &&
-        _annotations.hasAnnotationNamed(type.element, 'A2uiGenProps')) {
-      return type.element;
-    }
-    final String declared = _declaredParameterType(parameter);
-    if (declared.isNotEmpty) {
-      final InterfaceElement? found =
-          _annotations.declaredClass(declared) ??
-          owner.library.getClass(declared);
-      if (found != null &&
-          _annotations.hasAnnotationNamed(found, 'A2uiGenProps')) {
-        return found;
-      }
-    }
-    throw InvalidGenerationSourceError(
-      'The @A2ui${what == 'args' ? 'Function' : 'Component'} class '
-      '"${owner.name}" must take the @A2uiGenProps $what class as its '
-      '${what == 'args' ? 'first' : 'third'} positional parameter; that '
-      'parameter is "$type".',
-      element: owner,
-    );
-  }
-
-  /// The written spelling of [parameter]'s declared type reduced to a bare
-  /// identifier (the AST route's error-type recovery), or `''` when unavailable.
-  String _declaredParameterType(FormalParameterElement parameter) {
-    final AstNode? node = _reader.annotationNode(parameter);
-    if (node is! FormalParameter) return '';
-    return switch (node.type) {
-      final NamedType named => named.name.lexeme,
-      _ => '',
-    };
-  }
-
-  /// The args class's classified fields — the component classifier ([_read]) with
-  /// the child-consistency check skipped. The `validate` tri-state resolves
-  /// against the **function's** component flag: `@A2uiGenFunction` carries none, so
-  /// it is null — every field defaults to enabled unless its own
-  /// `@A2uiGenProp(validate:)` opts out.
-  List<PropFieldEntry> _readArgsFields(InterfaceElement argsClass) {
-    return _read(argsClass, component: null, checkChildren: false).fields;
-  }
-
-  PropsModel _read(
+  PropsModel _readNestedProps(
     InterfaceElement propsClass, {
     required ComponentAnnotation? component,
     bool checkChildren = true,
@@ -356,10 +292,6 @@ class PropsReader {
           element: propsClass,
         );
       }
-      // A `@A2uiGenWritable()` parameter must be a plain named parameter (the
-      // generated mixin supplies the getter/setter/canWrite trio), so its bad
-      // spellings fail with the writable-specific message before the general
-      // unsupported-form check; every other form keeps the general message.
       if (_classifier.writableParameterFormFailure(parameter)) {
         _classifier.checkWritableParameterForm(propsClass, parameter);
       }
@@ -395,26 +327,23 @@ class PropsReader {
       );
     }
 
-    // The contract name is the required `@A2uiGenComponent(name)` value — never
-    // derived from a class name. A nested model read without a component carries
-    // the props class's own name.
     final String componentName = component?.name ?? propsName;
     final List<CodecRef> codecs = _annotations.readCodecsList(
       propsClass,
       'A2uiGenProps',
       className: propsName,
     );
-    final Map<String, Object?>? traits = _readPropsTraits(propsClass);
-    // D9: two codecs for the same type inside one level are a build error.
+    final Map<String, Object?>? traits = _readTraits(
+      propsClass,
+      annotationName: 'A2uiGenProps',
+      fieldName: 'traits',
+    );
     CodecRegistry.validateNoDuplicateCodecs(
       codecs: codecs,
       levelName: '@A2uiGenProps',
       ownerName: propsName,
       element: propsClass,
     );
-    // D9: resolve effective codecs (levels 4/3/1 here; catalog level 2 is
-    // applied later by the generator when the owning catalog is known). Store
-    // the winning user-provided codec (level 3/4) so emission can use it.
     final CodecRegistry registry = CodecRegistry.shipped();
     for (final PropFieldEntry field in fields) {
       final String typeKey = CodecRegistry.typeKeyOfField(field);
@@ -432,7 +361,7 @@ class PropsReader {
         field.resolvedCodec = resolved.codec;
       }
     }
-    final PropsModel model = PropsModel(
+    return PropsModel(
       componentName: componentName,
       propsClassName: propsName,
       componentClassName: componentClassName,
@@ -446,18 +375,223 @@ class PropsReader {
       validate: validate,
       codecs: codecs,
       traits: traits,
+      directParams: false,
     );
-
-    if (builder != null) _validator.validateBuilderSignature(builder, model);
-    return model;
   }
 
-  Map<String, Object?>? _readPropsTraits(InterfaceElement element) {
+  // ---------------------------------------------------------------------------
+  // Param splitting / service detection
+  // ---------------------------------------------------------------------------
+
+  _ParamSplit _splitParams({
+    required InterfaceElement owner,
+    required MethodElement method,
+    required String methodName,
+    required _OwnerKind kind,
+  }) {
+    final List<FormalParameterElement> positional = method.formalParameters
+        .where((FormalParameterElement p) => p.isPositional)
+        .toList();
+    if (positional.isNotEmpty) {
+      throw InvalidGenerationSourceError(
+        'The @A2ui${kind == _OwnerKind.component ? 'Component' : 'Function'} '
+        '"${owner.name}" method "$methodName" must declare only named parameters; '
+        'positional parameters are not supported.',
+        element: method,
+      );
+    }
+
+    final List<ServiceParam> services = <ServiceParam>[];
+    final List<FormalParameterElement> propParams = <FormalParameterElement>[];
+    final Set<ServiceParamKind> seenServices = <ServiceParamKind>{};
+
+    for (final FormalParameterElement parameter in method.formalParameters) {
+      final _ServiceMatch? match = _matchService(parameter.type, kind);
+      if (match != null) {
+        if (match.unsupportedReason != null) {
+          throw InvalidGenerationSourceError(
+            'The @A2ui${kind == _OwnerKind.component ? 'Component' : 'Function'} '
+            '"${owner.name}" method "$methodName" declares parameter '
+            '"${parameter.name}" with unsupported service type '
+            '"${parameter.type.getDisplayString()}": ${match.unsupportedReason}',
+            element: method,
+          );
+        }
+        final ServiceParamKind serviceKind = match.kind!;
+        if (!seenServices.add(serviceKind)) {
+          throw InvalidGenerationSourceError(
+            'The @A2ui${kind == _OwnerKind.component ? 'Component' : 'Function'} '
+            '"${owner.name}" method "$methodName" declares duplicate injected '
+            'service "${serviceKind.name}" (parameter "${parameter.name}").',
+            element: method,
+          );
+        }
+        services.add(
+          ServiceParam(name: parameter.name ?? '', kind: serviceKind),
+        );
+        continue;
+      }
+      propParams.add(parameter);
+    }
+    return _ParamSplit(services: services, propParams: propParams);
+  }
+
+  _ServiceMatch? _matchService(DartType type, _OwnerKind ownerKind) {
+    String? name;
+    InterfaceElement? element;
+    if (type is InterfaceType) {
+      element = type.element;
+      name = element.name;
+    } else if (type is FunctionType) {
+      name = type.alias?.element.name;
+    }
+    if (name == null) return null;
+
+    // Recognize BuildContext (Flutter) by name.
+    if (name == 'BuildContext') {
+      if (ownerKind != _OwnerKind.component) {
+        return const _ServiceMatch.unsupported(
+          'BuildContext is only supported for component build methods.',
+        );
+      }
+      return const _ServiceMatch(ServiceParamKind.buildContext);
+    }
+
+    // Recognize A2uiGenNode by declared name.
+    if (name == a2uiNodeClassName) {
+      if (ownerKind != _OwnerKind.component) {
+        return const _ServiceMatch.unsupported(
+          'A2uiGenNode is only supported for component build methods.',
+        );
+      }
+      return const _ServiceMatch(ServiceParamKind.node);
+    }
+
+    // Recognize DataContext by name.
+    if (name == 'DataContext') {
+      if (ownerKind != _OwnerKind.function) {
+        return const _ServiceMatch.unsupported(
+          'DataContext is only supported for function call methods.',
+        );
+      }
+      return const _ServiceMatch(ServiceParamKind.dataContext);
+    }
+
+    // Recognize ChildWidgetBuilder (A2UI) by name.
+    if (name == 'ChildWidgetBuilder') {
+      if (ownerKind != _OwnerKind.component) {
+        return const _ServiceMatch.unsupported(
+          'ChildWidgetBuilder is only supported for component build methods.',
+        );
+      }
+      return const _ServiceMatch(ServiceParamKind.buildChild);
+    }
+
+    // Known wrong-service-name hints by common names? No guessing. If it's not a
+    // known service type, it's not a service.
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Helpers (nested class reading)
+  // ---------------------------------------------------------------------------
+
+  ConstructorElement _propsConstructor(InterfaceElement propsClass) {
+    final String propsName = propsClass.name ?? '';
+    for (final ConstructorElement constructor in propsClass.constructors) {
+      if (constructor.isPrivate) {
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenProps class "$propsName" declares a private constructor; '
+          'a props class supports only the generated concrete implementation '
+          '(implements), so remove it.',
+          element: propsClass,
+        );
+      }
+    }
+    final ConstructorElement? primary = propsClass.primaryConstructor;
+    if (primary == null || primary.formalParameters.isEmpty) {
+      // Allow empty primary constructors? old code required non-empty.
+      if (primary == null) {
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenProps class "$propsName" declares no primary constructor '
+          'to read its properties from. Declare it as '
+          '"abstract class $propsName({final ...}) with _\$$propsName;" — the '
+          'redirecting const factory route is deleted.',
+          element: propsClass,
+        );
+      }
+      // empty is ok for nested? keep old behavior only when null.
+      if (primary.formalParameters.isEmpty) {
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenProps class "$propsName" declares no primary constructor '
+          'to read its properties from. Declare it as '
+          '"abstract class $propsName({final ...}) with _\$$propsName;" — the '
+          'redirecting const factory route is deleted.',
+          element: propsClass,
+        );
+      }
+    }
+    return primary;
+  }
+
+  Object? _dartDefaultOf(FormalParameterElement parameter) {
+    final AstNode? node = _reader.annotationNode(parameter);
+    if (node is! FormalParameter) return null;
+    final Expression? value = node.defaultClause?.value;
+    if (value == null) return null;
+    final Object? folded = evaluateExpression(value);
+    if (folded != null) return folded;
+    if (value is NullLiteral) return null;
+    if (parameter.hasDefaultValue) {
+      final DartObject? constVal = parameter.computeConstantValue();
+      if (constVal != null && !constVal.isNull) {
+        final Object? plain = _dartObjectDefault(constVal);
+        if (plain != null) return plain;
+      }
+    }
+    return const DartDefaultMarker();
+  }
+
+  Object? _dartObjectDefault(DartObject value) {
+    final String? s = value.toStringValue();
+    if (s != null) return s;
+    final bool? b = value.toBoolValue();
+    if (b != null) return b;
+    final int? i = value.toIntValue();
+    if (i != null) return i;
+    final double? d = value.toDoubleValue();
+    if (d != null) return d;
+    final DartType? type = value.type;
+    final Element? el = type?.element;
+    if (el is EnumElement) {
+      for (final FieldElement f in el.fields) {
+        final bool isEnumConstant = f.isEnumConstant;
+        final bool isStatic = f.isStatic;
+        bool isSynthetic = false;
+        try {
+          isSynthetic = (f as dynamic).isSynthetic == true;
+        } catch (_) {}
+        if (isEnumConstant || isStatic || isSynthetic) continue;
+        final String? name = f.name;
+        if (name == null || name.isEmpty) continue;
+        final DartObject? fieldVal = value.getField(name);
+        final String? wire = fieldVal?.toStringValue();
+        if (wire != null) return wire;
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?>? _readTraits(
+    InterfaceElement element, {
+    required String annotationName,
+    required String fieldName,
+  }) {
     final DartObject? value = _annotations.annotationValue(
       element,
-      'A2uiGenProps',
+      annotationName,
     );
-    final DartObject? traits = value?.getField('traits');
+    final DartObject? traits = value?.getField(fieldName);
     if (traits == null || traits.isNull) return null;
     return _dartObjectToMap(traits);
   }
@@ -500,99 +634,19 @@ class PropsReader {
     }
     return null;
   }
+}
 
-  // ---------------------------------------------------------------------------
-  // Constructor resolution (the primary-constructor route)
-  // ---------------------------------------------------------------------------
+enum _OwnerKind { component, function }
 
-  /// The props class's primary constructor — the freezed-4.x-style
-  /// `abstract class TableProps({final params}) with _$TableProps;` parameter
-  /// list the model is read from. The redirecting `const factory` route is
-  /// **deleted** (hard switch, no deprecation): a class with only a factory no
-  /// longer reads. A private constructor on a props class is freezed's signal to
-  /// `extends`; this project supports only the implements route, so such a class
-  /// fails the build.
-  ConstructorElement _propsConstructor(InterfaceElement propsClass) {
-    final String propsName = propsClass.name ?? '';
-    for (final ConstructorElement constructor in propsClass.constructors) {
-      if (constructor.isPrivate) {
-        throw InvalidGenerationSourceError(
-          'The @A2uiGenProps class "$propsName" declares a private constructor; '
-          'a props class supports only the generated concrete implementation '
-          '(implements), so remove it.',
-          element: propsClass,
-        );
-      }
-    }
-    final ConstructorElement? primary = propsClass.primaryConstructor;
-    if (primary == null || primary.formalParameters.isEmpty) {
-      throw InvalidGenerationSourceError(
-        'The @A2uiGenProps class "$propsName" declares no primary constructor '
-        'to read its properties from. Declare it as '
-        '"abstract class $propsName({final ...}) with _\$$propsName;" — the '
-        'redirecting const factory route is deleted.',
-        element: propsClass,
-      );
-    }
-    return primary;
-  }
+class _ParamSplit {
+  const _ParamSplit({required this.services, required this.propParams});
+  final List<ServiceParam> services;
+  final List<FormalParameterElement> propParams;
+}
 
-  /// The folded Dart default value of [parameter]'s default-value clause, or null
-  /// when the parameter declares none. The clause is read from the declaration AST
-  /// through [ElementReader] and folded with the shared constant evaluator; a
-  /// default that cannot be folded reads as null.
-  Object? _dartDefaultOf(FormalParameterElement parameter) {
-    final AstNode? node = _reader.annotationNode(parameter);
-    if (node is! FormalParameter) return null;
-    final Expression? value = node.defaultClause?.value;
-    if (value == null) return null;
-    // The presence proof: the clause exists, so the parameter carries a Dart
-    // default even when the expression cannot be folded. The classifier's
-    // non-nullable-optional rule checks for the presence of a default, so a
-    // sentinel distinguishes "declares a default" from "declares none"; the
-    // *value* stays the fold.
-    final Object? folded = evaluateExpression(value);
-    if (folded != null) return folded;
-    if (value is NullLiteral) return null;
-    // Element-model fallback: handles enum member defaults (e.g. `Foo.bar`).
-    if (parameter.hasDefaultValue) {
-      final DartObject? constVal = parameter.computeConstantValue();
-      if (constVal != null && !constVal.isNull) {
-        final Object? plain = _dartObjectDefault(constVal);
-        if (plain != null) return plain;
-      }
-    }
-    return const DartDefaultMarker();
-  }
-
-  Object? _dartObjectDefault(DartObject value) {
-    final String? s = value.toStringValue();
-    if (s != null) return s;
-    final bool? b = value.toBoolValue();
-    if (b != null) return b;
-    final int? i = value.toIntValue();
-    if (i != null) return i;
-    final double? d = value.toDoubleValue();
-    if (d != null) return d;
-    // Enum member: read the single String field (wire convention).
-    final DartType? type = value.type;
-    final Element? el = type?.element;
-    if (el is EnumElement) {
-      for (final FieldElement f in el.fields) {
-        final bool isEnumConstant = f.isEnumConstant;
-        final bool isStatic = f.isStatic;
-        bool isSynthetic = false;
-        try {
-          isSynthetic = (f as dynamic).isSynthetic == true;
-        } catch (_) {}
-        if (isEnumConstant || isStatic || isSynthetic) continue;
-        final String? name = f.name;
-        if (name == null || name.isEmpty) continue;
-        final DartObject? fieldVal = value.getField(name);
-        final String? wire = fieldVal?.toStringValue();
-        if (wire != null) return wire;
-      }
-    }
-    return null;
-  }
+class _ServiceMatch {
+  const _ServiceMatch(this.kind) : unsupportedReason = null;
+  const _ServiceMatch.unsupported(this.unsupportedReason) : kind = null;
+  final ServiceParamKind? kind;
+  final String? unsupportedReason;
 }

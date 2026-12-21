@@ -101,7 +101,7 @@ import 'package:a2uigen/src/props_model.dart'
     show CodecRef, CodecRefKind, PropFieldEntry, PropFieldKind, PropsModel;
 import 'package:a2uigen/src/props_reader.dart' show PropsReader;
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'support/analyzer_harness.dart';

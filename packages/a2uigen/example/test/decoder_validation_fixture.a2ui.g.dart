@@ -27,59 +27,6 @@ final class _BadgeToneCodec extends A2uiCodec<BadgeTone> {
   Object? encode(BadgeTone value, A2uiCodecContext ctx) => value.toJson();
 }
 
-/// The generated contract of [BadgeProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$BadgeProps {
-  List<String> get tags;
-  BadgeTone? get tone;
-  String get label;
-
-  BadgeProps copyWith({List<String>? tags, BadgeTone? tone, String? label}) =>
-      _BadgeProps(
-        tags: tags ?? this.tags,
-        tone: tone ?? this.tone,
-        label: label ?? this.label,
-      );
-
-  @override
-  bool operator ==(Object other) =>
-      other is _BadgeProps &&
-      other.tags == tags &&
-      other.tone == tone &&
-      other.label == label;
-
-  @override
-  int get hashCode => Object.hash(tags, tone, label);
-
-  @override
-  String toString() => 'BadgeProps(tags: $tags, tone: $tone, label: $label)';
-}
-
-/// The generated concrete implementation of [BadgeProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _BadgeProps implements BadgeProps {
-  const _BadgeProps({required this.tags, this.tone, required this.label});
-
-  @override
-  final List<String> tags;
-
-  @override
-  final BadgeTone? tone;
-
-  @override
-  final String label;
-
-  @override
-  BadgeProps copyWith({List<String>? tags, BadgeTone? tone, String? label}) =>
-      _BadgeProps(
-        tags: tags ?? this.tags,
-        tone: tone ?? this.tone,
-        label: label ?? this.label,
-      );
-}
-
 const Map<String, Object?> _badgeSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -154,42 +101,6 @@ final ComponentApi badgeComponentApi = ComponentApi(
   allowedChildren: <String>[],
 );
 
-BadgeProps badgePropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  final List<String>? tagsDecoded = stringList.decode(
-    A2uiCodec.unwrapDeep(raw['tags']),
-    A2uiComponentCodecContext(key: 'tags', props: raw),
-  );
-  final BadgeTone? toneDecoded = badgeToneCodec.decode(
-    A2uiCodec.unwrapDeep(raw['tone']),
-    A2uiComponentCodecContext(key: 'tone', props: raw),
-  );
-  final String toneWire =
-      A2uiCodecContext.asString(A2uiCodec.unwrapDeep(raw['tone'])) ?? 'null';
-  final String? labelDecoded = string.decode(
-    A2uiCodec.unwrapDeep(raw['label']),
-    A2uiComponentCodecContext(key: 'label', props: raw),
-  );
-  assert(
-    (tagsDecoded ?? const []).length >= 1,
-    'Badge.tags: expected at least 1 item',
-  );
-  if (toneWire != 'null') {
-    if (toneDecoded == null) {
-      throw FormatException(
-        'Badge.tone: ' + toneWire + ' is not a BadgeTone value',
-      );
-    }
-  }
-  return _BadgeProps(
-    tags: tagsDecoded ?? <String>[],
-    tone: toneDecoded,
-    label: labelDecoded ?? '',
-  );
-}
-
 class $BadgeComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec(
     'Badge',
@@ -208,72 +119,44 @@ class $BadgeComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               Object? _,
-            ) => BadgeComponent.build(
-              context,
-              A2uiGenNode(node),
-              badgePropsFrom(raw, node),
-            ),
+            ) {
+              final List<String>? tagsDecoded = stringList.decode(
+                A2uiCodec.unwrapDeep(raw['tags']),
+                A2uiComponentCodecContext(key: 'tags', props: raw),
+              );
+              assert(
+                (tagsDecoded ?? const []).length >= 1,
+                'Badge.tags: expected at least 1 item',
+              );
+              final BadgeTone? toneDecoded = badgeToneCodec.decode(
+                A2uiCodec.unwrapDeep(raw['tone']),
+                A2uiComponentCodecContext(key: 'tone', props: raw),
+              );
+              final String toneWire =
+                  A2uiCodecContext.asString(
+                    A2uiCodec.unwrapDeep(raw['tone']),
+                  ) ??
+                  'null';
+              if (toneWire != 'null') {
+                if (toneDecoded == null) {
+                  throw FormatException(
+                    'Badge.tone: ' + toneWire + ' is not a BadgeTone value',
+                  );
+                }
+              }
+              final String? labelDecoded = string.decode(
+                A2uiCodec.unwrapDeep(raw['label']),
+                A2uiComponentCodecContext(key: 'label', props: raw),
+              );
+              return BadgeComponent.build(
+                tags: tagsDecoded ?? <String>[],
+                tone: toneDecoded,
+                label: labelDecoded ?? '',
+                context: context,
+                node: A2uiGenNode(node),
+              );
+            },
       );
-}
-
-/// The generated contract of [QuietBadgeProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$QuietBadgeProps {
-  List<String> get tags;
-  BadgeTone? get tone;
-  String get label;
-
-  QuietBadgeProps copyWith({
-    List<String>? tags,
-    BadgeTone? tone,
-    String? label,
-  }) => _QuietBadgeProps(
-    tags: tags ?? this.tags,
-    tone: tone ?? this.tone,
-    label: label ?? this.label,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      other is _QuietBadgeProps &&
-      other.tags == tags &&
-      other.tone == tone &&
-      other.label == label;
-
-  @override
-  int get hashCode => Object.hash(tags, tone, label);
-
-  @override
-  String toString() =>
-      'QuietBadgeProps(tags: $tags, tone: $tone, label: $label)';
-}
-
-/// The generated concrete implementation of [QuietBadgeProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _QuietBadgeProps implements QuietBadgeProps {
-  const _QuietBadgeProps({required this.tags, this.tone, required this.label});
-
-  @override
-  final List<String> tags;
-
-  @override
-  final BadgeTone? tone;
-
-  @override
-  final String label;
-
-  @override
-  QuietBadgeProps copyWith({
-    List<String>? tags,
-    BadgeTone? tone,
-    String? label,
-  }) => _QuietBadgeProps(
-    tags: tags ?? this.tags,
-    tone: tone ?? this.tone,
-    label: label ?? this.label,
-  );
 }
 
 const Map<String, Object?> _quietBadgeSchema = <String, Object?>{
@@ -350,29 +233,6 @@ final ComponentApi quietBadgeComponentApi = ComponentApi(
   allowedChildren: <String>[],
 );
 
-QuietBadgeProps quietBadgePropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  final List<String>? tagsDecoded = stringList.decode(
-    A2uiCodec.unwrapDeep(raw['tags']),
-    A2uiComponentCodecContext(key: 'tags', props: raw),
-  );
-  final BadgeTone? toneDecoded = badgeToneCodec.decode(
-    A2uiCodec.unwrapDeep(raw['tone']),
-    A2uiComponentCodecContext(key: 'tone', props: raw),
-  );
-  final String? labelDecoded = string.decode(
-    A2uiCodec.unwrapDeep(raw['label']),
-    A2uiComponentCodecContext(key: 'label', props: raw),
-  );
-  return _QuietBadgeProps(
-    tags: tagsDecoded ?? <String>[],
-    tone: toneDecoded,
-    label: labelDecoded ?? '',
-  );
-}
-
 class $QuietBadgeComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec(
     'QuietBadge',
@@ -391,72 +251,28 @@ class $QuietBadgeComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               Object? _,
-            ) => QuietBadgeComponent.build(
-              context,
-              A2uiGenNode(node),
-              quietBadgePropsFrom(raw, node),
-            ),
+            ) {
+              final List<String>? tagsDecoded = stringList.decode(
+                A2uiCodec.unwrapDeep(raw['tags']),
+                A2uiComponentCodecContext(key: 'tags', props: raw),
+              );
+              final BadgeTone? toneDecoded = badgeToneCodec.decode(
+                A2uiCodec.unwrapDeep(raw['tone']),
+                A2uiComponentCodecContext(key: 'tone', props: raw),
+              );
+              final String? labelDecoded = string.decode(
+                A2uiCodec.unwrapDeep(raw['label']),
+                A2uiComponentCodecContext(key: 'label', props: raw),
+              );
+              return QuietBadgeComponent.build(
+                tags: tagsDecoded ?? <String>[],
+                tone: toneDecoded,
+                label: labelDecoded ?? '',
+                context: context,
+                node: A2uiGenNode(node),
+              );
+            },
       );
-}
-
-/// The generated contract of [LoudBadgeProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$LoudBadgeProps {
-  List<String> get tags;
-  BadgeTone? get tone;
-  String get label;
-
-  LoudBadgeProps copyWith({
-    List<String>? tags,
-    BadgeTone? tone,
-    String? label,
-  }) => _LoudBadgeProps(
-    tags: tags ?? this.tags,
-    tone: tone ?? this.tone,
-    label: label ?? this.label,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      other is _LoudBadgeProps &&
-      other.tags == tags &&
-      other.tone == tone &&
-      other.label == label;
-
-  @override
-  int get hashCode => Object.hash(tags, tone, label);
-
-  @override
-  String toString() =>
-      'LoudBadgeProps(tags: $tags, tone: $tone, label: $label)';
-}
-
-/// The generated concrete implementation of [LoudBadgeProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _LoudBadgeProps implements LoudBadgeProps {
-  const _LoudBadgeProps({required this.tags, this.tone, required this.label});
-
-  @override
-  final List<String> tags;
-
-  @override
-  final BadgeTone? tone;
-
-  @override
-  final String label;
-
-  @override
-  LoudBadgeProps copyWith({
-    List<String>? tags,
-    BadgeTone? tone,
-    String? label,
-  }) => _LoudBadgeProps(
-    tags: tags ?? this.tags,
-    tone: tone ?? this.tone,
-    label: label ?? this.label,
-  );
 }
 
 const Map<String, Object?> _loudBadgeSchema = <String, Object?>{
@@ -533,38 +349,6 @@ final ComponentApi loudBadgeComponentApi = ComponentApi(
   allowedChildren: <String>[],
 );
 
-LoudBadgeProps loudBadgePropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  final List<String>? tagsDecoded = stringList.decode(
-    A2uiCodec.unwrapDeep(raw['tags']),
-    A2uiComponentCodecContext(key: 'tags', props: raw),
-  );
-  final BadgeTone? toneDecoded = badgeToneCodec.decode(
-    A2uiCodec.unwrapDeep(raw['tone']),
-    A2uiComponentCodecContext(key: 'tone', props: raw),
-  );
-  final String toneWire =
-      A2uiCodecContext.asString(A2uiCodec.unwrapDeep(raw['tone'])) ?? 'null';
-  final String? labelDecoded = string.decode(
-    A2uiCodec.unwrapDeep(raw['label']),
-    A2uiComponentCodecContext(key: 'label', props: raw),
-  );
-  if (toneWire != 'null') {
-    if (toneDecoded == null) {
-      throw FormatException(
-        'LoudBadge.tone: ' + toneWire + ' is not a BadgeTone value',
-      );
-    }
-  }
-  return _LoudBadgeProps(
-    tags: tagsDecoded ?? <String>[],
-    tone: toneDecoded,
-    label: labelDecoded ?? '',
-  );
-}
-
 class $LoudBadgeComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec(
     'LoudBadge',
@@ -583,10 +367,38 @@ class $LoudBadgeComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               Object? _,
-            ) => LoudBadgeComponent.build(
-              context,
-              A2uiGenNode(node),
-              loudBadgePropsFrom(raw, node),
-            ),
+            ) {
+              final List<String>? tagsDecoded = stringList.decode(
+                A2uiCodec.unwrapDeep(raw['tags']),
+                A2uiComponentCodecContext(key: 'tags', props: raw),
+              );
+              final BadgeTone? toneDecoded = badgeToneCodec.decode(
+                A2uiCodec.unwrapDeep(raw['tone']),
+                A2uiComponentCodecContext(key: 'tone', props: raw),
+              );
+              final String toneWire =
+                  A2uiCodecContext.asString(
+                    A2uiCodec.unwrapDeep(raw['tone']),
+                  ) ??
+                  'null';
+              if (toneWire != 'null') {
+                if (toneDecoded == null) {
+                  throw FormatException(
+                    'LoudBadge.tone: ' + toneWire + ' is not a BadgeTone value',
+                  );
+                }
+              }
+              final String? labelDecoded = string.decode(
+                A2uiCodec.unwrapDeep(raw['label']),
+                A2uiComponentCodecContext(key: 'label', props: raw),
+              );
+              return LoudBadgeComponent.build(
+                tags: tagsDecoded ?? <String>[],
+                tone: toneDecoded,
+                label: labelDecoded ?? '',
+                context: context,
+                node: A2uiGenNode(node),
+              );
+            },
       );
 }

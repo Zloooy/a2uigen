@@ -11,14 +11,16 @@
 /// Harness: [resolveSyntheticLibraryWith] registers stand-ins on disk as a
 /// package tree so they can carry the canonical or a foreign URI.
 ///
-/// EXPECTED-RED: `src/annotation_checkers.dart` does not exist yet.
+/// Step 2/3 migration: all host fixtures use the new named-parameter API shape
+/// where props live directly on the build/call method's named parameters.
+/// Services are injected by declared type. No Props/Args carrier classes.
 library;
 
 import 'package:a2uigen/src/annotation_checkers.dart';
 import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_reader.dart';
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:source_gen/source_gen.dart';
 
 import 'synthetic_library.dart';
@@ -145,11 +147,10 @@ abstract class \$TableComponent extends ComponentImplementation {}
 class TableComponent extends \$TableComponent {
   const TableComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    Object? props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 ''', importsCanonicalAnnotations: true),
           ],
@@ -182,11 +183,10 @@ abstract class \$TableComponent extends ComponentImplementation {}
 class TableComponent extends \$TableComponent {
   const TableComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    Object? props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 '''),
         ],
@@ -289,23 +289,23 @@ class TableComponent extends \$TableComponent {
 
   group('foreign same-named annotations are rejected per marker', () {
     /// Host fixture per marker: an element carrying the foreign annotation in
-    /// the position the pipeline reads it.
-    String hostWith(String annotationUse, {String props = ''}) =>
+    /// the position the pipeline reads it. Uses named params with services
+    /// injected by type (Step 2/3 shape).
+    String hostWith(String annotationUse, {String extra = ''}) =>
         '''
 import 'package:my_app/annotations.dart';
 $_kHostSdkShells
 abstract class \$TableComponent extends ComponentImplementation {}
 
-$props
+$extra
 $annotationUse
 class TableComponent extends \$TableComponent {
   const TableComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    Object? props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 ''';
 
@@ -324,95 +324,67 @@ class TableComponent extends \$TableComponent {
       return classNamed(host, className);
     }
 
-    // Marker → (annotation use, props-class source). Each use is spelled with
+    // Marker → (annotation use, extra source). Each use is spelled with
     // the SAME name as the canonical marker but resolves to the foreign lib.
-    const Map<String, ({String use, String props})>
-    fixtures = <String, ({String use, String props})>{
-      'A2uiGenProps': (use: '@A2uiGenProps()', props: ''),
+    // In Step 2/3, field-level markers like @A2uiGenWritable/@A2uiGenChild etc.
+    // are removed; their checkers still exist for backward-compat detection.
+    // The fixtures place them on the component class itself since there is no
+    // separate Props carrier class anymore.
+    const Map<String, ({String use, String extra})>
+    fixtures = <String, ({String use, String extra})>{
+      'A2uiGenProps': (use: '@A2uiGenProps()', extra: ''),
       'A2uiGenProp': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-@A2uiGenProps()
-abstract class TableProps({
-  /// x
-  @A2uiGenProp() required final String? title,
-});
-''',
+        extra: '',
       ),
       'A2uiGenComponent': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '',
+        extra: '',
       ),
-      'A2uiGenFunction': (use: '@A2uiGenFunction(\'t\')', props: ''),
+      'A2uiGenFunction': (use: '@A2uiGenFunction(\'t\')', extra: ''),
       'A2uiGenCatalog': (
         use: '@A2uiGenCatalog(id: \'c\', instructions: \'i\', components: [])',
-        props: '',
+        extra: '',
       ),
+      // Field-level markers: placed on the component class as metadata since
+      // there is no separate Props carrier. The checker should still reject
+      // them regardless of placement.
       'A2uiGenWritable': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-@A2uiGenProps()
-abstract class TableProps({
-  @A2uiGenWritable() String? query,
-});
-''',
+        extra: '@A2uiGenWritable()\n',
       ),
       'A2uiGenChild': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-@A2uiGenProps()
-abstract class TableProps({
-  @A2uiGenChild() final A2uiGenNodeRef? header,
-});
-''',
+        extra: '@A2uiGenChild()\n',
       ),
       'A2uiGenChildList': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-@A2uiGenProps()
-abstract class TableProps({
-  @A2uiGenChildList() final List<A2uiGenNodeRef>? items,
-});
-''',
+        extra: '@A2uiGenChildList()\n',
       ),
       'A2uiGenAction': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-@A2uiGenProps()
-abstract class TableProps({
-  @A2uiGenAction() final A2uiGenActionRef? onPress,
-});
-''',
+        extra: '@A2uiGenAction()\n',
       ),
       'A2uiGenRef': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-@A2uiGenProps()
-abstract class TableProps({
-  @A2uiGenProp(oneOf: <A2uiGenRef>[A2uiGenRef.def('x')]) final String? pattern,
-});
-''',
+        extra: '',
       ),
       'ComponentSpec': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
-        props: '''
-const ComponentSpec spec = ComponentSpec('Table', <String, Object?>{});
-''',
+        extra: 'const ComponentSpec spec = ComponentSpec(\'Table\', <String, Object?>{});\n',
       ),
       'FunctionSpec': (
         use: '@A2uiGenFunction(\'t\')',
-        props: '''
-const FunctionSpec fnSpec = FunctionSpec('t', <String, Object?>{});
-''',
+        extra: 'const FunctionSpec fnSpec = FunctionSpec(\'t\', <String, Object?>{});\n',
       ),
     };
 
     for (final String marker in _kMarkerToCheckerName.keys) {
       test('$marker: a foreign same-named annotation does not match the '
           'checker and fails the build naming both URIs', () async {
-        final ({String use, String props}) fixture = fixtures[marker]!;
+        final ({String use, String extra}) fixture = fixtures[marker]!;
         final InterfaceElement element = await hostElement(
-          hostWith(fixture.use, props: fixture.props),
+          hostWith(fixture.use, extra: fixture.extra),
           'TableComponent',
         );
 
@@ -522,6 +494,7 @@ const FunctionSpec fnSpec = FunctionSpec('t', <String, Object?>{});
       // read name/allowedChildren off the AST — never keyed on name. The
       // harness fully resolves every synthetic file so ElementAnnotation.element
       // is nameable; the constant stays unresolvable, preserving the trigger.
+      // Step 2/3 shape: props live directly on build() named params.
       final LibraryElement host = await resolveSyntheticLibraryWith(
         <SyntheticFile>[
           const SyntheticFile(
@@ -540,21 +513,16 @@ const FunctionSpec fnSpec = FunctionSpec('t', <String, Object?>{});
 $_kHostSdkShells
 abstract class \$TableComponent extends ComponentImplementation {}
 
-@A2uiGenProps()
-abstract class TableProps({
-  /// Column headers
-  @A2uiGenProp() required final List<String> columns,
-});
-
 @A2uiGenComponent('Table', allowedChildren: [])
 class TableComponent extends \$TableComponent {
   const TableComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    TableProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// Column headers
+    @A2uiGenProp() required List<String> columns,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 ''', importsCanonicalAnnotations: true),
         ],
@@ -580,7 +548,9 @@ class TableComponent extends \$TableComponent {
       final PropsModel model = PropsReader().readProps(component);
       expect(model.componentName, 'Table');
       expect(model.allowedChildren, isEmpty);
-      expect(model.propsClassName, 'TableProps');
+      // In Step 2/3, propsClassName equals the component class name since
+      // there is no separate Props carrier class.
+      expect(model.propsClassName, 'TableComponent');
       expect(
         model.fields.map((PropFieldEntry f) => f.name),
         contains('columns'),
@@ -602,21 +572,16 @@ import 'package:my_app/annotations.dart';
 $_kHostSdkShells
 abstract class \$TableComponent extends ComponentImplementation {}
 
-@A2uiGenProps()
-abstract class TableProps({
-  /// Column headers
-  @A2uiGenProp() required final List<String> columns,
-});
-
 @A2uiGenComponent('Table', allowedChildren: [])
 class TableComponent extends \$TableComponent {
   const TableComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    TableProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// Column headers
+    @A2uiGenProp() required List<String> columns,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 '''),
         ],

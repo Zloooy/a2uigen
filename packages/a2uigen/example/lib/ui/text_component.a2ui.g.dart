@@ -27,44 +27,6 @@ final class _TextVariantCodec extends A2uiCodec<TextVariant> {
   Object? encode(TextVariant value, A2uiCodecContext ctx) => value.toJson();
 }
 
-/// The generated contract of [TextProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$TextProps {
-  String get text;
-  TextVariant? get variant;
-
-  TextProps copyWith({String? text, TextVariant? variant}) =>
-      _TextProps(text: text ?? this.text, variant: variant ?? this.variant);
-
-  @override
-  bool operator ==(Object other) =>
-      other is _TextProps && other.text == text && other.variant == variant;
-
-  @override
-  int get hashCode => Object.hash(text, variant);
-
-  @override
-  String toString() => 'TextProps(text: $text, variant: $variant)';
-}
-
-/// The generated concrete implementation of [TextProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _TextProps implements TextProps {
-  const _TextProps({required this.text, this.variant});
-
-  @override
-  final String text;
-
-  @override
-  final TextVariant? variant;
-
-  @override
-  TextProps copyWith({String? text, TextVariant? variant}) =>
-      _TextProps(text: text ?? this.text, variant: variant ?? this.variant);
-}
-
 const Map<String, Object?> _textSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -111,30 +73,6 @@ final ComponentApi textComponentApi = ComponentApi(
   schema: Schema.fromMap(_textSchema),
 );
 
-TextProps textPropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  final String? textDecoded = string.decode(
-    A2uiCodec.unwrapDeep(raw['text']),
-    A2uiComponentCodecContext(key: 'text', props: raw),
-  );
-  final TextVariant? variantDecoded = textVariantCodec.decode(
-    A2uiCodec.unwrapDeep(raw['variant']),
-    A2uiComponentCodecContext(key: 'variant', props: raw),
-  );
-  final String variantWire =
-      A2uiCodecContext.asString(A2uiCodec.unwrapDeep(raw['variant'])) ?? 'null';
-  if (variantWire != 'null') {
-    if (variantDecoded == null) {
-      throw FormatException(
-        'Text.variant: ' + variantWire + ' is not a TextVariant value',
-      );
-    }
-  }
-  return _TextProps(text: textDecoded ?? '', variant: variantDecoded);
-}
-
 class $TextComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec('Text', _textSchema);
 
@@ -148,10 +86,34 @@ class $TextComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               Object? _,
-            ) => TextComponent.build(
-              context,
-              A2uiGenNode(node),
-              textPropsFrom(raw, node),
-            ),
+            ) {
+              final String? textDecoded = string.decode(
+                A2uiCodec.unwrapDeep(raw['text']),
+                A2uiComponentCodecContext(key: 'text', props: raw),
+              );
+              final TextVariant? variantDecoded = textVariantCodec.decode(
+                A2uiCodec.unwrapDeep(raw['variant']),
+                A2uiComponentCodecContext(key: 'variant', props: raw),
+              );
+              final String variantWire =
+                  A2uiCodecContext.asString(
+                    A2uiCodec.unwrapDeep(raw['variant']),
+                  ) ??
+                  'null';
+              if (variantWire != 'null') {
+                if (variantDecoded == null) {
+                  throw FormatException(
+                    'Text.variant: ' +
+                        variantWire +
+                        ' is not a TextVariant value',
+                  );
+                }
+              }
+              return TextComponent.build(
+                text: textDecoded ?? '',
+                variant: variantDecoded,
+                context: context,
+              );
+            },
       );
 }

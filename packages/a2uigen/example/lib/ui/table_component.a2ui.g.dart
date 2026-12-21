@@ -103,56 +103,8 @@ TableRow? tableRowFrom(Object? value) {
 List<TableRow> tableRowListFrom(List<Object?> items) {
   return [
     for (final Object? item in items)
-      if (A2uiCodec.unwrapDeep(item) case final Map<Object?, Object?> map)
-        () {
-          final ComponentProps raw = ComponentProps(
-            map.cast<String, Object?>(),
-          );
-          final List<String>? cellsDecoded = stringList.decode(
-            A2uiCodec.unwrapDeep(raw['cells']),
-            A2uiComponentCodecContext(key: 'cells', props: raw),
-          );
-          return _TableRow(cells: cellsDecoded ?? <String>[]);
-        }(),
+      if (tableRowFrom(item) case final TableRow value) value,
   ];
-}
-
-/// The generated contract of [TableProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$TableProps {
-  List<String> get columns;
-  List<TableRow>? get rows;
-
-  TableProps copyWith({List<String>? columns, List<TableRow>? rows}) =>
-      _TableProps(columns: columns ?? this.columns, rows: rows ?? this.rows);
-
-  @override
-  bool operator ==(Object other) =>
-      other is _TableProps && other.columns == columns && other.rows == rows;
-
-  @override
-  int get hashCode => Object.hash(columns, rows);
-
-  @override
-  String toString() => 'TableProps(columns: $columns, rows: $rows)';
-}
-
-/// The generated concrete implementation of [TableProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _TableProps implements TableProps {
-  const _TableProps({required this.columns, this.rows});
-
-  @override
-  final List<String> columns;
-
-  @override
-  final List<TableRow>? rows;
-
-  @override
-  TableProps copyWith({List<String>? columns, List<TableRow>? rows}) =>
-      _TableProps(columns: columns ?? this.columns, rows: rows ?? this.rows);
 }
 
 const Map<String, Object?> _tableSchema = <String, Object?>{
@@ -235,29 +187,6 @@ final ComponentApi tableComponentApi = ComponentApi(
   schema: Schema.fromMap(_tableSchema),
 );
 
-TableProps tablePropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  final List<String>? columnsDecoded = stringList.decode(
-    A2uiCodec.unwrapDeep(raw['columns']),
-    A2uiComponentCodecContext(key: 'columns', props: raw),
-  );
-  final Object? rowsRaw = A2uiCodec.unwrapDeep(raw['rows']);
-  final List<TableRow>? rowsDecoded = rowsRaw is List
-      ? rowsRaw
-            .map(
-              (Object? item) => tableRowCodec.decode(
-                A2uiCodec.unwrapDeep(item),
-                A2uiComponentCodecContext(key: 'rows', props: raw),
-              ),
-            )
-            .whereType<TableRow>()
-            .toList()
-      : null;
-  return _TableProps(columns: columnsDecoded ?? <String>[], rows: rowsDecoded);
-}
-
 class $TableComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec('Table', _tableSchema);
 
@@ -271,10 +200,27 @@ class $TableComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               Object? _,
-            ) => TableComponent.build(
-              context,
-              A2uiGenNode(node),
-              tablePropsFrom(raw, node),
-            ),
+            ) {
+              final List<String>? columnsDecoded = stringList.decode(
+                A2uiCodec.unwrapDeep(raw['columns']),
+                A2uiComponentCodecContext(key: 'columns', props: raw),
+              );
+              final Object? rowsRaw = A2uiCodec.unwrapDeep(raw['rows']);
+              final List<TableRow>? rowsDecoded = rowsRaw is List
+                  ? rowsRaw
+                        .map(
+                          (Object? item) => tableRowCodec.decode(
+                            A2uiCodec.unwrapDeep(item),
+                            A2uiComponentCodecContext(key: 'rows', props: raw),
+                          ),
+                        )
+                        .whereType<TableRow>()
+                        .toList()
+                  : null;
+              return TableComponent.build(
+                columns: columnsDecoded ?? <String>[],
+                rows: rowsDecoded,
+              );
+            },
       );
 }

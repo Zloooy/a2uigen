@@ -7,40 +7,6 @@ part of 'row_component.dart';
 // A2uiGenPropsGenerator
 // **************************************************************************
 
-/// The generated contract of [RowProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$RowProps {
-  List<ComponentNode<ComponentImplementation>>? get children;
-
-  RowProps copyWith({List<ComponentNode<ComponentImplementation>>? children}) =>
-      _RowProps(children: children ?? this.children);
-
-  @override
-  bool operator ==(Object other) =>
-      other is _RowProps && other.children == children;
-
-  @override
-  int get hashCode => Object.hashAll(<Object?>[children]);
-
-  @override
-  String toString() => 'RowProps(children: $children)';
-}
-
-/// The generated concrete implementation of [RowProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _RowProps implements RowProps {
-  const _RowProps({this.children});
-
-  @override
-  final List<ComponentNode<ComponentImplementation>>? children;
-
-  @override
-  RowProps copyWith({List<ComponentNode<ComponentImplementation>>? children}) =>
-      _RowProps(children: children ?? this.children);
-}
-
 const Map<String, Object?> _rowSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -81,13 +47,6 @@ final ComponentApi rowComponentApi = ComponentApi(
   schema: Schema.fromMap(_rowSchema),
 );
 
-RowProps rowPropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  return _RowProps(children: raw.children('children'));
-}
-
 class $RowComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec('Row', _rowSchema);
 
@@ -101,11 +60,12 @@ class $RowComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               ChildWidgetBuilder buildChild,
-            ) => RowComponent.build(
-              context,
-              A2uiGenNode(node),
-              rowPropsFrom(raw, node),
-              buildChild,
-            ),
+            ) {
+              return RowComponent.build(
+                children: raw.children('children'),
+                buildChild: buildChild,
+                context: context,
+              );
+            },
       );
 }

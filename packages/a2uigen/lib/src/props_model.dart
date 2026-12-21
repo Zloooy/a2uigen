@@ -137,6 +137,36 @@ enum PropFieldKind {
   arrayOfNestedProps,
 }
 
+/// A framework service parameter injected into a build/call method by type.
+///
+/// The generator supplies it by the parameter's declared name; it is not an
+/// A2UI property/argument and does not appear in schema/decoder fields.
+class ServiceParam {
+  /// Creates a service parameter descriptor.
+  const ServiceParam({required this.name, required this.kind});
+
+  /// The parameter name as declared in source.
+  final String name;
+
+  /// Which service this parameter is.
+  final ServiceParamKind kind;
+}
+
+/// The supported injected services.
+enum ServiceParamKind {
+  /// Flutter `BuildContext` (component build only).
+  buildContext,
+
+  /// `A2uiGenNode` (component build only).
+  node,
+
+  /// `DataContext` (function call only).
+  dataContext,
+
+  /// `ChildWidgetBuilder` (component build only, for child-bearing components).
+  buildChild,
+}
+
 /// One property of a [PropsModel]: a constructor parameter classified by Dart
 /// type and field annotation.
 ///
@@ -313,6 +343,8 @@ class PropsModel {
     this.validate,
     this.codecs = const <CodecRef>[],
     this.traits,
+    this.serviceParams = const <ServiceParam>[],
+    this.directParams = false,
   });
 
   /// The component's contract name, from the required `@A2uiGenComponent(name)`
@@ -363,6 +395,15 @@ class PropsModel {
   /// Schema traits merged into the emitted object schema (D16/D17), read from
   /// `@A2uiGenProps(traits:)`.
   final Map<String, Object?>? traits;
+
+  /// Injected framework service parameters (named, type-recognized), in
+  /// declaration order among all params is not preserved here; only service
+  /// params are listed.
+  final List<ServiceParam> serviceParams;
+
+  /// Whether this model was read from direct named build/call parameters (Step 2)
+  /// rather than a top-level @A2uiGenProps class.
+  final bool directParams;
 
   /// How this component's children reach its builder: a child / child-list
   /// field → [ChildMode.props]; otherwise `allowAnyChild` or a non-empty
@@ -430,6 +471,8 @@ class FunctionModel {
     this.topAnyOf,
     this.codecs = const <CodecRef>[],
     this.traits,
+    this.serviceParams = const <ServiceParam>[],
+    this.directParams = false,
   });
 
   /// The function's contract name, from the required `@A2uiGenFunction(name)`
@@ -499,6 +542,12 @@ class FunctionModel {
   /// Schema traits merged into the emitted args object schema (D16/D17), read
   /// from `@A2uiGenProps(traits:)` on the args class.
   final Map<String, Object?>? traits;
+
+  /// Injected framework service parameters (named, type-recognized).
+  final List<ServiceParam> serviceParams;
+
+  /// Whether this model was read from direct named call parameters (Step 2).
+  final bool directParams;
 
   /// Whether any field writes back through the generated writer helper.
   bool get hasWritable =>

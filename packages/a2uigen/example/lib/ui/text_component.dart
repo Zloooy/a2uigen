@@ -1,12 +1,12 @@
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
+import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
-import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:material_ui/material_ui.dart';
 
 part 'text_component.a2ui.g.dart';
 
-/// The heading levels [TextProps.variant] accepts, as the enum class the
+/// The heading levels [TextComponent.build] `variant` accepts, as the enum class the
 /// classifier recognizes: a const constructor, a single `String wire` field,
 /// a `String toJson()`, and a `static T? fromJson(String?)`. The generator
 /// emits nothing for this class; it reads the wire values to spell the
@@ -36,22 +36,6 @@ enum TextVariant {
   }
 }
 
-/// The `Text` component's props: the single source of truth for its contract.
-///
-/// `text` classifies as a `DynamicString` property, so the agent may send a
-/// plain string, a `{"@path": ...}` data binding, or a `{"@call": ...}`
-/// function call — the last two are how a Text shows a value the data model
-/// holds or a function computes. `variant` is the hand-written [TextVariant]
-/// enum and classifies as an `enumerated` property.
-@A2uiGenProps()
-abstract class TextProps({
-  /// The text to show
-  @A2uiGenProp() @override required final String text,
-
-  /// The heading level to style the text with
-  @A2uiGenProp() @override final TextVariant? variant,
-}) with _$TextProps;
-
 /// The `Text` component's implementation: the generated
 /// [textComponentApi]'s contract paired with the widget that draws it.
 ///
@@ -66,9 +50,16 @@ class TextComponent extends $TextComponent {
   /// `@A2uiGenCatalog(components: [TextComponent.spec])` entry names this class.
   static const ComponentSpec spec = $TextComponent.spec;
 
-  static Widget build(BuildContext context, A2uiGenNode node, TextProps props) {
+  static Widget build({
+    /// The text to show
+    required String text,
+
+    /// The heading level to style the text with
+    TextVariant? variant,
+    required BuildContext context,
+  }) {
     final TextTheme theme = Theme.of(context).textTheme;
-    final TextStyle? style = switch (props.variant) {
+    final TextStyle? style = switch (variant) {
       TextVariant.h1 => theme.headlineLarge,
       TextVariant.h2 => theme.headlineMedium,
       TextVariant.h3 => theme.headlineSmall,
@@ -78,7 +69,7 @@ class TextComponent extends $TextComponent {
       null => null,
     };
     return Text(
-      props.text,
+      text,
       style: style == null
           ? null
           : TextStyle(fontSize: style.fontSize, fontWeight: style.fontWeight),

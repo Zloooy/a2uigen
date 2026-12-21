@@ -1,28 +1,10 @@
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
+import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
-import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:material_ui/material_ui.dart';
 
 part 'text_field_component.a2ui.g.dart';
-
-/// The `TextField` component's props: the single source of truth for its
-/// contract.
-///
-/// `label` is the static text above the field. `value` carries an
-/// [A2uiWritable] and classifies as a two-way property: the generated mixin
-/// gives it a getter that reads the bound text (unwrapping the resolved
-/// binding) and a setter that writes each edit back through the data path the
-/// SDK resolved for `value`. [canWriteValue] tells the builder whether a data
-/// path is bound at all — a literal `value` renders the field disabled.
-@A2uiGenProps()
-abstract class TextFieldProps({
-  /// The text shown above the field
-  @A2uiGenProp() @override required final String label,
-
-  /// The data path the field reads and writes
-  @A2uiGenProp(writable: A2uiWritable()) String? value,
-}) with _$TextFieldProps;
 
 /// The `TextField` component's implementation: the generated
 /// [textFieldComponentApi]'s contract paired with the widget that draws it.
@@ -39,16 +21,18 @@ class TextFieldComponent extends $TextFieldComponent {
   /// class.
   static const ComponentSpec spec = $TextFieldComponent.spec;
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    TextFieldProps props,
-  ) {
-    final String value = props.value ?? '';
+  static Widget build({
+    /// The text shown above the field
+    required String label,
+
+    /// The data path the field reads and writes
+    required A2uiWritable<String?> value,
+  }) {
+    final String text = value.value ?? '';
     return _TextField(
-      label: props.label,
-      value: value,
-      write: props.canWriteValue ? (String text) => props.value = text : null,
+      label: label,
+      value: text,
+      write: value.canWrite ? (String next) => value.write(next) : null,
     );
   }
 }

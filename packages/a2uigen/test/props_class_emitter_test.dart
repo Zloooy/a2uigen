@@ -43,7 +43,7 @@
 ///
 /// Run:
 /// ```
-/// cd packages/a2uigen && fvm flutter test test/props_class_emitter_test.dart
+/// cd packages/a2uigen && fvm dart test test/props_class_emitter_test.dart
 /// ```
 library;
 
@@ -52,7 +52,7 @@ import 'dart:io' as io;
 
 import 'package:a2uigen/src/schema_to_props/catalog_loader.dart';
 import 'package:a2uigen/src/schema_to_props/props_class_emitter.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 // =============================================================================
 // Fixtures
@@ -562,18 +562,17 @@ List<String> authoredFields(Map<String, Object?> schema) {
       .toList();
 }
 
-/// The published v1.0 basic catalog, or null when the specification checkout is
-/// absent (it lives outside `packages/a2uigen/`, so a packaged checkout has no
-/// `../../a2ui` sibling).
+/// The published v1.0 basic catalog, read from the vendored copy committed in
+/// `test/fixtures/catalogs/` (byte-identical to the upstream document; see
+/// that directory's NOTICE). The fixture is committed with the package, so
+/// this always resolves — no `a2ui/` checkout required.
 ///
-/// The path is relative to the package root — the process cwd `flutter test`
+/// The path is relative to the package root — the process cwd `dart test`
 /// runs from — so this must be called from inside a test, not while the file is
 /// being collected.
-Map<String, Object?>? readPublishedBasicCatalog() {
-  const String path = '../../a2ui/catalogs/basic/v1/catalog.json';
-  final io.File file = io.File(path);
-  if (!file.existsSync()) return null;
-  return jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+Map<String, Object?> readPublishedBasicCatalog() {
+  const String path = 'test/fixtures/catalogs/basic_v1_catalog.json';
+  return jsonDecode(io.File(path).readAsStringSync()) as Map<String, Object?>;
 }
 
 // =============================================================================
@@ -695,7 +694,7 @@ void main() {
       expect(scaffold, contains("@A2uiGenComponent('Badge')"));
       expect(
         scaffold,
-        contains('class BadgeComponent extends _\$BadgeComponent'),
+        contains('class BadgeComponent extends \$BadgeComponent'),
       );
       expect(scaffold, contains("part 'badge_component.a2ui.g.dart';"));
       expect(scaffold, contains('// GENERATED CODE - DO NOT MODIFY BY HAND'));
@@ -706,7 +705,7 @@ void main() {
       expect(scaffold, contains("@A2uiGenFunction('openUrl')"));
       expect(
         scaffold,
-        contains('class OpenUrlFunction extends _\$OpenUrlFunction'),
+        contains('class OpenUrlFunction extends \$OpenUrlFunction'),
         reason: 'the class name is the Pascal-cased function name',
       );
       expect(scaffold, contains("part 'open_url_function.a2ui.g.dart';"));
@@ -1440,16 +1439,14 @@ void main() {
   group('the published v1.0 basic catalog', () {
     // A `late final` local: the file is read on first use (inside a test), not
     // while the group is being collected.
-    late final Map<String, Object?>? catalog = readPublishedBasicCatalog();
+    late final Map<String, Object?> catalog = readPublishedBasicCatalog();
     late final CatalogEmission published;
 
     setUpAll(() {
-      if (catalog == null) return;
       published = emit(catalog);
     });
 
     test('every component and function gets its files and scaffolds', () {
-      if (catalog == null) return;
       final Map<String, Object?> components =
           catalog['components']! as Map<String, Object?>;
       final Map<String, Object?> functions =
@@ -1483,7 +1480,6 @@ void main() {
     });
 
     test('the Checkable mixin is kept as a trait rather than a field', () {
-      if (catalog == null) return;
       final String checkBox = fileOf(published, 'check_box_props.dart');
       expect(
         propsMarker(checkBox),
@@ -1499,7 +1495,6 @@ void main() {
     });
 
     test('no authored field of any published component is dropped', () {
-      if (catalog == null) return;
       final Map<String, Object?> components =
           catalog['components']! as Map<String, Object?>;
       final Map<String, Object?> defs =
@@ -1531,7 +1526,6 @@ void main() {
 
     test('the report buckets cover every property the published document '
         'emits', () {
-      if (catalog == null) return;
       expect(
         published.coverage.total,
         published.coverage.shippedCodec +

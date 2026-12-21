@@ -63,7 +63,7 @@ import 'package:a2uigen/src/props_generator.dart' show PropsGenerator;
 import 'package:a2uigen/src/props_model.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:collection/collection.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'synthetic_library.dart';
@@ -72,9 +72,11 @@ import 'synthetic_library.dart';
 // The Section-1 annotation stand-in (canonical URI) + barrel
 // -----------------------------------------------------------------------------
 
-/// The five role carriers (§2): a property's role is a nested const value held
-/// by `@A2uiGenProp`, not a second annotation. Mirrors
-/// `package:a2uigen_annotation/lib/src/annotations.dart`.
+/// The Step 2/3 role carriers and named-constructor annotation surface.
+/// Mirrors `package:a2uigen_annotation/lib/src/annotations.dart`: roles ride
+/// named constructors (`A2uiGenProp.action()`, `.call()`, `.child()`,
+/// `.children()`), never flat keys; `variants` carries `A2uiSchema` alternatives;
+/// `A2uiWritable<T>` is a typed parameter, not an annotation.
 const String _kCarriers = '''
 class A2uiAction {
   const A2uiAction({this.contract, this.oneOf});
@@ -91,8 +93,10 @@ class A2uiCall {
   final List<Object?>? oneOf;
 }
 
-class A2uiWritable {
-  const A2uiWritable();
+class A2uiWritable<T> {
+  const A2uiWritable({required this.value, this.canWrite = false});
+  final T value;
+  final bool canWrite;
 }
 
 class A2uiChild {
@@ -103,6 +107,42 @@ class A2uiChildList {
   const A2uiChildList({this.minItems});
 
   final int? minItems;
+}
+
+sealed class A2uiSchema {
+  const A2uiSchema();
+  const factory A2uiSchema.ref(A2uiGenRef ref) = A2uiRefSchema;
+  const factory A2uiSchema.functionCall(FunctionSpec spec) = A2uiFunctionCallSchema;
+  const factory A2uiSchema.raw(Map<String, Object?> map) = A2uiRawSchema;
+  const factory A2uiSchema.oneOf(List<A2uiSchema> alternatives) = A2uiOneOfSchema;
+}
+
+class A2uiRefSchema extends A2uiSchema {
+  const A2uiRefSchema(this.ref);
+  final A2uiGenRef ref;
+}
+
+class A2uiFunctionCallSchema extends A2uiSchema {
+  const A2uiFunctionCallSchema(this.spec);
+  final FunctionSpec spec;
+}
+
+class A2uiRawSchema extends A2uiSchema {
+  const A2uiRawSchema(this.map);
+  final Map<String, Object?> map;
+}
+
+class A2uiOneOfSchema extends A2uiSchema {
+  const A2uiOneOfSchema(this.alternatives);
+  final List<A2uiSchema> alternatives;
+}
+
+class A2uiGenRef {
+  final String _ref;
+  const A2uiGenRef.def(this._ref);
+  String get ref => _ref;
+  static const A2uiGenRef dataBinding = A2uiGenRef.def('common_types.json#/\$defs/DataBinding');
+  static const A2uiGenRef functionCall = A2uiGenRef.def('common_types.json#/\$defs/FunctionCall');
 }
 ''';
 
@@ -199,56 +239,28 @@ $a2uiCallContractStandIn
 $_kCarriers
 $_kSpecMarkers
 class A2uiGenProps {
-  const A2uiGenProps({this.anyOf});
+  const A2uiGenProps({this.traits, this.codecs = const <A2uiCodec<Object?>>[]});
 
-  final List<Object?>? anyOf;
+  final Map<String, Object?>? traits;
+  final List<A2uiCodec<Object?>> codecs;
 }
 
 class A2uiGenProp {
-  // FLAT keys that stay: they describe the value, not the role.
-  final String? description;
-  final Object? defaultValue;
-  final bool? required;
-  final num? minimum;
-  final int? minItems;
-  final String? format;
-  final String? type;
+  // The general constructor: ordinary props that need only validate/codec.
+  const A2uiGenProp({this.validate, this.codec});
+
+  // Role-specific named constructors (Step 2/3 API).
+  const A2uiGenProp.action({this.validate, this.codec, this.actionContract, this.variants});
+  const A2uiGenProp.call({this.validate, this.codec, this.callContract, this.variants});
+  const A2uiGenProp.child({this.validate, this.codec});
+  const A2uiGenProp.children({this.validate, this.codec, this.minItems});
+
   final bool? validate;
-  // The role carriers (at most one per annotation).
-  final A2uiAction? action;
-  final A2uiCall? call;
-  final A2uiWritable? writable;
-  final A2uiChild? child;
-  final A2uiChildList? children;
-  // Spellable ONLY so the reader can reject them (the published surface): a
-  // stand-in that omits a key the reader reads is fine, but keeping the shape
-  // identical to `package:a2uigen_annotation` means a fixture mistake fails the
-  // way it would fail in a real app.
-  final List<Object?>? oneOf;
-  final List<Object?>? anyOf;
-  final bool bindable;
-  final List<FunctionSpec>? calls;
-  final CallContract? contract;
-  const A2uiGenProp({
-    this.description,
-    this.defaultValue,
-    this.required,
-    this.minimum,
-    this.minItems,
-    this.format,
-    this.type,
-    this.validate,
-    this.action,
-    this.call,
-    this.writable,
-    this.child,
-    this.children,
-    this.oneOf,
-    this.anyOf,
-    this.bindable = false,
-    this.calls,
-    this.contract,
-  });
+  final A2uiCodec<Object?>? codec;
+  final ActionContract? actionContract;
+  final CallContract? callContract;
+  final List<A2uiSchema>? variants;
+  final int? minItems;
 }
 
 class A2uiGenComponent {
@@ -303,7 +315,9 @@ export 'src/annotations.dart'
         A2uiGenFunction,
         A2uiGenProp,
         A2uiGenProps,
+        A2uiGenRef,
         A2uiReturnType,
+        A2uiSchema,
         A2uiWritable,
         CallContract,
         ComponentSpec,
@@ -329,7 +343,7 @@ class Widget {}
 class ChildWidgetBuilder {}
 
 /// The plain-named context type the `@A2uiGenFunction` class's `call` method's
-/// second positional parameter must be — recognized by *declared name*.
+/// optional named parameter must be — recognized by *declared name*.
 class DataContext {}
 
 /// The `a2ui_core` validator result — the reader's return-type check
@@ -381,38 +395,28 @@ const String _kSimpleDeclarations =
 $_kSdkShells
 $_kBaseShells
 
-@A2uiGenProps()
-abstract class PanelProps({
-  /// A short heading
-  @A2uiGenProp()
-  required final String? heading,
-});
-
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    PanelProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// A short heading
+    required String? heading,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
-
-@A2uiGenProps()
-abstract class ShowToastArgs({
-  /// The message to show
-  @A2uiGenProp()
-  required final String? message,
-});
 
 @A2uiGenFunction('showToast', returnType: A2uiReturnType.string,
     description: 'Shows a toast message.')
 class ShowToastFunction extends \$ShowToastFunction {
   const ShowToastFunction();
 
-  static String call(ShowToastArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// The message to show
+    required String? message,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 ''';
 
@@ -426,50 +430,21 @@ $_kSdkShells
 $_kBaseShells
 $_kTextAlignEnum
 
-@A2uiGenProps()
-abstract class TableProps({
-  /// Column headers
-  @A2uiGenProp()
-  required final List<String> columns,
-  /// How the cells align
-  @A2uiGenProp()
-  final TextAlign? align,
-  /// The search string it reads and writes
-  @A2uiGenProp(writable: A2uiWritable())
-  String? query,
-});
-
 @A2uiGenComponent('Table', description: 'A data table.', allowedChildren: [])
 class TableComponent extends \$TableComponent {
   const TableComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    TableProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// Column headers
+    required List<String> columns,
+    /// How the cells align
+    TextAlign? align,
+    /// The search string it reads and writes
+    required A2uiWritable<String?> query,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
-
-@A2uiGenProps()
-abstract class CardProps({
-  /// One component to draw on top
-  @A2uiGenProp(child: A2uiChild())
-  final A2uiGenNodeRef? header,
-  /// Stacked components
-  @A2uiGenProp(children: A2uiChildList())
-  final List<A2uiGenNodeRef>? cells,
-  /// Runs when pressed
-  @A2uiGenProp(action: A2uiAction())
-  final A2uiGenActionRef? onPress,
-  @A2uiGenProp(
-    description: 'An optional whitelisted command call',
-    call: A2uiCall(
-      calls: <FunctionSpec>[CallTargets.formatPrice],
-      contract: CallContract.callOnly,
-    ),
-  )
-  final String? command,
-});
 
 @A2uiGenComponent(
   'Card',
@@ -480,30 +455,36 @@ abstract class CardProps({
 class CardComponent extends \$CardComponent {
   const CardComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    CardProps props,
-    ChildWidgetBuilder buildChild,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// One component to draw on top
+    @A2uiGenProp.child() A2uiGenNodeRef? header,
+    /// Stacked components
+    @A2uiGenProp.children() List<A2uiGenNodeRef>? cells,
+    /// Runs when pressed
+    @A2uiGenProp.action() A2uiGenActionRef? onPress,
+    @A2uiGenProp.call(
+      callContract: CallContract.callOnly,
+      variants: <A2uiSchema>[
+        A2uiSchema.functionCall(CallTargets.formatPrice),
+      ],
+    )
+    String? command,
+    required BuildContext context,
+    required A2uiGenNode node,
+    required ChildWidgetBuilder buildChild,
+  }) => throw UnimplementedError();
 }
-
-@A2uiGenProps()
-abstract class PanelProps({
-  /// A short heading
-  @A2uiGenProp()
-  required final String? heading,
-});
 
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    PanelProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// A short heading
+    required String? heading,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 /// The const [FunctionSpec] carrier the `call:` whitelist on `CardProps.command`
@@ -516,55 +497,43 @@ class CallTargets {
   );
 }
 
-@A2uiGenProps()
-abstract class FormatPriceArgs({
-  /// The amount
-  @A2uiGenProp()
-  required final num value,
-  /// ISO 4217 code
-  @A2uiGenProp()
-  final String? currency,
-});
-
 @A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string,
     description: 'Formats an amount as currency.',
     allowedCallers: AllowedCallers.agentOnly)
 class FormatPriceFunction extends \$FormatPriceFunction {
   const FormatPriceFunction();
 
-  static String call(FormatPriceArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// The amount
+    required num value,
+    /// ISO 4217 code
+    String? currency,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
-
-@A2uiGenProps()
-abstract class OpenUrlArgs({
-  /// The URL to open
-  @A2uiGenProp()
-  required final String? url,
-});
 
 @A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
     description: 'Opens a URL in the browser.', requiresUserActivation: true)
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();
 
-  static void call(OpenUrlArgs args, DataContext context) {}
+  static void call({
+    /// The URL to open
+    required String? url,
+    DataContext? dataContext,
+  }) {}
 }
-
-@A2uiGenProps()
-abstract class ShowToastArgs({
-  /// The message to show
-  @A2uiGenProp()
-  required final String? message,
-});
 
 @A2uiGenFunction('showToast', returnType: A2uiReturnType.string,
     description: 'Shows a toast message.')
 class ShowToastFunction extends \$ShowToastFunction {
   const ShowToastFunction();
 
-  static String call(ShowToastArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// The message to show
+    required String? message,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 ''';
 

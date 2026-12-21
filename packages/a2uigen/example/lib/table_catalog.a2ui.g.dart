@@ -80,17 +80,17 @@ Properties:
 Component: CheckBox
 Properties:
 - label (required, string): The text shown beside the box
-- value (optional, boolean, writable): The data path the box reads and writes
+- value (required, boolean, writable): The data path the box reads and writes
 
 Component: TextField
 Properties:
 - label (required, string): The text shown above the field
-- value (optional, string, writable): The data path the field reads and writes
+- value (required, string, writable): The data path the field reads and writes
 
 Component: DurationPicker
 Properties:
 - label (required, string): The text shown above the field
-- value (optional, integer, writable): The data path holding a duration in whole minutes
+- value (required, integer, writable): The data path holding a duration in whole minutes
 
 Function: alert
 Description: Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button's onPress. This function has no return value.
@@ -110,8 +110,10 @@ Function: startTimer
 Description: Starts a named timer. Each second it writes the remaining seconds to the data path "/timers/<name>" and their mm:ss clock to "/timers/<name>-clock", so bind a Text prop to those paths to show the countdown. Give "seconds" to count down from them and stop at zero; omit it for a stopwatch that counts up until stopTimer. Starting a running timer resets it. This function has no return value.
 Return type: void
 Arguments:
-- name (required, string): The timer name; its ticks write /timers/<name>
-- seconds (optional, integer): The whole seconds to count down from; the timer stops at zero. Omit it for a stopwatch that counts up and runs until stopTimer.
+- name (required, string): The timer name; its ticks write `/timers/<name>`
+- seconds (optional, integer): The whole seconds to count down from; the timer stops at zero.
+
+Omit it for a stopwatch that counts up and runs until stopTimer.
 
 Function: stopTimer
 Description: Stops the named timer started by startTimer. The last value stays at "/timers/<name>". This function has no return value.

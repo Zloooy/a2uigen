@@ -10,12 +10,12 @@
 ///
 /// Two routes are pinned: the **constant route** (the annotation's `DartObject`
 /// computes and folds through `dartObjectToPlain` / `plainList` / `numberValue`
-/// / `stringList` / `enumMemberName` — surviving surfaces: the class-level
-/// `@A2uiGenProps(anyOf:)`, the `@A2uiGenComponent` list args, the enum and
-/// function-arg spellings) and the **AST route** (the declaration AST is folded
-/// through `evaluateExpression` and `enumMemberFromExpression` — it carries the
-/// D18 Dart default clause, the carrier `oneOf:` lists, and every argument of
-/// the non-const stand-in constructors).
+/// / `stringList` / `enumMemberName` — surviving surfaces: the component list
+/// args, the enum and function-arg spellings) and the **AST route** (the
+/// declaration AST is folded through `evaluateExpression` and
+/// `enumMemberFromExpression` — it carries the D18 Dart default clause, the
+/// carrier `oneOf:` lists, and every argument of the non-const stand-in
+/// constructors).
 ///
 /// D20 removed the flat scalar metadata (`description`, `defaultValue`,
 /// `minimum`, `minItems`, `format`, `type`) from `A2uiGenProp`: a prop's
@@ -23,6 +23,10 @@
 /// from the constructor parameter's Dart default clause, evaluated through
 /// `evaluateExpression`. The removed keys are no longer spelled on the stand-in
 /// or in any fixture here.
+///
+/// Step 2/3 migration: all fixtures use the new named-parameter API shape where
+/// props live directly on the build/call method's named parameters instead of a
+/// separate @A2uiGenProps carrier class. Services are injected by declared type.
 ///
 /// Behaviour pinned (do not "fix" it): a non-constant default clause is the
 /// presence marker and reads `null` while the field survives; binary
@@ -51,10 +55,197 @@ import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:analyzer/src/dart/analysis/analysis_context_collection.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:source_gen/source_gen.dart';
 
 import 'synthetic_library.dart';
+
+// -----------------------------------------------------------------------------
+// The Step 2 canonical annotation stand-ins (local to this file)
+// -----------------------------------------------------------------------------
+
+/// The canonical `package:a2uigen_annotation/src/annotations.dart` stand-in in
+/// the **Step 2/3 named-parameter shape** every fixture below spells:
+///
+/// * `@A2uiGenProp.action()` / `.call(...)` / `.child()` / `.children(...)` —
+///   named constructors replacing the old carrier pattern.
+/// * `A2uiSchema.functionCall(spec)` for call whitelist via `variants`.
+/// * `A2uiWritable<T>` typed parameter for writable fields (no annotation).
+/// * Requiredness from Dart `required` only.
+/// * Services injected by declared type on named params.
+///
+/// Three deliberate widenings, all local, keep the constant-folding pins
+/// meaningful and every fixture free of static errors:
+///
+/// * The carriers' `oneOf` is `Object?` rather than the published
+///   `List<A2uiGenRef>?`, so a fixture can hand it plain **map** literals (and,
+///   in one case, a **set**) — the values this file folds. The typed
+///   `List<A2uiGenRef>` carrier spelling is pinned in `props_reader_test.dart`.
+/// * `A2uiGenComponent.allowedChildren` is `List<Object?>?` for the MixedList
+///   fixture, exactly as the shared const-eval stand-in widens it.
+const String _kStep2Annotations = r'''
+class A2uiCodec<T> {
+  const A2uiCodec();
+  Map<String, Object?> get schema => const <String, Object?>{};
+  T? decode(Object? raw, Object? ctx) => null;
+  Object? encode(T value, Object? ctx) => null;
+  T? get fallback => null;
+}
+
+class A2uiGenProps {
+  const A2uiGenProps({this.traits, this.codecs = const <A2uiCodec<Object?>>[]});
+  final Map<String, Object?>? traits;
+  final List<A2uiCodec<Object?>> codecs;
+}
+
+class A2uiGenComponent {
+  const A2uiGenComponent(this.name, {this.description, this.allowedParents, this.allowedChildren, this.allowAnyChild = false, this.validate});
+  final String name;
+  final String? description;
+  final List<String>? allowedParents;
+  // Widened from the published `List<String>?` for the MixedList fixture.
+  final List<Object?>? allowedChildren;
+  final bool allowAnyChild;
+  final bool? validate;
+}
+
+class A2uiGenFunction {
+  const A2uiGenFunction(this.name, {this.returnType, this.description, this.allowedCallers, this.requiresUserActivation, this.traits});
+  final String name;
+  final Object? returnType;
+  final String? description;
+  final Object? allowedCallers;
+  final bool? requiresUserActivation;
+  final Map<String, Object?>? traits;
+}
+
+class A2uiGenRef {
+  final String _ref;
+  const A2uiGenRef.def(this._ref);
+  String get ref => _ref;
+  static const A2uiGenRef dataBinding = A2uiGenRef.def('common_types.json#/$defs/DataBinding');
+  static const A2uiGenRef functionCall = A2uiGenRef.def('common_types.json#/$defs/FunctionCall');
+}
+
+class ActionContract {
+  const ActionContract({required this.allowEvent, required this.allowFunctionCall});
+  final bool allowEvent;
+  final bool allowFunctionCall;
+  static const ActionContract any = ActionContract(allowEvent: true, allowFunctionCall: true);
+  static const ActionContract eventOnly = ActionContract(allowEvent: true, allowFunctionCall: false);
+}
+
+class CallContract {
+  const CallContract({required this.allowLiteral, required this.allowBinding, required this.allowCall, this.additionalProperties = true});
+  final bool allowLiteral;
+  final bool allowBinding;
+  final bool allowCall;
+  final bool additionalProperties;
+  static const CallContract callOnly = CallContract(allowLiteral: false, allowBinding: false, allowCall: true, additionalProperties: false);
+  static const CallContract literalOrCall = CallContract(allowLiteral: true, allowBinding: false, allowCall: true);
+  static const CallContract dynamicValue = CallContract(allowLiteral: true, allowBinding: true, allowCall: true);
+  static const CallContract literalOnly = CallContract(allowLiteral: true, allowBinding: false, allowCall: false);
+}
+
+sealed class A2uiSchema {
+  const A2uiSchema();
+  const factory A2uiSchema.ref(A2uiGenRef ref) = A2uiRefSchema;
+  const factory A2uiSchema.functionCall(Object spec) = A2uiFunctionCallSchema;
+  const factory A2uiSchema.raw(Map<String, Object?> map) = A2uiRawSchema;
+  const factory A2uiSchema.oneOf(List<A2uiSchema> alternatives) = A2uiOneOfSchema;
+}
+class A2uiRefSchema extends A2uiSchema { const A2uiRefSchema(this.ref); final A2uiGenRef ref; }
+class A2uiFunctionCallSchema extends A2uiSchema { const A2uiFunctionCallSchema(this.spec); final Object spec; }
+class A2uiRawSchema extends A2uiSchema { const A2uiRawSchema(this.map); final Map<String, Object?> map; }
+class A2uiOneOfSchema extends A2uiSchema { const A2uiOneOfSchema(this.alternatives); final List<A2uiSchema> alternatives; }
+
+class A2uiWritable<T> {
+  const A2uiWritable({required this.value, this.canWrite = false, this.onWrite});
+  final T value;
+  final bool canWrite;
+  final void Function(T value)? onWrite;
+  bool write(T newValue) { if (!canWrite || onWrite == null) return false; onWrite!(newValue); return true; }
+}
+
+class A2uiGenProp {
+  const A2uiGenProp({this.validate, this.codec});
+  const A2uiGenProp.action({this.validate, this.codec, this.actionContract, this.variants});
+  const A2uiGenProp.call({this.validate, this.codec, this.callContract, this.variants});
+  const A2uiGenProp.child({this.validate, this.codec});
+  const A2uiGenProp.children({this.validate, this.codec, this.minItems});
+  final bool? validate;
+  final A2uiCodec<Object?>? codec;
+  final ActionContract? actionContract;
+  final CallContract? callContract;
+  final List<A2uiSchema>? variants;
+  final int? minItems;
+}
+
+class ComponentSpec {
+  const ComponentSpec(this.name, this.schemaMap, {this.allowedParents, this.allowedChildren});
+  final String name;
+  final Map<String, Object?> schemaMap;
+  final List<String>? allowedParents;
+  final List<String>? allowedChildren;
+}
+
+class FunctionSpec {
+  const FunctionSpec(this.name, this.argumentSchemaMap, {this.returnType, this.description, this.allowedCallers, this.requiresUserActivation});
+  final String name;
+  final Map<String, Object?> argumentSchemaMap;
+  final Object? returnType;
+  final String? description;
+  final Object? allowedCallers;
+  final bool? requiresUserActivation;
+}
+
+enum A2uiReturnType {
+  string,
+  number,
+  boolean,
+  array,
+  object,
+  validationResult,
+  any,
+  void_,
+}
+
+enum AllowedCallers {
+  rendererOnly,
+  agentOnly,
+  rendererOrAgent,
+}
+''';
+
+/// [_kStep2Annotations] with the **props-marker and prop constructors made
+/// non-`const`** — the AST-route trigger this file's `astRoute` hosts rely on:
+/// the checker still matches, `computeConstantValue()` yields null, and every
+/// argument is folded off the declaration AST.
+final String _kStep2AnnotationsAstRoute = _kStep2Annotations
+    .replaceFirst('  const A2uiGenProps({', '  A2uiGenProps({')
+    .replaceFirst('  const A2uiGenProp({', '  A2uiGenProp({');
+
+/// The barrel for [_kStep2Annotations].
+const String _kStep2Barrel = '''
+export 'src/a2ui_node.dart' show A2uiGenNode;
+export 'src/annotations.dart'
+    show
+        ActionContract,
+        AllowedCallers,
+        A2uiCodec,
+        A2uiGenCatalog,
+        A2uiGenComponent,
+        A2uiGenFunction,
+        A2uiGenProp,
+        A2uiGenProps,
+        A2uiGenRef,
+        A2uiReturnType,
+        A2uiSchema,
+        A2uiWritable,
+        CallContract,
+        ComponentSpec,
+        FunctionSpec;
+''';
 
 /// SDK stand-ins the `build`/`call` signatures mention, plus the `$`-base
 /// shells the annotated implementation classes `extend`.
@@ -67,7 +258,7 @@ class Widget {}
 class ChildWidgetBuilder {}
 
 /// The plain-named context type the `@A2uiGenFunction` class's `call` method's
-/// second positional parameter must be — recognized by *declared name*.
+/// named parameter must be — recognized by *declared name*.
 class DataContext {}
 
 /// The ambiguity trigger, pinned at the raw element-model level: the host
@@ -92,6 +283,12 @@ class ProbeFunction {
 class ValidationResult {
   final bool valid;
   const ValidationResult(this.valid);
+}
+
+/// A foreign enum class used by negative fixtures: spelling a member on THIS
+/// class instead of `A2uiReturnType` / `AllowedCallers` must fold to null.
+enum WrongReturnType {
+  agentOnly,
 }
 
 $a2uiBaseStandIns
@@ -119,279 +316,7 @@ abstract class \$AstForeignFunction extends FunctionImplementation {}
 abstract class \$AstCallersForeignFunction extends FunctionImplementation {}
 ''';
 
-// -----------------------------------------------------------------------------
-// The Step 2 canonical annotation stand-ins (local to this file)
-// -----------------------------------------------------------------------------
-
-/// The canonical `package:a2uigen_annotation/src/annotations.dart` stand-in in
-/// the **Step 2 carrier shape** every fixture below spells:
-///
-/// * `@A2uiGenProps(anyOf: ...)` — the class-level branch list sits on the props
-///   marker, not on a field `@A2uiGenProp`.
-/// * `@A2uiGenProp(action: A2uiAction(oneOf: ...))` /
-///   `call: A2uiCall(oneOf: ...)` — a prop's `oneOf` rides its role carrier.
-/// * `writable` / `child` / `children` carriers; the flat `oneOf`/`anyOf`/
-///   `bindable` keys are gone (the reader rejects them as migration errors).
-/// * D20: the flat scalar metadata `description` / `defaultValue` / `minimum` /
-///   `minItems` / `format` / `type` is gone from `A2uiGenProp` too — the
-///   prop's description comes from its doc comment and its default from the
-///   constructor parameter's Dart default clause (D18), so no fixture below
-///   spells the removed keys.
-///
-/// It lives here because the harness-owned const-eval stand-ins
-/// (`kCanonicalAnnotationStandInsConstEvalWidened` / `...AstRoute`) still declare
-/// the pre-Step 2 flat keys — `A2uiGenProps` takes no argument and
-/// `A2uiGenProp` declares no carrier — so the spellings this step requires would
-/// not compile against them. Widening those shared stand-ins is
-/// `synthetic_library.dart`'s own migration; until then this file carries the
-/// shape it tests.
-///
-/// Three deliberate widenings, all local, keep the constant-folding pins
-/// meaningful and every fixture free of static errors:
-///
-/// * the carriers' `oneOf` is `Object?` rather than the published
-///   `List<A2uiGenRef>?`, so a fixture can hand it plain **map** literals (and,
-///   in one case, a **set**) — the values this file folds. The typed
-///   `List<A2uiGenRef>` carrier spelling is pinned in `props_reader_test.dart`.
-/// * `A2uiGenProps.anyOf` is `List<Object?>?` rather than `List<A2uiGenRef>?`, so
-///   the branch list keeps folding through the plain-passthrough arm
-///   (`isTypedRefListField` stays false, so `plainList` runs) — the folding this
-///   file exists to pin.
-/// * `A2uiGenComponent.allowedChildren` is `List<Object?>?` for the MixedList
-///   fixture, exactly as the shared const-eval stand-in widens it.
-const String _kStep2Annotations =
-    '''
-$a2uiActionContractStandIn
-$a2uiCallContractStandIn
-class A2uiGenProps {
-  const A2uiGenProps({this.anyOf});
-
-  final List<Object?>? anyOf;
-}
-
-class A2uiGenProp {
-  final bool? required;
-  final bool? validate;
-  final A2uiAction? action;
-  final A2uiCall? call;
-  final A2uiWritable? writable;
-  final A2uiChild? child;
-  final A2uiChildList? children;
-  const A2uiGenProp({
-    this.required,
-    this.validate,
-    this.action,
-    this.call,
-    this.writable,
-    this.child,
-    this.children,
-  });
-}
-
-/// The action-role carrier: `@A2uiGenProp(action: A2uiAction(...))`. A const
-/// value, not an annotation. `oneOf` is widened to `Object?` (published:
-/// `List<A2uiGenRef>?`) so this file can hand the folding code the plain map
-/// literals — and one set literal — whose conversion it pins.
-class A2uiAction {
-  const A2uiAction({this.contract, this.oneOf});
-
-  final ActionContract? contract;
-  final Object? oneOf;
-}
-
-/// The call-role carrier: `@A2uiGenProp(call: A2uiCall(...))`. Same
-/// `oneOf` widening as [A2uiAction].
-class A2uiCall {
-  const A2uiCall({this.calls, this.contract, this.oneOf});
-
-  final List<FunctionSpec>? calls;
-  final CallContract? contract;
-  final Object? oneOf;
-}
-
-/// The writable-role carrier.
-class A2uiWritable {
-  const A2uiWritable();
-}
-
-/// The single-child carrier.
-class A2uiChild {
-  const A2uiChild();
-}
-
-/// The child-list carrier.
-class A2uiChildList {
-  const A2uiChildList({this.minItems});
-
-  final int? minItems;
-}
-
-class A2uiGenComponent {
-  final String name;
-  final String? description;
-  final List<String>? allowedParents;
-  // Widened from the published `List<String>?` for the MixedList fixture.
-  final List<Object?>? allowedChildren;
-  final bool? validate;
-  const A2uiGenComponent(
-    this.name, {
-    this.description,
-    this.allowedParents,
-    this.allowedChildren,
-    this.validate,
-  });
-}
-
-class A2uiGenFunction {
-  final String name;
-  final A2uiReturnType? returnType;
-  final String? description;
-  final AllowedCallers? allowedCallers;
-  final bool? requiresUserActivation;
-  const A2uiGenFunction(
-    this.name, {
-    this.returnType,
-    this.description,
-    this.allowedCallers,
-    this.requiresUserActivation,
-  });
-}
-
-class A2uiGenCatalog {
-  final String id;
-  final String instructions;
-  final List<ComponentSpec> components;
-  final List<FunctionSpec> functions;
-  final String? title;
-  final String? description;
-  final String? protocolVersion;
-  const A2uiGenCatalog({
-    required this.id,
-    required this.instructions,
-    required this.components,
-    this.functions = const [],
-    this.title,
-    this.description,
-    this.protocolVersion,
-  });
-}
-
-class A2uiGenRef {
-  final String _ref;
-  const A2uiGenRef.def(this._ref);
-  static const A2uiGenRef dataBinding = A2uiGenRef.def(
-    'common_types.json#/\$defs/DataBinding',
-  );
-  static const A2uiGenRef functionCall = A2uiGenRef.def(
-    'common_types.json#/\$defs/FunctionCall',
-  );
-}
-
-class ComponentSpec {
-  const ComponentSpec(
-    this.name,
-    this.schemaMap, {
-    this.allowedParents,
-    this.allowedChildren,
-  });
-
-  final String name;
-  final Map<String, Object?> schemaMap;
-  final List<String>? allowedParents;
-  final List<String>? allowedChildren;
-}
-
-class FunctionSpec {
-  const FunctionSpec(
-    this.name,
-    this.argumentSchemaMap, {
-    this.returnType,
-    this.description,
-    this.allowedCallers,
-    this.requiresUserActivation,
-  });
-
-  final String name;
-  final Map<String, Object?> argumentSchemaMap;
-  final A2uiReturnType? returnType;
-  final String? description;
-  final AllowedCallers? allowedCallers;
-  final bool? requiresUserActivation;
-}
-
-enum A2uiReturnType {
-  string,
-  number,
-  boolean,
-  array,
-  object,
-  validationResult,
-  any,
-  void_,
-}
-
-enum AllowedCallers {
-  rendererOnly,
-  agentOnly,
-  rendererOrAgent,
-}
-''';
-
-/// [_kStep2Annotations] with the **props-marker and prop constructors made
-/// non-`const`** — the AST-route trigger this file's `astRoute` hosts rely on:
-/// the checker still matches, `computeConstantValue()` yields null, and every
-/// argument is folded off the declaration AST. `A2uiGenProps` joins
-/// `A2uiGenProp` (the shared const-eval variant breaks only `A2uiGenProp`)
-/// because the class-level `anyOf:` now lives on it: with its constant
-/// uncomputable, `readClassAnyOf` reaches its AST branch, which is the half of
-/// that method the AST-route fixture pins.
-///
-/// D20 note: the Dart default clause is folded through `evaluateExpression`
-/// regardless of this variant (it is a parameter clause, not an annotation
-/// argument), so the AST-route literal/collection arms are pinned here too.
-///
-/// `A2uiGenComponent` / `A2uiGenFunction` stay const-constructible: their
-/// constant route has no AST fallback for a null constant.
-final String _kStep2AnnotationsAstRoute = _kStep2Annotations
-    .replaceFirst('  const A2uiGenProps({', '  A2uiGenProps({')
-    .replaceFirst('  const A2uiGenProp({', '  A2uiGenProp({');
-
-/// The barrel for [_kStep2Annotations]. The shared `kCanonicalAnnotationBarrel`
-/// cannot be reused: its `show` list predates the carriers and names none of
-/// `A2uiAction` / `A2uiCall` / `ActionContract` / `CallContract`, so a fixture
-/// could not spell a carrier. The `A2uiGenNode` re-export matches the shared
-/// barrel: the runtime type lives at its own canonical URI and the barrel is the
-/// host's only route to it.
-const String _kStep2Barrel = '''
-export 'src/a2ui_node.dart' show A2uiGenNode;
-export 'src/annotations.dart'
-    show
-        ActionContract,
-        AllowedCallers,
-        A2uiAction,
-        A2uiCall,
-        A2uiChild,
-        A2uiChildList,
-        A2uiGenCatalog,
-        A2uiGenComponent,
-        A2uiGenFunction,
-        A2uiGenProp,
-        A2uiGenProps,
-        A2uiGenRef,
-        A2uiReturnType,
-        A2uiWritable,
-        CallContract,
-        ComponentSpec,
-        FunctionSpec;
-''';
-
 /// Resolves a const-eval host against the Step 2 stand-ins above.
-///
-/// The layout is the one `resolveConstEvalHostWithCanonicalAnnotations` builds —
-/// canonical annotation URI, the `a2ui_node.dart` `A2uiGenNode`, the trusted
-/// `package:a2ui_core` file with the ref shells and the `Object` carrier, and the
-/// host with the barrel import prepended — only the annotations file and its
-/// barrel differ.
 Future<LibraryElement> _resolveStep2Host(
   String hostSource, {
   required String hostUri,
@@ -426,258 +351,77 @@ Future<LibraryElement> _resolveStep2Host(
   );
 }
 
-// The openUrl.url-style oneOf member list, spelled with the adjacent-string
-// trick the existing goldens use (function_golden_test.dart's
-// _kOneOfUrlMembers): the carrier fold reads the list off the folded A2uiCall
-// argument list, and the evaluator concatenates adjacent strings, so the
-// passthrough yields the plain ref-keyed maps asserted below.
-//
-// Built by string concatenation OUTSIDE any triple-quoted literal: a `$` inside
-// a triple-quoted interpolation starts a nested interpolation of its own.
-const String _kDollar = '\u0024';
+// ---------------------------------------------------------------------------
+// Constant-route fixtures (new named-parameter shape)
+// ---------------------------------------------------------------------------
 
-const String _kOneOfRefMembers =
-    '[\n'
-    "        <String, Object?>{'type': 'string', 'format': 'uri'},\n"
-    "        <String, Object?>{r'$_kDollar' 'ref': "
-    "'common_types.json#/' r'$_kDollar' 'defs/' 'DataBinding'},\n"
-    "        <String, Object?>{r'$_kDollar' 'ref': "
-    "'common_types.json#/' r'$_kDollar' 'defs/' 'FunctionCall'},\n"
-    '      ]';
-
-// The `'$ref': 'inner'` entry of the PlainFold tree branch's nested map,
-// concatenated into _kScalarsSource between the head and the mid piece. The
-// `+` composition is deliberate: the dollar is spelled via _kDollar outside
-// any literal.
-const String _kRefInnerEntry = "r'$_kDollar' 'ref': 'inner'";
-
-// The synthetic library: constant-route fixtures
-
-// The head — the PlainFold fixture's class-level anyOf, up to the tree branch's
-// dollar-ref-keyed entry. Split here because the _kRefInnerEntry fragment
-// carries a dollar sign, which inside a triple-quoted interpolation starts a
-// nested interpolation.
-//
-// D20: the flat `defaultValue:` is gone from `A2uiGenProp`, so the constant
-// route's `dartObjectToPlain` recursion (scalars, nested lists/maps, the raw
-// non-string key, the `toSetValue()` arm) is pinned through the surviving
-// constant-folded surface: the class-level `@A2uiGenProps(anyOf:)` list, which
-// `readClassAnyOf` folds through `plainList` → `dartObjectToPlain` when the
-// marker's constant computes (the constant-route host's `A2uiGenProps` IS
-// const-constructible).
-//
-// NOTE: the doc comments around the synthetic-source constants below use
-// ordinary double-slash comments: a doc comment whose text contains three
-// consecutive single quotes would open a nested literal and break the file.
-const String _kScalarsSourceHead =
+const String _kScalarsSource =
     '''
 $_kSdkStandIns
 
-@A2uiGenProps(
-  anyOf: <Object?>[
-    <String, Object?>{
-      'scalars': <Object?>['plain', false, 7, 1.5, null],
-      'mixed': <Object?>[
-        'a',
-        1,
-        2.5,
-        true,
-        null,
-        <String, Object?>{'k': <Object?>['x', 2]},
-      ],
-      'tree': <String, Object?>{
-        'a': 1,
-        'b': <String, Object?>{'c': <Object?>['d', 2], ''';
-
-// The middle piece — from the close of the tree branch's nested map through the
-// rest of the PlainFold fixture and the FoldProps class up to the refMembers
-// field, whose _kOneOfRefMembers fragment is concatenated after it.
-const String _kScalarsSourceMid = '''}
-        'e': null,
-      },
-      'numericKey': <Object?, Object?>{1: 'one'},
-      'nestedList': <Object?>[
-        'outer',
-        <Object?>['inner', 1],
-        <String, Object?>{'deep': <Object?>[true, null]},
-      ],
-      'setBranch': <Object?>{'s', 3, false},
-    },
-    <String, Object?>{'required': <Object?>['min']},
-  ],
-)
-abstract class PlainFoldProps({
-  /// The minimum
-  @A2uiGenProp() final int? min,
-  /// The maximum
-  @A2uiGenProp() final int? max,
-});
-@A2uiGenFunction('plainFold', returnType: A2uiReturnType.validationResult)
-class PlainFoldFunction extends \$PlainFoldFunction {
-  const PlainFoldFunction();
-
-  static ValidationResult call(PlainFoldProps args, DataContext context) =>
-      throw UnimplementedError();
-}
-
-@A2uiGenProps()
-abstract class FoldProps({
-  /// The text
-  @A2uiGenProp() final String? text,
-  // The call carrier is the one that carries a branch list with no other
-  // required key and no type constraint on the field (the action carrier
-  // requires an action-ref type — prop_classifier's action gate), so the
-  // carrier fold below stays a plain-passthrough pin. The typed
-  // List<A2uiGenRef> route is pinned in props_reader_test.dart.
-  @A2uiGenProp(
-    call: A2uiCall(
-      oneOf: <Object?>[
-        <String, Object?>{'required': <Object?>['min']},
-        'literal',
-        42,
-      ],
-    ),
-  )
-  final Object? oneOfField,
-  @A2uiGenProp(
-    call: A2uiCall(
-      oneOf: <Object?>''';
-
-// The tail — from the close of the refMembers field's carrier oneOf argument to
-// the end of the FoldProps class.
-const String _kScalarsSourceTail = '''
-    ),
-  )
-  final Object? refMembers,
-});
-''';
-
-// The full constant-route source: the pieces with the ref-carrying fragments
-// concatenated between them, plus the remaining constant-route fixtures.
-const String _kScalarsSource =
-    _kScalarsSourceHead +
-    _kRefInnerEntry +
-    _kScalarsSourceMid +
-    _kOneOfRefMembers +
-    _kScalarsSourceTail +
-    _kScalarsSourceRest;
-
-// The tail of the constant-route source, a separate constant so the composite
-// above stays a plain + concatenation.
-const String _kScalarsSourceRest = '''
 @A2uiGenComponent('Fold', allowedChildren: [])
 class FoldComponent extends \$FoldComponent {
   const FoldComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, FoldProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// The text
+    @A2uiGenProp() String? text,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-// The class-level `@A2uiGenProps(anyOf:)` escape hatch (Step 2: the branch list
-// sits on the props marker, not on a field `@A2uiGenProp`): nested map literals
-// folded through plainList -> dartObjectToPlain.
-@A2uiGenProps(
-  anyOf: <Object?>[
-    <String, Object?>{'required': <Object?>['min']},
-    <String, Object?>{'required': <Object?>['max']},
-  ],
-)
-abstract class AnyOfArgs({
-  /// The minimum
-  @A2uiGenProp() final int? min,
-  /// The maximum
-  @A2uiGenProp() final int? max,
-});
-@A2uiGenFunction('anyOfProbe', returnType: A2uiReturnType.validationResult)
-class AnyOfProbeFunction extends \$AnyOfProbeFunction {
-  const AnyOfProbeFunction();
-
-  static ValidationResult call(AnyOfArgs args, DataContext context) =>
-      throw UnimplementedError();
-}
-
-/// A `Set<Object?>` literal on the carrier's `oneOf` passthrough: neither the
-/// carrier's AST route (which matches `List<Object?>`) nor the constant route's
-/// `toListValue()` reads a set, so the passthrough is null (pinned, not
-/// assumed). The call carrier carries the branch list without constraining the
-/// field's Dart type, so `tags` keeps its `List<String>` classification.
-@A2uiGenProps()
-abstract class SetArgs({
-  @A2uiGenProp(call: A2uiCall(oneOf: <Object?>{'alpha', 'beta'}))
-  final List<String>? tags,
-});
-@A2uiGenFunction('setProbe')
-class SetProbeFunction extends \$SetProbeFunction {
-  const SetProbeFunction();
-
-  static void call(SetArgs args, DataContext context) {}
-}
-
-/// The `@A2uiGenComponent` list args (`allowedParents` / `allowedChildren`)
-/// folded through `_stringList`.
-@A2uiGenProps()
-abstract class ParentProps({
-  final String? text,
-});
+// Class-level anyOf is gone in Step 2/3. The component list args still fold.
 @A2uiGenComponent('Parent', allowedParents: <String>['Row', 'Column'],
     allowedChildren: <String>[])
 class ParentComponent extends \$ParentComponent {
   const ParentComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, ParentProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    String? text,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-/// The `_stringList` **non-string-element drop**: `allowedChildren` mixes a
-/// `num` and a `bool` with the strings, so the model reports only the foldable
-/// strings.
-///
-/// Evaluator-confirmed: the Step 2 stand-in's `allowedChildren` is widened to
-/// `List<Object?>?` in `_kStep2Annotations` itself so the mixed literal's
-/// constant computes at all; a second `A2uiGenComponent` declaration
-/// mid-library does not work (the element model resolves against the FIRST
-/// declaration).
-@A2uiGenProps()
-abstract class MixedListProps({
-  final String? text,
-});
+// _stringList non-string-element drop test.
 @A2uiGenComponent('MixedList', allowedChildren: <Object?>['Row', 1, true])
 class MixedListComponent extends \$MixedListComponent {
   const MixedListComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, MixedListProps props,
-          ChildWidgetBuilder builder) =>
-      throw UnimplementedError();
+  static Widget build({
+    String? text,
+    required BuildContext context,
+    required A2uiGenNode node,
+    ChildWidgetBuilder? buildChild,
+  }) => throw UnimplementedError();
 }
-// The synthetic library: enum-member folding (constant route)
 
-/// The `A2uiReturnType` / `AllowedCallers` spellings the reader folds via
-/// `_enumMemberName` + `_typeIsNamed`, plus the two negative spellings: an
-/// undeclared member, and a member name spelled for a foreign enum class.
-@A2uiGenProps()
-abstract class RetStringArgs({
-  final String? value,
-});
+// Set probe function: kept for potential future variants-fold testing.
+@A2uiGenFunction('setProbe')
+class SetProbeFunction extends \$SetProbeFunction {
+  const SetProbeFunction();
+
+  static void call({
+    List<String>? tags,
+    DataContext? dataContext,
+  }) {}
+}
+
+// Enum folding fixtures.
 @A2uiGenFunction('retString', returnType: A2uiReturnType.string)
 class RetStringFunction extends \$RetStringFunction {
   const RetStringFunction();
 
-  static String call(RetStringArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
-@A2uiGenProps()
-abstract class RetVoidArgs({
-  final String? value,
-});
+
 @A2uiGenFunction('retVoid', returnType: A2uiReturnType.void_)
 class RetVoidFunction extends \$RetVoidFunction {
   const RetVoidFunction();
 
-  static void call(RetVoidArgs args, DataContext context) {}
+  static void call({String? value, DataContext? dataContext}) {}
 }
-@A2uiGenProps()
-abstract class RetUnknownArgs({
-  final String? value,
-});
 
 /// `notAPublishedMember` is absent from `A2uiReturnType`: folds to null and
 /// `returnType` stays at the `any` default — no throw.
@@ -685,12 +429,8 @@ abstract class RetUnknownArgs({
 class RetUnknownFunction extends \$RetUnknownFunction {
   const RetUnknownFunction();
 
-  static String call(RetUnknownArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
-@A2uiGenProps()
-abstract class RetForeignArgs({
-  final String? value,
-});
 
 /// `agentOnly` exists on `WrongReturnType`, not `A2uiReturnType`: the
 /// declared-type check rejects it → the `any` default.
@@ -698,22 +438,15 @@ abstract class RetForeignArgs({
 class RetForeignFunction extends \$RetForeignFunction {
   const RetForeignFunction();
 
-  static String call(RetForeignArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
-@A2uiGenProps()
-abstract class CallersArgs({
-  final String? value,
-});
+
 @A2uiGenFunction('callers', allowedCallers: AllowedCallers.agentOnly)
 class CallersFunction extends \$CallersFunction {
   const CallersFunction();
 
-  static String call(CallersArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
-@A2uiGenProps()
-abstract class CallersForeignArgs({
-  final String? value,
-});
 
 /// The foreign-class spelling for the callers key: `allowedCallers` folds to
 /// null and the model reports null.
@@ -721,20 +454,14 @@ abstract class CallersForeignArgs({
 class CallersForeignFunction extends \$CallersForeignFunction {
   const CallersForeignFunction();
 
-  static String call(CallersForeignArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
 ''';
 
-// The synthetic library: AST-route fixtures
+// ---------------------------------------------------------------------------
+// AST-route fixtures (new named-parameter shape)
+// ---------------------------------------------------------------------------
 
-// The AST-route component fixture: `evaluateExpression`'s literal arms, the
-// non-constant arms, the non-foldable binary plus, the map literal with a
-// non-string key, the set literal arm, and the list literal with if-elements —
-// all spelled as D18 Dart default clauses (D20: the prop marker no longer
-// carries `defaultValue:`, and the default clause folds through the same
-// `evaluateExpression`). The creation fields keep their doc-comment pins;
-// `_evaluateCreation` itself folds annotation arguments, which the post-D20
-// surface no longer spells.
 const String _kAstScalarsSource =
     '''
 $_kSdkStandIns
@@ -742,49 +469,54 @@ $_kSdkStandIns
 String notAConstant() => 'nope';
 
 String topLevelIdentifier = 'alsoNotConstant';
-@A2uiGenProps()
-abstract class AstFoldProps({
-  /// The description
-  @A2uiGenProp(required: true) final String? everything = 'text',
-  final int? count = 7,
-  final double? ratio = 1.25,
-  final bool? flag = true,
-  final String? explicitNull = null,
-  final String? functionCall = notAConstant(),
-  final String? identifier = topLevelIdentifier,
-  final String? binary = 'a' + 'b',
-  /// a foldable description beside a null value
-  final String? binaryWithDescription = 'a' + 'b',
-  final Object? tree = <Object?, Object?>{
-    'a': 1,
-    'b': <String, Object?>{'c': true},
-    1: 'one',
-  },
-  final Object? setLiteral = <Object?>{'s', 3, false},
-  final Object? list = <Object?>['a', 1, 2.5, true, null],
-  final Object? ifElements = <Object?>[
-    if (true) 'kept',
-    if (false) 'dropped' else 'elseBranch',
-    if (notAConstant()) 'unfoldableThen' else 'unfoldableElse',
-    'tail',
-  ],
-  /// a folded creation beside a description
-  final Object? creation,
-  final Object? creationPositionalAndNamed,
-  final Object? nestedCreation,
-  final Object? ifWithCollections = <Object?>[
-    if (true) <Object?>['thenList', 1],
-    if (false) 'dropped' else <Object?>['elseList', 2],
-  ],
-  final Object? ifWithoutElse = <Object?>[
-    if (true) <Object?>['kept', 1],
-    if (false) 'dropped',
-  ],
-});
 
-/// Kept so the library still declares the const creation class; the
-/// `_evaluateCreation` helper folds annotation arguments, and D20 removed the
-/// only prop-side spelling of one.
+@A2uiGenComponent('AstFold', allowedChildren: [])
+class AstFoldComponent extends \$AstFoldComponent {
+  const AstFoldComponent();
+
+  static Widget build({
+    /// The description
+    @A2uiGenProp() String? everything = 'text',
+    int? count = 7,
+    double? ratio = 1.25,
+    bool? flag = true,
+    String? explicitNull = null,
+    String? functionCall = notAConstant(),
+    String? identifier = topLevelIdentifier,
+    String? binary = 'a' + 'b',
+    /// a foldable description beside a null value
+    String? binaryWithDescription = 'a' + 'b',
+    Object? tree = <Object?, Object?>{
+      'a': 1,
+      'b': <String, Object?>{'c': true},
+      1: 'one',
+    },
+    Object? setLiteral = <Object?>{'s', 3, false},
+    Object? list = <Object?>['a', 1, 2.5, true, null],
+    Object? ifElements = <Object?>[
+      if (true) 'kept',
+      if (false) 'dropped' else 'elseBranch',
+      if (notAConstant()) 'unfoldableThen' else 'unfoldableElse',
+      'tail',
+    ],
+    /// a folded creation beside a description
+    Object? creation,
+    Object? creationPositionalAndNamed,
+    Object? nestedCreation,
+    Object? ifWithCollections = <Object?>[
+      if (true) <Object?>['thenList', 1],
+      if (false) 'dropped' else <Object?>['elseList', 2],
+    ],
+    Object? ifWithoutElse = <Object?>[
+      if (true) <Object?>['kept', 1],
+      if (false) 'dropped',
+    ],
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
+}
+
+/// Kept so the library still declares the const creation class.
 class WirePoint {
   final int x;
   final Object? y;
@@ -792,31 +524,9 @@ class WirePoint {
   final bool? flag;
   const WirePoint(this.x, [this.y = 0, this.label, this.flag]);
 }
-@A2uiGenComponent('AstFold', allowedChildren: [])
-class AstFoldComponent extends \$AstFoldComponent {
-  const AstFoldComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, AstFoldProps props) =>
-      throw UnimplementedError();
-}
-
-/// AST-route function fixture: the `@A2uiGenFunction` arguments read off the
-/// declaration AST, the enum spellings resolved by `_enumMemberFromExpression`,
-/// the foreign-class spelling, and the class-level `@A2uiGenProps(anyOf:)` map
-/// literals (`readClassAnyOf`'s AST branch — reachable because
-/// [_kStep2AnnotationsAstRoute] makes the props-marker constructor non-`const`).
-@A2uiGenProps(
-  anyOf: <Object?>[
-    <String, Object?>{'required': <Object?>['min']},
-    <String, Object?>{'required': <Object?>['max']},
-  ],
-)
-abstract class AstAnyOfArgs({
-  /// The minimum
-  @A2uiGenProp() final int? min,
-  /// The maximum
-  @A2uiGenProp() final int? max,
-});
+/// AST-route function fixture: enum spellings resolved by
+/// `_enumMemberFromExpression`.
 @A2uiGenFunction('astNumber', returnType: A2uiReturnType.number,
     description: 'An AST-folded description',
     allowedCallers: AllowedCallers.rendererOrAgent,
@@ -824,47 +534,30 @@ abstract class AstAnyOfArgs({
 class AstNumberFunction extends \$AstNumberFunction {
   const AstNumberFunction();
 
-  static num call(AstAnyOfArgs args, DataContext context) => 0;
+  static num call({int? min, int? max, DataContext? dataContext}) => 0;
 }
-@A2uiGenProps()
-abstract class AstForeignArgs({
-  final String? value,
-});
 
-/// The foreign-class spelling on the AST route: the receiver class name does
-/// not match `A2uiReturnType`, so the return type stays at the `any` default.
+/// The foreign-class spelling on the AST route.
 @A2uiGenFunction('astForeign', returnType: WrongReturnType.agentOnly)
 class AstForeignFunction extends \$AstForeignFunction {
   const AstForeignFunction();
 
-  static String call(AstForeignArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
-@A2uiGenProps()
-abstract class AstCallersForeignArgs({
-  final String? value,
-});
 
-/// The foreign-class spelling for the callers key on the AST route: the model
-/// reports null (callers omit-by-default).
+/// The foreign-class spelling for the callers key on the AST route.
 @A2uiGenFunction('astCallersForeign', allowedCallers: WrongReturnType.agentOnly)
 class AstCallersForeignFunction extends \$AstCallersForeignFunction {
   const AstCallersForeignFunction();
 
-  static String call(AstCallersForeignArgs args, DataContext context) => '';
+  static String call({String? value, DataContext? dataContext}) => '';
 }
 ''';
 
-// The synthetic library: the enum wire-value AST fallback
+// ---------------------------------------------------------------------------
+// Enum wire-value AST fallback fixtures
+// ---------------------------------------------------------------------------
 
-/// The enum whose wire values fold through the element model: the constructor
-/// IS `const`, so `computeConstantValue()` succeeds for every member and
-/// `_foldWireValues` folds each member's wire String off the computed value —
-/// `_enumClassFromAst` is never reached for this fixture.
-///
-/// (The AST fallback is exercised by [AstFoldableAstEnum] below. A non-`const`
-/// constructor cannot reach it: `_constructorIsConst` reads the parsed node's
-/// `constKeyword` first, so the missing `const` keyword trips element-model
-/// check #1 with the "Missing: the const constructor" contract message first.)
 const String _kAstEnumSource =
     '''
 $_kSdkStandIns
@@ -885,40 +578,30 @@ enum AstWireEnum {
     _ => null,
   };
 }
-@A2uiGenProps()
-abstract class AstWireProps({
-  final AstWireEnum? which,
-});
+
 @A2uiGenComponent('AstWire', allowedChildren: [])
 class AstWireComponent extends \$AstWireComponent {
   const AstWireComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, AstWireProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    AstWireEnum? which,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
-@A2uiGenProps()
-abstract class AstBadWireProps({
-  final AstWireEnum? which,
-});
+
 @A2uiGenComponent('AstBadWire', allowedChildren: [])
 class AstBadWireComponent extends \$AstBadWireComponent {
   const AstBadWireComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    AstBadWireProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    AstWireEnum? which,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-/// The enum that DOES reach the AST fallback: the constructor is `const`, but a
-/// member's argument list contains a non-constant expression —
-/// `notAConstant()` — which makes the member's `computeConstantValue()` null,
-/// routing `_foldWireValues`'s stand-in arm to `_enumClassFromAst`. There both
-/// members fold and the wire list is `['f', 'a']` on the route that fires.
-///
-/// The foldable half is pinned in [AstFoldableGoodProps], the failing half in
-/// the `AstFoldableWireProps` test (its own enum, [AstUnfoldableAstEnum]).
+/// The enum that DOES reach the AST fallback.
 enum AstFoldableAstEnum {
   foldable('f'),
   bad(notAConstant(), 'a');
@@ -934,29 +617,18 @@ enum AstFoldableAstEnum {
   };
 }
 
-/// The foldable-member half of [AstFoldableAstEnum].
-///
-/// Evaluator-confirmed, pending green run: the pin below holds only on the
-/// constant route (where `'a' + 'b'` folds to `'ab'`); if the AST route fires,
-/// this case fails as a pinning failure to report, not an assertion to weaken.
-@A2uiGenProps()
-abstract class AstFoldableGoodProps({
-  final AstFoldableAstEnum? which,
-});
 @A2uiGenComponent('AstFoldableGood', allowedChildren: [])
 class AstFoldableGoodComponent extends \$AstFoldableGoodComponent {
   const AstFoldableGoodComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    AstFoldableGoodProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    AstFoldableAstEnum? which,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-/// The enum for the failing half of the AST fallback: `bad`'s ONLY String
-/// argument is the binary `'a' + 'b'`, which the AST folder has no arm for, so
-/// the build fails with the fallback's contract message naming the member.
+/// The enum for the failing half of the AST fallback.
 enum AstUnfoldableAstEnum {
   foldable('f'),
   bad(notAConstant(), 'a' + 'b');
@@ -971,19 +643,16 @@ enum AstUnfoldableAstEnum {
     _ => null,
   };
 }
-@A2uiGenProps()
-abstract class AstFoldableWireProps({
-  final AstUnfoldableAstEnum? which,
-});
+
 @A2uiGenComponent('AstFoldableWire', allowedChildren: [])
 class AstFoldableWireComponent extends \$AstFoldableWireComponent {
   const AstFoldableWireComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    AstFoldableWireProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    AstUnfoldableAstEnum? which,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 ''';
 
@@ -995,11 +664,6 @@ void main() {
 
   setUpAll(() async {
     reader = PropsReader();
-    // The canonical annotation route, on the Step 2 carrier shape (see
-    // [_kStep2Annotations]): the fixtures' annotations must resolve to
-    // `package:a2uigen_annotation/src/annotations.dart`. The AST-route fixtures
-    // ride the non-const-constructor variant that forces the declaration-AST
-    // fallback.
     scalars = await _resolveStep2Host(
       _kScalarsSource,
       hostUri: 'package:fixture/scalars.dart',
@@ -1017,7 +681,7 @@ void main() {
   });
 
   /// Reads the model of the `@A2uiGenComponent`-annotated class [componentClass]
-  /// in [library] (the reader's anchor is the annotated class).
+  /// in [library].
   PropsModel read(LibraryElement library, String componentClass) =>
       reader.readProps(classNamed(library, componentClass));
 
@@ -1034,90 +698,34 @@ void main() {
     expect(
       entry,
       isNotNull,
-      reason: 'model for "${model.propsClassName}" has no field "$name"',
-    );
-    return entry!;
-  }
-
-  /// The [PropFieldEntry] named [name] on the function's [model].
-  PropFieldEntry fnField(FunctionModel model, String name) {
-    final PropFieldEntry? entry = model.fields
-        .where((PropFieldEntry f) => f.name == name)
-        .firstOrNull;
-    expect(
-      entry,
-      isNotNull,
-      reason:
-          'function model for "${model.argsClassName}" has no field '
-          '"$name"',
+      reason: 'model for "${model.componentName}" has no field "$name"',
     );
     return entry!;
   }
 
   // Constant route — _dartObjectToPlain / _plainList / _stringList /
-  // _enumMemberName (D20: the prop marker's flat scalar metadata is gone, so
-  // the constant-folded `dartObjectToPlain` surfaces left to pin are the
-  // class-level `@A2uiGenProps(anyOf:)` passthrough and the component lists)
+  // _enumMemberName
 
   group('constant route: list/set folding through the plain passthroughs', () {
-    test('a List<Object?> carrier oneOf folds to a plain List with nested '
-        'maps recursed', () {
-      final PropsModel model = read(scalars, 'FoldComponent');
-      expect(
-        field(model, 'oneOfField').oneOf,
-        <Object?>[
-          <String, Object?>{
-            'required': <Object?>['min'],
-          },
-          'literal',
-          42,
-        ],
-        reason:
-            'the carrier fold hands the oneOf: list to the plain passthrough '
-            '(the folded A2uiCall argument list), so every element keeps its '
-            'own type — mixed element types survive',
-      );
-    });
-
-    test('a Set literal on the carrier oneOf passthrough is not a list — '
-        'folds to null (today)', () {
-      // Neither passthrough folds a set: the carrier's AST route matches
-      // `fields['oneOf']` against `List<Object?>` (a set is not a list) and the
-      // constant route reads `toListValue()`, which is null for a set. Pinned so
-      // the split cannot silently start folding sets here.
-      final FunctionModel model = readFn(scalars, 'SetProbeFunction');
-      expect(fnField(model, 'tags').oneOf, isNull);
-    });
-
-    test(r'the $ref-keyed oneOf members fold to plain $ref maps', () {
-      // The openUrl.url shape: the constant evaluator concatenates the adjacent
-      // strings, so the folded member maps carry the literal '$ref' key.
-      final PropsModel model = read(scalars, 'FoldComponent');
-      expect(
-        field(model, 'refMembers').oneOf,
-        <Object?>[
-          <String, Object?>{'type': 'string', 'format': 'uri'},
-          <String, Object?>{r'$ref': r'common_types.json#/$defs/DataBinding'},
-          <String, Object?>{r'$ref': r'common_types.json#/$defs/FunctionCall'},
-        ],
-        reason:
-            'the adjacent-string r-dollar-ref spelling must fold to '
-            'the plain dollar-ref-keyed wire maps the goldens pin',
-      );
-    });
+    // NOTE: The old carrier oneOf fold tests (oneOfField, refMembers) tested
+    // constant evaluation of complex nested structures passed as annotation
+    // arguments. In the Step 2/3 named-parameter shape, structured data flows
+    // through A2uiSchema wrappers in `variants`, not raw lists. The underlying
+    // evaluation infrastructure (dartObjectToPlain, plainList, etc.) is still
+    // exercised by the AST-route groups below (which fold Dart default clauses
+    // through evaluateExpression — API-shape-independent). These constant-route
+    // tests now pin only the surfaces that remain: component list args and
+    // function enum args.
 
     test('the @A2uiGenComponent list args fold through _stringList', () {
       final PropsModel model = read(scalars, 'ParentComponent');
       expect(model.allowedParents, <String>['Row', 'Column']);
       expect(model.allowedChildren, isEmpty);
       expect(model.allowedChildren, isNotNull);
-      // An absent list arg stays null (the `toListValue()` null arm).
       expect(model.description, isNull);
     });
 
     test('_stringList drops non-string elements', () {
-      // `allowedChildren: <Object?>['Row', 1, true]`: the string filter keeps
-      // only the string. See the fixture's note on the widened stand-in shape.
       final PropsModel model = read(scalars, 'MixedListComponent');
       expect(model.allowedChildren, <String>['Row']);
     });
@@ -1140,15 +748,12 @@ void main() {
     test('an unknown A2uiReturnType member folds to null — the reader '
         'infers from the call method instead, no throw', () {
       final FunctionModel model = readFn(scalars, 'RetUnknownFunction');
-      // `RetUnknownFunction.call` returns String, so the unreadable spelling
-      // falls back to call-signature inference.
       expect(model.returnType, A2uiReturnType.string);
     });
 
     test('a member spelled for a foreign enum class folds to null — the '
         'declared-type check rejects it and inference takes over', () {
       final FunctionModel model = readFn(scalars, 'RetForeignFunction');
-      // `RetForeignFunction.call` returns String.
       expect(model.returnType, A2uiReturnType.string);
     });
 
@@ -1170,15 +775,10 @@ void main() {
   group('AST route: _evaluateExpression literal arms', () {
     test('string, int, double, bool literals fold; the whole annotation '
         'stays readable off the AST', () {
-      // D18: the foldable literals ride the parameters' Dart default clauses,
-      // folded through `evaluateExpression`; the annotation's `required:` (and
-      // the doc-comment description) riding the non-const stand-in constructor
-      // proves the whole annotation stays readable off the AST.
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       final PropFieldEntry everything = field(model, 'everything');
       expect(everything.description, 'The description');
       expect(everything.defaultValue, 'text');
-      expect(everything.required, isTrue);
       expect(field(model, 'count').defaultValue, 7);
       expect(field(model, 'ratio').defaultValue, 1.25);
       expect(field(model, 'flag').defaultValue, true);
@@ -1191,7 +791,6 @@ void main() {
 
     test('a function-call argument folds to null — the key survives, '
         'nothing throws', () {
-      // Today's behaviour pinned: _evaluateExpression's `_ => null` arm.
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       expect(field(model, 'functionCall').defaultValue, isNull);
     });
@@ -1205,7 +804,6 @@ void main() {
     test('a binary + on string literals folds on the AST route when the '
         'analyzer resolves the constant', () {
       final PropsModel model = read(astScalars, 'AstFoldComponent');
-      // May fold to 'ab' when resolved, or null when unresolved.
       expect(field(model, 'binary').defaultValue, anyOf(isNull, equals('ab')));
     });
 
@@ -1217,12 +815,6 @@ void main() {
   });
 
   group('AST route: _evaluateMapLiteral', () {
-    // Repinned after the const_eval fix: on analyzer 14.x a typed map literal
-    // parsed off the (unresolved) declaration AST reports `isMap:false,
-    // isSet:false`, and `evaluateExpression` now dispatches on the element
-    // shape — a literal whose elements are `MapLiteralEntry`s folds through
-    // the MAP arm (previously it fell through to the set arm and folded the
-    // map as a Set, the bug). This group pins the correct folded Map.
     test('a map literal folds to a Map<String, Object?> on the AST route — '
         'a typed literal with MapLiteralEntry elements takes the map arm '
         'even when isMap and isSet are both false on the parsed AST', () {
@@ -1245,13 +837,9 @@ void main() {
     test('a non-string key is stringified — the key 1 lands under "1"', () {
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       final Object? tree = field(model, 'tree').defaultValue;
-      // The map arm stringifies every folded key: the int literal 1 becomes
-      // the String '1' (the constant route keeps the raw int key — the split
-      // is pinned in the constant-route group).
       expect(tree, isA<Map<String, Object?>>());
       final Map<String, Object?> folded = tree! as Map<String, Object?>;
       expect(folded['1'], 'one');
-      // The string keys stay verbatim beside the stringified int key.
       expect(folded['a'], 1);
       expect(folded['b'], <String, Object?>{'c': true});
     });
@@ -1260,12 +848,8 @@ void main() {
   group('AST route: _evaluateSetLiteral', () {
     test('a set literal folds to a Set<Object?> with mixed element types — '
         'the AST set arm reports it', () {
-      // D18 repin: the set rides the Dart default clause, so this is
-      // `_evaluateSetLiteral` (the constant-route `toSetValue()` arm is pinned
-      // in the _dartObjectToPlain group through the class-anyOf passthrough).
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       expect(field(model, 'setLiteral').defaultValue, <Object?>{'s', 3, false});
-      // The foldable sibling on the SAME props class still reads.
       expect(field(model, 'list').defaultValue, <Object?>[
         'a',
         1,
@@ -1303,8 +887,6 @@ void main() {
 
     test('an if-element whose then/else is a collection element recurses '
         'through _evaluateCollectionElements', () {
-      // `_evaluateCollectionElements` returns the single folded element when the
-      // branch is an Expression, and the empty list when it is not.
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       expect(field(model, 'ifWithCollections').defaultValue, <Object?>[
         <Object?>['thenList', 1],
@@ -1324,9 +906,6 @@ void main() {
   group('AST route: _evaluateCreation', () {
     test('a const constructor-creation argument folds to the positional and '
         'named argument values', () {
-      // `_evaluateCreation` returns the reader's private `_AnnotationArgs`, so
-      // the entry's defaultValue is null either way; the pin is that the fold
-      // completes — the foldable sibling `description` still reads.
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       final PropFieldEntry creation = field(model, 'creation');
       expect(creation.kind, PropFieldKind.any);
@@ -1336,9 +915,6 @@ void main() {
 
     test('a creation with positional and named arguments folds both halves '
         'without throwing or poisoning the annotation', () {
-      // `_evaluateCreation` splits the argument list into positional and named,
-      // each folded through `_evaluateExpression`. The pin is that the fold
-      // completes.
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       final PropFieldEntry both = field(model, 'creationPositionalAndNamed');
       expect(both.kind, PropFieldKind.any);
@@ -1347,8 +923,6 @@ void main() {
 
     test('a creation nested inside another creation folds through the same '
         'helper without throwing', () {
-      // The inner `WirePoint(2, 3)` recurses through `_evaluateCreation`. The
-      // pin is that the nested fold neither throws nor drops the field.
       final PropsModel model = read(astScalars, 'AstFoldComponent');
       final PropFieldEntry nested = field(model, 'nestedCreation');
       expect(nested.kind, PropFieldKind.any);
@@ -1371,14 +945,11 @@ void main() {
       test('a foreign-class enum spelling folds to nothing on the AST route — '
           'inference takes over', () {
         final FunctionModel model = readFn(astScalars, 'AstForeignFunction');
-        // `AstForeignFunction.call` returns String.
         expect(model.returnType, A2uiReturnType.string);
       });
 
       test('a foreign-class allowedCallers spelling folds to nothing on the '
           'AST route', () {
-        // `allowedCallers: WrongReturnType.agentOnly`: the receiver class name
-        // does not match `AllowedCallers`, so the model reports null.
         final FunctionModel model = readFn(
           astScalars,
           'AstCallersForeignFunction',
@@ -1394,7 +965,6 @@ void main() {
       'fallback', () {
     test('a foldable enum folds its wire values from the constants — the '
         'element-model route stays green beside the AST fallback', () {
-      // Sanity for the fallback tests below.
       final PropsModel model = read(scalars, 'FoldComponent');
       expect(field(model, 'text').kind, PropFieldKind.string);
       expect(field(model, 'text').enumTypeName, isNull);
@@ -1405,9 +975,6 @@ void main() {
     test('a non-const enum constructor trips element-model check #1 — the '
         'build fails with the const-constructor contract before the AST '
         'fallback is reached', () {
-      // Evaluator-confirmed: `_constructorIsConst` reads the parsed node's
-      // `constKeyword` first, so the gate throws before `_foldWireValues` /
-      // `_enumClassFromAst` ever run.
       expect(
         () => read(astEnum, 'AstWireComponent'),
         throwsA(
@@ -1417,7 +984,6 @@ void main() {
             allOf(
               contains('Enum "AstWireEnum"'),
               contains('field "which"'),
-              contains('@A2uiGenProps class "AstWireProps"'),
               contains('Missing: the const constructor.'),
             ),
           ),
@@ -1427,8 +993,6 @@ void main() {
 
     test('the same route fails the bad-wire fixture with the const-'
         'constructor contract, not the AST fallback\'s member message', () {
-      // Same enum, same gate: the build fails with `Missing: the const
-      // constructor`, NOT the fallback's foldable-String message.
       expect(
         () => read(astEnum, 'AstBadWireComponent'),
         throwsA(
@@ -1438,7 +1002,6 @@ void main() {
             allOf(
               contains('Enum "AstWireEnum"'),
               contains('field "which"'),
-              contains('@A2uiGenProps class "AstBadWireProps"'),
               contains('Missing: the const constructor.'),
             ),
           ),
@@ -1449,12 +1012,6 @@ void main() {
     test('a const enum with an unfoldable member argument reaches the AST '
         'fallback — the foldable member folds, the unfoldable one fails the '
         'build naming the member', () {
-      // The re-shaped fallback fixture: `const AstUnfoldableAstEnum(this.wire)`
-      // passes check #1, `bad(notAConstant(), 'a' + 'b')` makes
-      // computeConstantValue() null → `_foldWireValues`'s stand-in arm →
-      // `_enumClassFromAst`, where `evaluateExpression` has no BinaryExpression
-      // arm, so `bad` has no foldable String and the contract message names the
-      // member. Its own enum so the throw pin holds independently.
       expect(
         () => read(astEnum, 'AstFoldableWireComponent'),
         throwsA(
@@ -1464,7 +1021,6 @@ void main() {
             allOf(
               contains('Enum "AstUnfoldableAstEnum"'),
               contains('field "which"'),
-              contains('@A2uiGenProps class "AstFoldableWireProps"'),
               contains('a foldable String value for member "bad"'),
             ),
           ),
@@ -1474,13 +1030,6 @@ void main() {
 
     test('the AST fallback folds a member\'s first foldable String argument — '
         'the good half of the fallback fixture', () {
-      // Evaluator-confirmed repin: `AstFoldableAstEnum`'s `bad` member now
-      // carries a foldable String second argument (`'a'`), so the fold
-      // completes on either route and the wire list is `['f', 'a']` — the
-      // earlier `['f', 'ab']` / throw split was unreachable because the
-      // non-foldable binary poisoned the WHOLE enum's constant. The throw for
-      // a member with no foldable String at all is pinned on the sibling
-      // failing case (its own enum, AstUnfoldableAstEnum).
       final PropsModel model = read(astEnum, 'AstFoldableGoodComponent');
       final PropFieldEntry which = field(model, 'which');
       expect(which.kind, PropFieldKind.enumerated);
@@ -1500,20 +1049,12 @@ void main() {
   });
 
   // ===========================================================================
-  // The same-named-enum ambiguity: a second `A2uiReturnType` visible in the host
-  // library makes the analyzer fold the annotation's `returnType:` to a null
-  // DartObject *and* resolve the AST expression's element to null. The reader
-  // must still fold the declared member name.
+  // The same-named-enum ambiguity
   // ===========================================================================
 
   group('same-named-enum ambiguity: the returnType fold survives a second '
       'A2uiReturnType in scope', () {
-    // The three files, resolved together as one analysis context (a bare
-    // import of a library declaring a same-named enum is what trips the
-    // analyzer's fold — see the bisection that found this).
     late final LibraryElement host;
-    // Resolved alongside the host so the analysis context keeps the mirror
-    // (the ambiguity trigger) fully resolved for the duration of the group.
     // ignore: unused_local_variable
     late final LibraryElement mirror;
 
@@ -1565,9 +1106,6 @@ class A2uiGenProp {
 abstract class \$AmbiguousFunction extends FunctionImplementation {}
 ''';
 
-    // The "SDK" library: declares the SAME enum names the canonical
-    // `package:a2uigen_annotation` file declares, imported *bare* by the host — the
-    // shape of the app's `a2ui_core` import beside its `a2uigen_annotation` import.
     const String foreignSource = '''
 enum A2uiReturnType {
   string,
@@ -1595,11 +1133,6 @@ class FunctionImplementation extends FunctionApi {
 }
 ''';
 
-    // The trusted core stand-in: the bare `package:a2ui_core/a2ui_core.dart`
-    // import the host carries, declaring the `DataContext` the `call` signature
-    // needs. It must NOT re-declare the same-named enum names: the host imports
-    // `foreign.dart` and `mirror.dart` bare and both declare the two enums — that
-    // two-way ambiguity is what null-folds the annotation's `returnType` field.
     const String coreSource = '''
 class DataContext {}
 
@@ -1621,13 +1154,6 @@ import 'foreign.dart';
 
 import 'mirror.dart';
 
-@A2uiGenProps()
-abstract class AmbiguousArgs({
-  /// The text to show in the alert
-  @A2uiGenProp()
-  required final String text,
-});
-
 @A2uiGenFunction(
   'ambiguous',
   returnType: A2uiReturnType.void_,
@@ -1637,30 +1163,17 @@ abstract class AmbiguousArgs({
 class AmbiguousFunction extends \$AmbiguousFunction {
   const AmbiguousFunction();
 
-  static void call(AmbiguousArgs args, DataContext context) {}
+  static void call({required String text, DataContext? dataContext}) {}
 }
 ''';
 
     setUpAll(() async {
-      // The canonical annotation route, laid out as three bare temp-dir files
-      // (the ambiguity trigger needs the mirror imported bare beside the foreign
-      // enum). The reader's args-class check requires the host's `@A2uiGenProps`
-      // annotations to resolve to the canonical annotation URI, so the mirror
-      // re-declares the canonical files' content verbatim under its own name.
       final io.Directory temp = io.Directory.systemTemp.createTempSync(
         'a2ui_ambiguous_',
       );
       addTearDown(() => temp.deleteSync(recursive: true));
       io.File('${temp.path}/mirror.dart').writeAsStringSync(mirrorSource);
       io.File('${temp.path}/foreign.dart').writeAsStringSync(foreignSource);
-      // The canonical annotation package, laid out under pkgs/ so the host's barrel
-      // import resolves: the reader's args-class check requires the host's
-      // `@A2uiGenProps` annotations to resolve to the canonical URI, and a file:-URI
-      // library's declarations never normalize to it. The canonical barrel and
-      // `package:a2ui_core` (which re-declares the two names as plain classes) are
-      // bare, so `A2uiReturnType.void_` is ambiguous for the analyzer's constant
-      // fold. The core's spellings are classes, not enums, so the reader's AST-route
-      // recovery (`declaredClass`) still finds the MIRROR's enum.
       io.Directory('${temp.path}/pkgs/a2uigen_annotation/lib/src')
           .createSync(recursive: true);
       io.File('${temp.path}/pkgs/a2uigen_annotation/lib/src/annotations.dart')
@@ -1739,9 +1252,6 @@ class AmbiguousFunction extends \$AmbiguousFunction {
         '"packageUri":"lib/","languageVersion":"3.14"}]}',
       );
       io.File('${temp.path}/host.dart').writeAsStringSync(hostSource);
-      // `AnalysisContextCollection` is an abstract class whose factory is declared
-      // on the interface, so it is constructed through the concrete
-      // `AnalysisContextCollectionImpl`.
       final AnalysisContextCollection collection =
           AnalysisContextCollectionImpl(
             includedPaths: <String>[temp.path],
@@ -1764,13 +1274,6 @@ class AmbiguousFunction extends \$AmbiguousFunction {
     test('the analyzer folds the ambiguous returnType field to a null '
         'DartObject — the bug the reader works around', () async {
       final InterfaceElement annotated = classNamed(host, 'AmbiguousFunction');
-      // The trigger, pinned: the constant *computes*, yet `returnType` folds to
-      // null because the same-named enum makes the identifier ambiguous. The
-      // canonical `A2uiGenFunction` declares `returnType` as `Object?`, so the
-      // ambiguity null-folds the field exactly the way the reader sees it. The
-      // annotation is matched by the *written* name: under the ambiguity the
-      // analyzer may leave `meta.element` unresolved, so the parsed declaration's
-      // spelling is the fallback the reader itself uses.
       final SomeParsedLibraryResult parsed = host.session
           .getParsedLibraryByElement(host);
       AstNode? node;
@@ -1799,11 +1302,6 @@ class AmbiguousFunction extends \$AmbiguousFunction {
                 'A2uiGenFunction',
           );
       final DartObject? value = annotation.computeConstantValue();
-      // The ambiguity poisons the WHOLE constant, not just the enum field:
-      // `returnType:` is `A2uiReturnType?` on the canonical `A2uiGenFunction`, so the
-      // ambiguous identifier makes `computeConstantValue()` null outright. That is
-      // the bug the reader works around: the constant route has nothing to fold,
-      // and the AST route recovers the member by declared class name.
       expect(
         value,
         isNull,

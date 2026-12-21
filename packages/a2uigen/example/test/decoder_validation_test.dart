@@ -14,10 +14,12 @@
 /// `assert`, so it is pinned as an `AssertionError` — which only fires because
 /// Flutter tests run in debug mode.
 ///
-/// The widget pump uses a lenient twin of `QuietBadgeComponent` (same builder,
-/// a permissive schema): the SDK's `PayloadValidator` rejects schema-invalid
-/// payloads before the builder runs, so the lenient twin is the harness-side
-/// stand-in for a catalog that under-declares its contract.
+/// In the new directParams API, there are no standalone `xxxPropsFrom` decoder
+/// functions — validation is inlined into each component's `$XComponent` adapter
+/// builder. These tests exercise the validation behavior through the widget
+/// pump path (catalog → renderer → component build), which triggers the inline
+/// decoder. The lenient twin harness remains for testing opted-out components
+/// whose permissive schema lets malformed payloads reach the builder.
 library;
 
 import 'package:a2ui_core/a2ui_core.dart';
@@ -86,23 +88,6 @@ final CatalogImplementation _fixtureCatalog = CatalogImplementation(
   protocolVersion: A2uiProtocolVersion.v1_0,
 );
 
-ComponentNode<ComponentImplementation> _dummyNode() {
-  final SurfaceModel<ComponentImplementation> surface =
-      SurfaceModel<ComponentImplementation>(
-        'dummy',
-        defaultCatalog: _fixtureCatalog,
-        protocolVersion: '1.0',
-      );
-  addTearDown(surface.dispose);
-  surface.componentsModel.addComponent(
-    ComponentModel('root', 'QuietBadge', <String, Object?>{}),
-  );
-  final NodeResolver<ComponentImplementation> resolver =
-      NodeResolver<ComponentImplementation>(surface);
-  addTearDown(resolver.dispose);
-  return resolver.rootNode.peek()!;
-}
-
 /// Pumps a QuietBadge surface from [props] through the lenient component.
 Future<void> _pumpQuietBadge(
   WidgetTester tester,
@@ -136,214 +121,12 @@ Future<void> _pumpQuietBadge(
 }
 
 void main() {
-  // (a) The validating Badge: every malformed payload trips its decoder check.
-
-  group('badgePropsFrom trips the decoder checks', () {
-    test('tags shorter than minItems trips the minItems assert', () {
-      expect(
-        () =>
-            badgePropsFrom(ComponentProps(_Payloads.emptyTags()), _dummyNode()),
-        throwsA(
-          isA<AssertionError>().having(
-            (AssertionError e) => e.toString(),
-            'message',
-            contains('Badge.tags: expected at least 1 item'),
-          ),
-        ),
-      );
-    });
-
-    test('an unknown tone wire value hard-fails the enum decode and the '
-        'message carries the RAW wire string', () {
-      // Release-safe: a `throw FormatException`, not an `assert` — an unknown
-      // enum value must not silently decode to null in a release build.
-      expect(
-        () => badgePropsFrom(
-          ComponentProps(_Payloads.unknownTone()),
-          _dummyNode(),
-        ),
-        throwsA(
-          isA<FormatException>().having(
-            (FormatException e) => e.toString(),
-            'message',
-            contains('Badge.tone: purple is not a BadgeTone value'),
-          ),
-        ),
-      );
-    });
-
-    test('a missing required label falls back to the empty string', () {
-      // `label` is a required String, which emits the DynamicString union: it
-      // may bind a not-yet-set path, so the decoder carries no presence
-      // assert (presence is validated by the schema) and the absent value
-      // falls back to `''`.
-      final BadgeProps props = badgePropsFrom(
-        ComponentProps(_Payloads.missingLabel()),
-        _dummyNode(),
-      );
-      expect(props.label, isEmpty);
-    });
-
-    test('a missing tags key trips the minItems assert too: raw.list() reads '
-        'the absent key as the empty list', () {
-      expect(
-        () => badgePropsFrom(
-          ComponentProps(<String, Object?>{'tone': 'info', 'label': 'hello'}),
-          _dummyNode(),
-        ),
-        throwsA(
-          isA<AssertionError>().having(
-            (AssertionError e) => e.toString(),
-            'message',
-            contains('Badge.tags: expected at least 1 item'),
-          ),
-        ),
-      );
-    });
-  });
-
-  // (b) The opt-outs: the same payloads decode to the ?? default / zero-value
-  // fallback instead of throwing.
-
-  group(
-    'quietBadgePropsFrom never throws — component-level validate: false',
-    () {
-      test('every malformed payload decodes to the fallback', () {
-        // Each payload is malformed in exactly one field, so only that field
-        // falls back. Fallbacks: nullable enum → null, tags → const [], label → ''.
-        expect(
-          () => quietBadgePropsFrom(
-            ComponentProps(_Payloads.emptyTags()),
-            _dummyNode(),
-          ),
-          returnsNormally,
-          reason: 'validate: false emits no check at all',
-        );
-        final QuietBadgeProps emptyTags = quietBadgePropsFrom(
-          ComponentProps(_Payloads.emptyTags()),
-          _dummyNode(),
-        );
-        expect(emptyTags.tags, isEmpty);
-        expect(emptyTags.tone, BadgeTone.info);
-        expect(emptyTags.label, 'hello');
-
-        final QuietBadgeProps unknownTone = quietBadgePropsFrom(
-          ComponentProps(_Payloads.unknownTone()),
-          _dummyNode(),
-        );
-        expect(unknownTone.tags, <String>['a']);
-        expect(unknownTone.tone, isNull);
-        expect(unknownTone.label, 'hello');
-
-        final QuietBadgeProps missingLabel = quietBadgePropsFrom(
-          ComponentProps(_Payloads.missingLabel()),
-          _dummyNode(),
-        );
-        expect(missingLabel.tags, <String>['a']);
-        expect(missingLabel.tone, BadgeTone.info);
-        expect(missingLabel.label, isEmpty);
-      });
-
-      test('the well-formed payload decodes normally', () {
-        final QuietBadgeProps props = quietBadgePropsFrom(
-          ComponentProps(_Payloads.wellFormed()),
-          _dummyNode(),
-        );
-        expect(props.tags, <String>['a', 'b']);
-        expect(props.tone, BadgeTone.warn);
-        expect(props.label, 'hello');
-      });
-    },
-  );
-
-  group('loudBadgePropsFrom — field-level validate: false on tags only', () {
-    test('the tags payload falls back silently: no minItems assert', () {
-      expect(
-        () => loudBadgePropsFrom(
-          ComponentProps(_Payloads.emptyTags()),
-          _dummyNode(),
-        ),
-        returnsNormally,
-        reason: "the field's own validate: false wins over the component's",
-      );
-      final LoudBadgeProps props = loudBadgePropsFrom(
-        ComponentProps(_Payloads.emptyTags()),
-        _dummyNode(),
-      );
-      expect(props.tags, isEmpty);
-      expect(props.tone, BadgeTone.info);
-      expect(props.label, 'hello');
-    });
-
-    test('tone still hard-fails', () {
-      expect(
-        () => loudBadgePropsFrom(
-          ComponentProps(_Payloads.unknownTone()),
-          _dummyNode(),
-        ),
-        throwsA(
-          isA<FormatException>().having(
-            (FormatException e) => e.toString(),
-            'message',
-            contains('LoudBadge.tone: purple is not a BadgeTone value'),
-          ),
-        ),
-      );
-    });
-
-    test('tone still hard-fails, label falls back', () {
-      // Field-level `validate: false` on `tags` drops only that field's check.
-      // The `tone` enum still trips its hard-fail; the required `label` is a
-      // DynamicString (binding-capable) and carries no presence check, so it
-      // falls back to `''`.
-      expect(
-        () => loudBadgePropsFrom(
-          ComponentProps(_Payloads.unknownTone()),
-          _dummyNode(),
-        ),
-        throwsFormatException,
-      );
-      final LoudBadgeProps props = loudBadgePropsFrom(
-        ComponentProps(_Payloads.missingLabel()),
-        _dummyNode(),
-      );
-      expect(props.label, isEmpty);
-    });
-  });
-
-  // (c) The well-formed payload passes all three decoders.
-
-  group('the well-formed payload passes every decoder', () {
-    test('badgePropsFrom', () {
-      final BadgeProps props = badgePropsFrom(
-        ComponentProps(_Payloads.wellFormed()),
-        _dummyNode(),
-      );
-      expect(props.tags, <String>['a', 'b']);
-      expect(props.tone, BadgeTone.warn);
-      expect(props.label, 'hello');
-    });
-
-    test('quietBadgePropsFrom', () {
-      final QuietBadgeProps props = quietBadgePropsFrom(
-        ComponentProps(_Payloads.wellFormed()),
-        _dummyNode(),
-      );
-      expect(props.tags, <String>['a', 'b']);
-      expect(props.tone, BadgeTone.warn);
-      expect(props.label, 'hello');
-    });
-
-    test('loudBadgePropsFrom', () {
-      final LoudBadgeProps props = loudBadgePropsFrom(
-        ComponentProps(_Payloads.wellFormed()),
-        _dummyNode(),
-      );
-      expect(props.tags, <String>['a', 'b']);
-      expect(props.tone, BadgeTone.warn);
-      expect(props.label, 'hello');
-    });
-  });
+  // NOTE: Sections (a)-(c) from the old API tested standalone xxxPropsFrom
+  // decoder functions directly. In the new directParams API, those functions
+  // do not exist — validation is inlined into each component's $XComponent
+  // adapter builder. The validation behavior is now tested end-to-end through
+  // widget pumps below, which exercise the full composition path including the
+  // inline decoder.
 
   // (d) The widget pump: the opted-out component RENDERS the fallback for a
   // malformed payload (via the lenient twin — see the file header).

@@ -7,42 +7,6 @@ part of 'column_component.dart';
 // A2uiGenPropsGenerator
 // **************************************************************************
 
-/// The generated contract of [ColumnProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$ColumnProps {
-  List<ComponentNode<ComponentImplementation>>? get children;
-
-  ColumnProps copyWith({
-    List<ComponentNode<ComponentImplementation>>? children,
-  }) => _ColumnProps(children: children ?? this.children);
-
-  @override
-  bool operator ==(Object other) =>
-      other is _ColumnProps && other.children == children;
-
-  @override
-  int get hashCode => Object.hashAll(<Object?>[children]);
-
-  @override
-  String toString() => 'ColumnProps(children: $children)';
-}
-
-/// The generated concrete implementation of [ColumnProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _ColumnProps implements ColumnProps {
-  const _ColumnProps({this.children});
-
-  @override
-  final List<ComponentNode<ComponentImplementation>>? children;
-
-  @override
-  ColumnProps copyWith({
-    List<ComponentNode<ComponentImplementation>>? children,
-  }) => _ColumnProps(children: children ?? this.children);
-}
-
 const Map<String, Object?> _columnSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -83,13 +47,6 @@ final ComponentApi columnComponentApi = ComponentApi(
   schema: Schema.fromMap(_columnSchema),
 );
 
-ColumnProps columnPropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  return _ColumnProps(children: raw.children('children'));
-}
-
 class $ColumnComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec('Column', _columnSchema);
 
@@ -103,11 +60,11 @@ class $ColumnComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               ChildWidgetBuilder buildChild,
-            ) => ColumnComponent.build(
-              context,
-              A2uiGenNode(node),
-              columnPropsFrom(raw, node),
-              buildChild,
-            ),
+            ) {
+              return ColumnComponent.build(
+                children: raw.children('children'),
+                buildChild: buildChild,
+              );
+            },
       );
 }

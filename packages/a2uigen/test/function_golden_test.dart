@@ -116,7 +116,7 @@ import 'package:a2uigen/src/props_model.dart';
 import 'package:a2uigen/src/props_reader.dart';
 import 'package:a2uigen/src/schema_assembler.dart';
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'synthetic_library.dart';
 
@@ -238,6 +238,34 @@ class A2uiChildList {
   const A2uiChildList({this.minItems});
 }
 
+sealed class A2uiSchema {
+  const A2uiSchema();
+  const factory A2uiSchema.ref(A2uiGenRef ref) = A2uiRefSchema;
+  const factory A2uiSchema.functionCall(FunctionSpec spec) = A2uiFunctionCallSchema;
+  const factory A2uiSchema.raw(Map<String, Object?> map) = A2uiRawSchema;
+  const factory A2uiSchema.oneOf(List<A2uiSchema> alternatives) = A2uiOneOfSchema;
+}
+
+class A2uiRefSchema extends A2uiSchema {
+  const A2uiRefSchema(this.ref);
+  final A2uiGenRef ref;
+}
+
+class A2uiFunctionCallSchema extends A2uiSchema {
+  const A2uiFunctionCallSchema(this.spec);
+  final FunctionSpec spec;
+}
+
+class A2uiRawSchema extends A2uiSchema {
+  const A2uiRawSchema(this.map);
+  final Map<String, Object?> map;
+}
+
+class A2uiOneOfSchema extends A2uiSchema {
+  const A2uiOneOfSchema(this.alternatives);
+  final List<A2uiSchema> alternatives;
+}
+
 /// The args-class marker. `anyOf` lives HERE (Step 2, kept past D20 as the
 /// reader's escape hatch): the class-level branch list is read off the
 /// `@A2uiGenProps` marker, never off a field. Widened per the PM decision:
@@ -254,29 +282,23 @@ class A2uiGenProps {
   });
 }
 
-/// Describes one property; its role rides at most one carrier. D20: the
-/// schema-shape keys are gone — the shape rides `codec:` (a const
+/// Describes one property; its role rides named constructors (Step 2/3 API).
+/// D20: the schema-shape keys are gone — the shape rides `codec:` (a const
 /// `A2uiCodec` expression), the description rides the doc comment (D18), and
 /// the default rides the Dart default.
 class A2uiGenProp {
-  final bool? required;
+  const A2uiGenProp({this.validate, this.codec});
+  const A2uiGenProp.action({this.validate, this.codec, this.actionContract, this.variants});
+  const A2uiGenProp.call({this.validate, this.codec, this.callContract, this.variants});
+  const A2uiGenProp.child({this.validate, this.codec});
+  const A2uiGenProp.children({this.validate, this.codec, this.minItems});
+
   final bool? validate;
-  final A2uiAction? action;
-  final A2uiCall? call;
-  final A2uiWritable? writable;
-  final A2uiChild? child;
-  final A2uiChildList? children;
   final A2uiCodec<Object?>? codec;
-  const A2uiGenProp({
-    this.required,
-    this.validate,
-    this.action,
-    this.call,
-    this.writable,
-    this.child,
-    this.children,
-    this.codec,
-  });
+  final ActionContract? actionContract;
+  final CallContract? callContract;
+  final List<A2uiSchema>? variants;
+  final int? minItems;
 }
 
 class A2uiGenComponent {
@@ -285,12 +307,16 @@ class A2uiGenComponent {
   final List<String>? allowedParents;
   final List<String>? allowedChildren;
   final bool? validate;
+  final Map<String, Object?>? traits;
+  final List<A2uiCodec<Object?>> codecs;
   const A2uiGenComponent(
     this.name, {
     this.description,
     this.allowedParents,
     this.allowedChildren,
     this.validate,
+    this.traits,
+    this.codecs = const <A2uiCodec<Object?>>[],
   });
 }
 
@@ -300,12 +326,16 @@ class A2uiGenFunction {
   final String? description;
   final AllowedCallers? allowedCallers;
   final bool? requiresUserActivation;
+  final Map<String, Object?>? traits;
+  final List<A2uiCodec<Object?>> codecs;
   const A2uiGenFunction(
     this.name, {
     this.returnType,
     this.description,
     this.allowedCallers,
     this.requiresUserActivation,
+    this.traits,
+    this.codecs = const <A2uiCodec<Object?>>[],
   });
 }
 
@@ -589,6 +619,7 @@ export 'src/annotations.dart'
         A2uiGenProp,
         A2uiGenProps,
         A2uiGenRef,
+        A2uiSchema,
         A2uiWritable,
         CallContract,
         ComponentSpec,
@@ -687,7 +718,7 @@ class Widget {}
 class ChildWidgetBuilder {}
 
 /// The plain-named context type the `@A2uiGenFunction` class's `call` method's
-/// second positional parameter must be — recognized by *declared name*
+/// optional named parameter must be — recognized by *declared name*
 /// (structural, like `A2uiGenNodeRef`).
 class DataContext {}
 
@@ -731,25 +762,12 @@ abstract class \$NotFunction extends FunctionImplementation {}
 /// the fold must yield the plain maps the published fixture pins.
 const String _kOneOfUrlMembers =
     '[\n'
-    "        <String, Object?>{'type': 'string', 'format': 'uri'},\n"
-    "        <String, Object?>{r'\$' 'ref': 'common_types.json#/' r'\$' "
-    "'defs/' 'DataBinding'},\n"
-    "        <String, Object?>{r'\$' 'ref': 'common_types.json#/' r'\$' "
-    "'defs/' 'FunctionCall'},\n"
+    "        A2uiSchema.raw(<String, Object?>{'type': 'string', 'format': 'uri'}),\n"
+    "        A2uiSchema.raw(<String, Object?>{r'\$' 'ref': 'common_types.json#/' r'\$' "
+    "'defs/' 'DataBinding'}),\n"
+    "        A2uiSchema.raw(<String, Object?>{r'\$' 'ref': 'common_types.json#/' r'\$' "
+    "'defs/' 'FunctionCall'}),\n"
     '      ]';
-
-/// The `length`/`numeric` top-level `anyOf` required-branch list, spelled as a
-/// Dart expression embedded in a const-interpolated synthetic source. Step 2
-/// hard switch: the class-level `@A2uiGenProp(anyOf:)` escape hatch is gone;
-/// the branches ride the `A2uiGenProps(anyOf: ...)` marker field. PM widening:
-/// the field is `List<Object?>` and carries the published inline
-/// `{'required': [...]}` branch maps VERBATIM (this closes FINDING 7). Only
-/// literal maps — no `$` keys — so it interpolates cleanly.
-const String _kAnyOfMinMaxBranches =
-    '<Object?>[\n'
-    "    <String, Object?>{'required': <Object?>['min']},\n"
-    "    <String, Object?>{'required': <Object?>['max']},\n"
-    '  ]';
 
 /// The 14 golden models: one `@A2uiGenProps()` args class + one
 /// `@A2uiGenFunction`-annotated implementation class (with its static `call`
@@ -778,19 +796,16 @@ $_kSdkStandIns
 const Object _kDateValueDefault = Object();
 
 // 1. required (catalog.g.dart lines 963-979).
-@A2uiGenProps()
-abstract class RequiredArgs({
-  /// The value to check.
-  @A2uiGenProp()
-  required final Object? value,
-});
 @A2uiGenFunction('required', returnType: A2uiReturnType.validationResult,
     description: 'Checks that the value is not null, undefined, or empty.')
 class RequiredFunction extends \$RequiredFunction {
   const RequiredFunction();
 
-  static ValidationResult call(RequiredArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static ValidationResult call({
+    /// The value to check.
+    required Object? value,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 2. regex (catalog.g.dart lines 980-1003).
@@ -801,30 +816,27 @@ class RequiredFunction extends \$RequiredFunction {
 // carrier's job). The published description contains a literal '\$' that a
 // `///` doc comment cannot fold, so it rides the codec schema — D18 keeps a
 // codec description when the field carries no doc comment.
-@A2uiGenProps()
-abstract class RegexArgs({
-  @A2uiGenProp()
-  required final String? value,
-  @A2uiGenProp(
-    codec: A2uiExactCodec<String>(
-      <String, Object?>{
-        'type': 'string',
-        'description':
-            "The regular expression to search for in the value. Uses the A2UI regex dialect: a portable subset of ECMAScript pattern syntax in Unicode mode with no flags. Matching is case-sensitive, '.' excludes line terminators, and '^' and '\\\$' match only at the ends of the value. Backreferences, lookbehind, named groups and '\\\\p{...}' are not allowed. Patterns longer than 256 code points or that could backtrack catastrophically are rejected.",
-      },
-      plainString,
-    ),
-  )
-  required final String pattern,
-});
 @A2uiGenFunction('regex', returnType: A2uiReturnType.validationResult,
     description:
         'Checks that the value matches a regular expression string.')
 class RegexFunction extends \$RegexFunction {
   const RegexFunction();
 
-  static ValidationResult call(RegexArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static ValidationResult call({
+    required String? value,
+    @A2uiGenProp(
+      codec: A2uiExactCodec<String>(
+        <String, Object?>{
+          'type': 'string',
+          'description':
+              "The regular expression to search for in the value. Uses the A2UI regex dialect: a portable subset of ECMAScript pattern syntax in Unicode mode with no flags. Matching is case-sensitive, '.' excludes line terminators, and '^' and '\\\$' match only at the ends of the value. Backreferences, lookbehind, named groups and '\\\\p{...}' are not allowed. Patterns longer than 256 code points or that could backtrack catastrophically are rejected.",
+        },
+        plainString,
+      ),
+    )
+    required String pattern,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 3. length (catalog.g.dart lines 1004-1042).
@@ -833,34 +845,32 @@ class RegexFunction extends \$RegexFunction {
 // (FINDING 7 closed). D20: min/max carry the exact integer+minimum codec (the
 // removed `minimum: 0` key's job); the description rides the doc comment
 // (D18) and the emitter merges it into the codec schema.
-@A2uiGenProps(traits: <String, Object?>{'anyOf': $_kAnyOfMinMaxBranches})
-abstract class LengthArgs({
-  @A2uiGenProp()
-  required final String? value,
-  /// The minimum allowed length.
-  @A2uiGenProp(
-    codec: A2uiExactCodec<int>(
-      <String, Object?>{'type': 'integer', 'minimum': 0},
-      integer,
-    ),
-  )
-  final int? min,
-  /// The maximum allowed length.
-  @A2uiGenProp(
-    codec: A2uiExactCodec<int>(
-      <String, Object?>{'type': 'integer', 'minimum': 0},
-      integer,
-    ),
-  )
-  final int? max,
-});
 @A2uiGenFunction('length', returnType: A2uiReturnType.validationResult,
-    description: 'Checks string length constraints.')
+    description: 'Checks string length constraints.',
+    traits: {'anyOf': [{'required': ['min']}, {'required': ['max']}]})
 class LengthFunction extends \$LengthFunction {
   const LengthFunction();
 
-  static ValidationResult call(LengthArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static ValidationResult call({
+    required String? value,
+    /// The minimum allowed length.
+    @A2uiGenProp(
+      codec: A2uiExactCodec<int>(
+        <String, Object?>{'type': 'integer', 'minimum': 0},
+        integer,
+      ),
+    )
+    int? min,
+    /// The maximum allowed length.
+    @A2uiGenProp(
+      codec: A2uiExactCodec<int>(
+        <String, Object?>{'type': 'integer', 'minimum': 0},
+        integer,
+      ),
+    )
+    int? max,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 4. numeric (catalog.g.dart lines 1043-1079).
@@ -871,110 +881,90 @@ class LengthFunction extends \$LengthFunction {
 // ride the doc comments (D18).
 // Step 2: the top-level anyOf rides @A2uiGenProps(anyOf:) (FINDING 7 — closed
 // by the List<Object?> widening).
-@A2uiGenProps(traits: <String, Object?>{'anyOf': $_kAnyOfMinMaxBranches})
-abstract class NumericArgs({
-  @A2uiGenProp()
-  required final num? value,
-  /// The minimum allowed value.
-  @A2uiGenProp(codec: plainNumber)
-  final num? min,
-  /// The maximum allowed value.
-  @A2uiGenProp(codec: plainNumber)
-  final num? max,
-});
 @A2uiGenFunction('numeric', returnType: A2uiReturnType.validationResult,
-    description: 'Checks numeric range constraints.')
+    description: 'Checks numeric range constraints.',
+    traits: {'anyOf': [{'required': ['min']}, {'required': ['max']}]})
 class NumericFunction extends \$NumericFunction {
   const NumericFunction();
 
-  static ValidationResult call(NumericArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static ValidationResult call({
+    required num? value,
+    /// The minimum allowed value.
+    @A2uiGenProp(codec: plainNumber)
+    num? min,
+    /// The maximum allowed value.
+    @A2uiGenProp(codec: plainNumber)
+    num? max,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 5. email (catalog.g.dart lines 1080-1096).
-@A2uiGenProps()
-abstract class EmailArgs({
-  @A2uiGenProp()
-  required final String? value,
-});
 @A2uiGenFunction('email', returnType: A2uiReturnType.validationResult,
     description: 'Checks that the value is a valid email address.')
 class EmailFunction extends \$EmailFunction {
   const EmailFunction();
 
-  static ValidationResult call(EmailArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static ValidationResult call({
+    required String? value,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 6. formatString (catalog.g.dart lines 1097-1114). The published `value`
 // property carries NO description; the long function description (with
 // \${...} escapes) is the annotation's.
-@A2uiGenProps()
-abstract class FormatStringArgs({
-  @A2uiGenProp()
-  required final String? value,
-});
 @A2uiGenFunction('formatString', returnType: A2uiReturnType.string,
     description:
         "Performs string interpolation of data model values and other functions in the catalog functions list and returns the resulting string. The value string can contain interpolated expressions in the `\\\${expression}` format. Supported expression types include: JSON Pointer paths to the data model (e.g., `\\\${/absolute/path}` or `\\\${relative/path}`), and renderer-side function calls (e.g., `\\\${now()}`). Function arguments must be named (e.g., `\\\${formatDate(value:\\\${/currentDate}, format:'MM-dd')}`). To include a literal `\\\${` sequence, escape it as `\\\\\\\${`.")
 class FormatStringFunction extends \$FormatStringFunction {
   const FormatStringFunction();
 
-  static String call(FormatStringArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    required String? value,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 7. formatNumber (catalog.g.dart lines 1115-1143).
-@A2uiGenProps()
-abstract class FormatNumberArgs({
-  /// The number to format.
-  @A2uiGenProp()
-  required final num? value,
-  /// Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.
-  @A2uiGenProp()
-  final num? decimals,
-  /// Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.
-  @A2uiGenProp()
-  final bool? grouping,
-});
 @A2uiGenFunction('formatNumber', returnType: A2uiReturnType.string,
     description:
         'Formats a number with the specified grouping and decimal precision.')
 class FormatNumberFunction extends \$FormatNumberFunction {
   const FormatNumberFunction();
 
-  static String call(FormatNumberArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// The number to format.
+    required num? value,
+    /// Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.
+    num? decimals,
+    /// Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.
+    bool? grouping,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 8. formatCurrency (catalog.g.dart lines 1144-1176). The published required
 // list is ['currency', 'value'] — NOT declaration order. The args class declares
-// the params in the PUBLISHED required order and pins requiredness with
-// @A2uiGenProp(required:). FINDING 4: the emitter's required list follows
+// the params in the PUBLISHED required order and pins requiredness with Dart `required`. FINDING 4: the emitter's required list follows
 // constructor-parameter declaration order, so the published ORDER is only
 // reproducible by declaring the params in that order.
-@A2uiGenProps()
-abstract class FormatCurrencyArgs({
-  /// The ISO 4217 currency code (e.g., 'USD', 'EUR').
-  @A2uiGenProp(required: true)
-  final String? currency,
-  /// The monetary amount.
-  @A2uiGenProp(required: true)
-  final num? value,
-  /// Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.
-  @A2uiGenProp()
-  final num? decimals,
-  /// Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.
-  @A2uiGenProp()
-  final bool? grouping,
-});
 @A2uiGenFunction('formatCurrency', returnType: A2uiReturnType.string,
     description: 'Formats a number as a currency string.')
 class FormatCurrencyFunction extends \$FormatCurrencyFunction {
   const FormatCurrencyFunction();
 
-  static String call(FormatCurrencyArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// The ISO 4217 currency code (e.g., 'USD', 'EUR').
+    required String? currency,
+    /// The monetary amount.
+    required num? value,
+    /// Optional. The number of decimal places to show. Defaults to 0 or 2 depending on locale.
+    num? decimals,
+    /// Optional. If true, uses locale-specific grouping separators (e.g. '1,000'). If false, returns raw digits (e.g. '1000'). Defaults to true.
+    bool? grouping,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 9. formatDate (catalog.g.dart lines 1177-1200). `value` is the
@@ -986,84 +976,64 @@ class FormatCurrencyFunction extends \$FormatCurrencyFunction {
 // verbatim (the field has no doc comment to override it). The published
 // required list is ['format', 'value'] — NOT declaration order (FINDING 4,
 // see FormatCurrencyArgs).
-@A2uiGenProps()
-abstract class FormatDateArgs({
-  @A2uiGenProp(
-    required: true,
-    codec: A2uiConstrainedCodec<String>(
-      string,
-      <String, Object?>{
-        'description':
-            "A Unicode TR35 date pattern string.\\n\\nToken Reference:\\n- Year: 'yy' (26), 'yyyy' (2026)\\n- Month: 'M' (1), 'MM' (01), 'MMM' (Jan), 'MMMM' (January)\\n- Day: 'd' (1), 'dd' (01), 'E' (Tue), 'EEEE' (Tuesday)\\n- Hour (12h): 'h' (1-12), 'hh' (01-12) - requires 'a' for AM/PM\\n- Hour (24h): 'H' (0-23), 'HH' (00-23) - Military Time\\n- Minute: 'mm' (00-59)\\n- Second: 'ss' (00-59)\\n- Period: 'a' (AM/PM)\\n\\nExamples:\\n- 'MMM dd, yyyy' -> 'Jan 16, 2026'\\n- 'HH:mm' -> '14:30' (Military)\\n- 'h:mm a' -> '2:30 PM'\\n- 'EEEE, d MMMM' -> 'Friday, 16 January'",
-      },
-    ),
-  )
-  final String? format,
-  /// The date to format.
-  @A2uiGenProp(required: true)
-  final Object value = _kDateValueDefault,
-  // The DynamicValue union emits no `default` keyword, so the Dart default
-  // that satisfies the non-nullable-optional rule above is invisible to the
-  // golden; D20 makes the Dart default the only `default` source, and an
-  // unfoldable one (this marker const) writes no key at all.
-});
 @A2uiGenFunction('formatDate', returnType: A2uiReturnType.string,
     description: 'Formats a timestamp into a string using a pattern.')
 class FormatDateFunction extends \$FormatDateFunction {
   const FormatDateFunction();
 
-  static String call(FormatDateArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    @A2uiGenProp(
+      codec: A2uiConstrainedCodec<String>(
+        string,
+        <String, Object?>{
+          'description':
+              "A Unicode TR35 date pattern string.\\n\\nToken Reference:\\n- Year: 'yy' (26), 'yyyy' (2026)\\n- Month: 'M' (1), 'MM' (01), 'MMM' (Jan), 'MMMM' (January)\\n- Day: 'd' (1), 'dd' (01), 'E' (Tue), 'EEEE' (Tuesday)\\n- Hour (12h): 'h' (1-12), 'hh' (01-12) - requires 'a' for AM/PM\\n- Hour (24h): 'H' (0-23), 'HH' (00-23) - Military Time\\n- Minute: 'mm' (00-59)\\n- Second: 'ss' (00-59)\\n- Period: 'a' (AM/PM)\\n\\nExamples:\\n- 'MMM dd, yyyy' -> 'Jan 16, 2026'\\n- 'HH:mm' -> '14:30' (Military)\\n- 'h:mm a' -> '2:30 PM'\\n- 'EEEE, d MMMM' -> 'Friday, 16 January'",
+        },
+      ),
+    )
+    required String? format,
+    /// The date to format.
+    required Object value = _kDateValueDefault,
+    // The DynamicValue union emits no `default` keyword, so the Dart default
+    // that satisfies the non-nullable-optional rule above is invisible to the
+    // golden; D20 makes the Dart default the only `default` source, and an
+    // unfoldable one (this marker const) writes no key at all.
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 10. pluralize (catalog.g.dart lines 1201-1249). Seven properties; the
 // published required list is ['value', 'other'] — declaration order for the
 // required subset.
-@A2uiGenProps()
-abstract class PluralizeArgs({
-  /// The numeric value used to determine the plural category.
-  @A2uiGenProp()
-  required final num? value,
-  /// String for the 'zero' category (e.g., 0 items).
-  @A2uiGenProp()
-  final String? zero,
-  /// String for the 'one' category (e.g., 1 item).
-  @A2uiGenProp()
-  final String? one,
-  /// String for the 'two' category (used in Arabic, Welsh, etc.).
-  @A2uiGenProp()
-  final String? two,
-  /// String for the 'few' category (e.g., small groups in Slavic languages).
-  @A2uiGenProp()
-  final String? few,
-  /// String for the 'many' category (e.g., large groups in various languages).
-  @A2uiGenProp()
-  final String? many,
-  /// The default/fallback string (used for general plural cases).
-  @A2uiGenProp()
-  required final String? other,
-});
 @A2uiGenFunction('pluralize', returnType: A2uiReturnType.string,
     description:
         "Returns a localized string based on the Common Locale Data Repository (CLDR) plural category of the count (zero, one, two, few, many, other). Requires an 'other' fallback. For English, just use 'one' and 'other'.")
 class PluralizeFunction extends \$PluralizeFunction {
   const PluralizeFunction();
 
-  static String call(PluralizeArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// The numeric value used to determine the plural category.
+    required num? value,
+    /// String for the 'zero' category (e.g., 0 items).
+    String? zero,
+    /// String for the 'one' category (e.g., 1 item).
+    String? one,
+    /// String for the 'two' category (used in Arabic, Welsh, etc.).
+    String? two,
+    /// String for the 'few' category (e.g., small groups in Slavic languages).
+    String? few,
+    /// String for the 'many' category (e.g., large groups in various languages).
+    String? many,
+    /// The default/fallback string (used for general plural cases).
+    required String? other,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 11. openUrl (catalog.g.dart lines 1250-1280). returnType void_,
 // requiresUserActivation: true, url via the call carrier's oneOf (Step 2:
 // the flat @A2uiGenProp(oneOf:) key is gone; the widened List<Object?>
 // carrier holds the three published members verbatim — FINDING 6 closed).
-@A2uiGenProps()
-abstract class OpenUrlArgs({
-  /// The URL to open.
-  @A2uiGenProp(call: A2uiCall(oneOf: <Object?>$_kOneOfUrlMembers),
-  )
-  required final Object? url,
-});
 @A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
     description:
         'Opens the specified URL in a browser or handler (requires user activation). This function has no return value.',
@@ -1071,67 +1041,65 @@ abstract class OpenUrlArgs({
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();
 
-  static void call(OpenUrlArgs args, DataContext context) {}
+  static void call({
+    /// The URL to open.
+    @A2uiGenProp.call(variants: <A2uiSchema>$_kOneOfUrlMembers)
+    required Object? url,
+    DataContext? dataContext,
+  }) {}
 }
 
 // 12. and (catalog.g.dart lines 1281-1303).
-@A2uiGenProps()
-abstract class AndArgs({
-  /// The list of boolean values to evaluate.
-  @A2uiGenProp(
-    codec: A2uiConstrainedCodec<List<bool>>(
-      booleanList,
-      <String, Object?>{'minItems': 2},
-    ),
-  )
-  required final List<bool> values,
-});
 @A2uiGenFunction('and', returnType: A2uiReturnType.boolean,
     description:
         'Performs a logical AND operation on a list of boolean values.')
 class AndFunction extends \$AndFunction {
   const AndFunction();
 
-  static bool call(AndArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static bool call({
+    /// The list of boolean values to evaluate.
+    @A2uiGenProp(
+      codec: A2uiConstrainedCodec<List<bool>>(
+        booleanList,
+        <String, Object?>{'minItems': 2},
+      ),
+    )
+    required List<bool> values,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 13. or (catalog.g.dart lines 1304-1326).
-@A2uiGenProps()
-abstract class OrArgs({
-  /// The list of boolean values to evaluate.
-  @A2uiGenProp(
-    codec: A2uiConstrainedCodec<List<bool>>(
-      booleanList,
-      <String, Object?>{'minItems': 2},
-    ),
-  )
-  required final List<bool> values,
-});
 @A2uiGenFunction('or', returnType: A2uiReturnType.boolean,
     description:
         'Performs a logical OR operation on a list of boolean values.')
 class OrFunction extends \$OrFunction {
   const OrFunction();
 
-  static bool call(OrArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static bool call({
+    /// The list of boolean values to evaluate.
+    @A2uiGenProp(
+      codec: A2uiConstrainedCodec<List<bool>>(
+        booleanList,
+        <String, Object?>{'minItems': 2},
+      ),
+    )
+    required List<bool> values,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 // 14. not (catalog.g.dart lines 1327-1344).
-@A2uiGenProps()
-abstract class NotArgs({
-  /// The boolean value to negate.
-  @A2uiGenProp()
-  required final bool? value,
-});
 @A2uiGenFunction('not', returnType: A2uiReturnType.boolean,
     description: 'Performs a logical NOT operation on a boolean value.')
 class NotFunction extends \$NotFunction {
   const NotFunction();
 
-  static bool call(NotArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static bool call({
+    /// The boolean value to negate.
+    required bool? value,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 ''';
 

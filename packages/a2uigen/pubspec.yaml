@@ -2,7 +2,7 @@ name: a2uigen
 description: >-
   build_runner code generator that turns an annotated A2UI `ComponentApi` into
   a typed props record, its decoder, and the `ComponentImplementation` adapter.
-version: 0.4.0
+version: 0.5.0
 repository: https://github.com/Zloooy/a2uigen
 issue_tracker: https://github.com/Zloooy/a2uigen/issues
 
@@ -11,13 +11,11 @@ environment:
 
 dependencies:
   # The annotation surface this generator reads; re-exported from the barrel.
-  a2uigen_annotation: ^0.4.0
+  a2uigen_annotation: ^0.5.0
   # The SDK's own `A2uiReturnType` / `AllowedCallers` enums — the argument
   # types of `@A2uiGenFunction.returnType`/`.allowedCallers`, which the generator
   # reads and emits by these names.
   a2ui_core: ^0.11.0
-  # Flutter-side A2UI types used by the annotation/generator contract.
-  a2ui_flutter: ^0.7.0
   # CLI surface for catalog JSON export.
   a2ui_cli: ^0.7.0
   # `Builder` / `BuildStep` and the `ConstantReader` / `Element` model the
@@ -35,8 +33,10 @@ dependencies:
   path: ^1.9.0
 
 dev_dependencies:
-  flutter_test:
-    sdk: flutter
+  # # Flutter-side A2UI types used by the annotation/generator contract.
+  # a2ui_flutter: ^0.7.0
+  # flutter_test:
+  #   sdk: flutter
   lints: ^6.0.0
   test: ^1.26.0
 

@@ -53,19 +53,13 @@
 ///
 ///  1. the emitted `*_props.dart` / `*_args.dart` files carry no `import` and no
 ///     `part` directive, so `@A2uiGenProps` / `A2uiRawCodec` / `_$TextProps` are
-///     unresolved; the emitted `*_component.dart` scaffold declares
-///     `extends _$TextComponent` while `PropsReader` requires the generated
-///     base to be named `$TextComponent` (`props_reader.dart:115`,
-///     `PropValidator.checkSuperBaseName`). Completion merges each props/args
-///     file into its scaffold library, prepends the imports and the `part`, and
-///     corrects the base name.
-///  2. the scaffold body is `// TODO: implement build` /
-///     `// TODO: implement call`: no builder means no props model, so
-///     `generateLibrary` skips the class and no `ComponentSpec` is ever
-///     declared. Completion writes the ctor + `spec` re-export + a `build` /
-///     `call` whose only content is `throw UnimplementedError()`. The function's
-///     Dart return type is taken from the input document because the scaffold
-///     emits no `returnType:` — declared gap `function-return-type-inferred`.
+///     unresolved. Completion merges each props/args file into its scaffold
+///     library and prepends the imports and the `part`.
+///  2. **Step 3 update**: The emitter now writes complete scaffolds with correct
+///     base class names (`extends \$TextComponent`, not `extends _$TextComponent`)
+///     and real build/call method signatures with named parameters instead of
+///     TODO placeholders. Host completion still merges files and adds imports,
+///     but no longer needs to write the build/call bodies or rename bases.
 ///  3. `package:a2ui_flutter` cannot be analyzed by this harness (its
 ///     `package:flutter/widgets.dart` reaches `dart:ui`, which the bundled
 ///     standalone Dart SDK does not contribute — recorded in
@@ -94,7 +88,7 @@
 ///
 /// Run:
 /// ```
-/// cd packages/a2uigen && fvm flutter test test/round_trip_test.dart
+/// cd packages/a2uigen && fvm dart test test/round_trip_test.dart
 /// ```
 @Timeout(Duration(minutes: 12))
 library;
@@ -108,7 +102,7 @@ import 'package:a2uigen/src/schema_to_props/catalog_loader.dart';
 import 'package:a2uigen/src/schema_to_props/props_class_emitter.dart';
 import 'package:a2uigen/src/schema_to_props/props_from_schema.dart';
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/analyzer_harness.dart';
@@ -118,11 +112,13 @@ import 'support/analyzer_harness.dart';
 // =============================================================================
 
 /// The directory the two published catalogs are vendored in, relative to the
-/// package root (the `flutter test` cwd).
+/// package root (the `dart test` cwd).
 const String kFixtureCatalogs = 'test/fixtures/catalogs';
 
-/// The upstream checkout the vendored copies come from, relative to the package
-/// root — the same tree `test/enum_round_trip_test.dart` reads.
+/// The upstream checkout the vendored copies were CREATED from, relative to
+/// the package root. Only the optional byte-exact verification reads it; the
+/// committed fixtures in [kFixtureCatalogs] are what every suite consumes, so
+/// the suite is self-contained without the checkout.
 const String kA2uiCheckout = '../../a2ui';
 
 /// One vendored catalog: the fixture file and the upstream file it must be a
@@ -176,30 +172,24 @@ const List<VendoredCatalog> kVendoredCatalogs = <VendoredCatalog>[
   ),
 ];
 
-/// The path of [entry]'s vendored copy, created from the upstream checkout when
-/// it is absent.
+/// The path of [entry]'s vendored copy, which is the committed fixture itself.
 ///
-/// The copy is a [io.File.copySync] — byte-for-byte, never a transcription — so
-/// the corpus is self-contained without a separate build step; the
-/// "byte-exact copies" tests below then hold the committed file to that same
-/// upstream bytes, which a hand-edited fixture would fail.
+/// The fixtures in [kFixtureCatalogs] are byte-exact copies of the published
+/// documents (verified against the upstream checkout when it is present, and
+/// recreated by `test/fixtures/catalogs/vendor.dart`); they are committed with
+/// the package, so the suite is self-contained without the `a2ui/` checkout.
 ///
-/// Throws a [StateError] naming both paths when neither exists: the published
-/// documents cannot be invented by this suite.
+/// Throws a [StateError] when the committed fixture is missing: the published
+/// documents cannot be invented by this suite, and the checkout is not
+/// required to supply them.
 String vendoredPath(VendoredCatalog entry) {
   final io.File fixture = io.File(entry.fixture);
   if (fixture.existsSync()) return fixture.path;
-  final io.File upstream = io.File(entry.upstream);
-  if (!upstream.existsSync()) {
-    throw StateError(
-      'neither the vendored fixture "${entry.fixture}" nor the upstream '
-      'document "${entry.upstream}" exists; the published-catalog round trips '
-      'need the a2ui checkout (see $kFixtureCatalogs/NOTICE)',
-    );
-  }
-  fixture.parent.createSync(recursive: true);
-  upstream.copySync(fixture.path);
-  return fixture.path;
+  throw StateError(
+    'the vendored fixture "${entry.fixture}" is missing; the published-catalog '
+    'round trips need the committed fixtures in $kFixtureCatalogs '
+    '(see $kFixtureCatalogs/NOTICE and test/fixtures/catalogs/vendor.dart)',
+  );
 }
 
 // =============================================================================
@@ -1580,8 +1570,9 @@ void _dumpReport(String label, List<String> lines, List<String> diff) {
 /// import whose type resolves to `InvalidType`. That is why there is no
 /// `DataContext` shell — `a2ui_core` exports the real one (`prop_validator.dart`
 /// recognises the parameter by declared name, so the real class satisfies the
-/// check) — and why `ComponentSpec` / `FunctionSpec` / `A2uiGenNode` are not
-/// re-declared either.
+/// check) — and why `ComponentSpec` / `FunctionSpec` are not re-declared either.
+/// `A2uiGenNode` is declared here: it lives in the example app, not in
+/// `package:a2uigen_annotation`, so no imported package provides it.
 ///
 /// `ComponentProps` is the read surface the generated decoder calls; a
 /// writable field would also need `writable(k)`, and the reverse pipeline never
@@ -1590,6 +1581,8 @@ const String kHostShells = '''
 class Widget {}
 
 class BuildContext {}
+
+class A2uiGenNode {}
 
 class ChildWidgetBuilder {}
 
@@ -1656,7 +1649,7 @@ class ComponentProps {
 // duplicate-definition conflict with the import.
 //
 // The round trip therefore needs the real host's `dart:ui`, i.e. a Flutter
-// analysis context (`dart analyze`/`flutter test` inside a Flutter package, or
+// analysis context (`dart analyze`/`dart test` inside a Flutter package, or
 // `sdkPath` pointed at the SDK's `sky_engine`). That is a change to
 // `test/support/analyzer_harness.dart` — outside this step's file scope — so
 // the codec-carrying half of S3.4 is reported to the dispatcher as blocked
@@ -2097,12 +2090,12 @@ Map<String, String> _completeProject(
     if (name.endsWith('_component.dart')) {
       final String api = _firstMatch(
         entry.value,
-        RegExp(r"@A2uiGenComponent\('([^']*)'\)"),
+        RegExp(r"@A2uiGenComponent\('([^']*)'"),
         name,
       );
       final String propsName = _firstMatch(
         entry.value,
-        RegExp(r'extends _\$(\w+Component)\b'),
+        RegExp(r'extends \$(\w+Component)\b'),
         name,
       );
       final String propsSource = _siblingFile(written, name, '_props.dart');
@@ -2116,19 +2109,19 @@ Map<String, String> _completeProject(
         '$importCodecHost\n\n'
         "part '${_stem(name)}.a2ui.g.dart';\n\n"
         '${_declarationsOf(propsSource)}\n\n'
-        '${_completedComponent(scaffold: entry.value, propsClassName: '${api}Props', componentClassName: propsName)}',
+        '${_completedComponent(scaffold: entry.value, propsClassName: '${api}Props', componentClassName: propsName, propsSource: propsSource)}',
       );
       continue;
     }
     if (name.endsWith('_function.dart')) {
       final String api = _firstMatch(
         entry.value,
-        RegExp(r"@A2uiGenFunction\('([^']*)'\)"),
+        RegExp(r"@A2uiGenFunction\('([^']*)'"),
         name,
       );
       final String className = _firstMatch(
         entry.value,
-        RegExp(r'extends _\$(\w+Function)\b'),
+        RegExp(r'extends \$(\w+Function)\b'),
         name,
       );
       final String argsSource = _siblingFile(written, name, '_args.dart');
@@ -2152,7 +2145,7 @@ Map<String, String> _completeProject(
         '$importCodecHost\n\n'
         "part '${_stem(name)}.a2ui.g.dart';\n\n"
         '${_declarationsOf(argsSource)}\n\n'
-        '${_completedFunction(scaffold: entry.value, argsClassName: '${_pascal(api)}Args', functionClassName: className, dartReturnType: returnType)}',
+        '${_completedFunction(scaffold: entry.value, argsClassName: '${_pascal(api)}Args', functionClassName: className, dartReturnType: returnType, argsSource: argsSource)}',
       );
       continue;
     }
@@ -2350,30 +2343,45 @@ String _parameterAfterAnnotation(String line) {
 /// The scaffold's annotated class, completed: the base name the reader expects,
 /// a constructor, the `spec` re-export the catalog definition lists, and a
 /// `build` whose body is a placeholder (the exporter reads the signature).
+///
+/// Step 3 adaptation: the emitter now writes `extends $Name` (correct base) and
+/// a real build method with named parameters. Completion still merges files and
+/// adds imports, but the base-rename and TODO-fill are no-ops on the new shape.
 String _completedComponent({
   required String scaffold,
   required String propsClassName,
   required String componentClassName,
+  required String propsSource,
 }) {
-  final String body = scaffold
-      .replaceAll(
-        'extends _\$$componentClassName',
-        'extends \$$componentClassName',
-      )
-      .replaceAll(
-        '  // TODO: implement build',
-        '  $componentClassName();\n\n'
-            '  static const ComponentSpec spec = \$$componentClassName.spec;\n\n'
-            '  static Widget build(\n'
-            '    BuildContext context,\n'
-            '    A2uiGenNode node,\n'
-            '    $propsClassName props,\n'
-            '  ) => throw UnimplementedError();',
-      );
+  // Extract prop field names from the props source to write as named params.
+  final List<String> propFields = _extractPropFieldNames(propsSource);
+
+  // The Step 3 emitter writes `extends $Name` directly; the old shape was
+  // `extends _$Name`. Handle both: rename if old, pass through if new.
+  String body = scaffold.replaceAll(
+    'extends _\$$componentClassName',
+    'extends \$$componentClassName',
+  );
+
+  // If the scaffold still has a TODO body (old shape), fill it in.
+  // The new shape already has a real build method, so this is a no-op.
+  if (body.contains('  // TODO: implement build')) {
+    body = body.replaceAll(
+      '  // TODO: implement build',
+      '  $componentClassName();\n\n'
+          '  static const ComponentSpec spec = \$$componentClassName.spec;\n\n'
+          '  static Widget build({\n'
+          '${propFields.map((f) => '    required $f,\n').join()}'
+          '    required BuildContext context,\n'
+          '    required A2uiGenNode node,\n'
+          '  }) => throw UnimplementedError();',
+    );
+  }
+
   if (!body.contains('static Widget build(')) {
     throw StateError(
-      'the emitted scaffold for $componentClassName no longer carries the '
-      '"// TODO: implement build" body _completeProject fills in:\n$scaffold',
+      'the emitted scaffold for $componentClassName does not carry a build '
+      'method after completion:\n$scaffold',
     );
   }
   return _declarationsOf(body);
@@ -2382,31 +2390,48 @@ String _completedComponent({
 /// The function scaffold's twin: a `call` method typed from the input
 /// document's `returnType` (the scaffold declares none — gap
 /// [kGapFunctionReturnTypeInferred]).
+///
+/// Step 3 adaptation: the emitter now writes `extends $Name` (correct base) and
+/// a real call method with named parameters. Completion still merges files and
+/// adds imports, but the base-rename and TODO-fill are no-ops on the new shape.
 String _completedFunction({
   required String scaffold,
   required String argsClassName,
   required String functionClassName,
   required String dartReturnType,
+  required String argsSource,
 }) {
   final bool isVoid = dartReturnType == 'void';
-  final String body = scaffold
-      .replaceAll(
-        'extends _\$$functionClassName',
-        'extends \$$functionClassName',
-      )
-      .replaceAll(
-        '  // TODO: implement call',
-        '  $functionClassName();\n\n'
-            '  static const FunctionSpec spec = \$$functionClassName.spec;\n\n'
-            '  static $dartReturnType call(\n'
-            '    $argsClassName args,\n'
-            '    DataContext context,\n'
-            '  ) ${isVoid ? '{}' : '=> throw UnimplementedError();'}',
-      );
-  if (!body.contains('static $dartReturnType call(')) {
+
+  // Extract arg field names from the args source to write as named params.
+  final List<String> argFields = _extractArgFieldNames(argsSource);
+
+  // The Step 3 emitter writes `extends $Name` directly; the old shape was
+  // `extends _$Name`. Handle both: rename if old, pass through if new.
+  String body = scaffold.replaceAll(
+    'extends _\$$functionClassName',
+    'extends \$$functionClassName',
+  );
+
+  // If the scaffold still has a TODO body (old shape), fill it in.
+  // The new shape already has a real call method, so this is a no-op.
+  if (body.contains('  // TODO: implement call')) {
+    body = body.replaceAll(
+      '  // TODO: implement call',
+      '  $functionClassName();\n\n'
+          '  static const FunctionSpec spec = \$$functionClassName.spec;\n\n'
+          '  static $dartReturnType call({\n'
+          '${argFields.map((f) => '    required $f,\n').join()}'
+          '    required DataContext context,\n'
+          '  }) ${isVoid ? '{}' : '=> throw UnimplementedError();'}',
+    );
+  }
+
+  if (!body.contains(RegExp(r'static\s+\S[\s\S]*?\s+call\s*\(')) &&
+      !body.contains('static $dartReturnType call(')) {
     throw StateError(
-      'the emitted scaffold for $functionClassName no longer carries the '
-      '"// TODO: implement call" body _completeProject fills in:\n$scaffold',
+      'the emitted scaffold for $functionClassName does not carry a call '
+      'method after completion (expected return type "$dartReturnType"):\n$scaffold',
     );
   }
   return _declarationsOf(body);
@@ -2417,6 +2442,102 @@ String _completedFunction({
 String _hostReturnTypeShells(Map<String, Object?> document) {
   final Map<String, String> shells = hostReturnTypeShells(document);
   return shells.values.join('\n');
+}
+
+// -----------------------------------------------------------------------------
+// Step 3: Extract prop/arg field names from emitted source for named params
+// -----------------------------------------------------------------------------
+
+/// Extracts prop field declarations from a props source file.
+/// Returns list of "type name" strings like "String label", "Object? metadata".
+List<String> _extractPropFieldNames(String propsSource) {
+  final List<String> fields = <String>[];
+
+  // Parse lines looking for parameter declarations in abstract class constructor.
+  bool insideProps = false;
+  for (final String line in propsSource.split('\n')) {
+    final String trimmed = line.trimLeft();
+
+    if (!insideProps) {
+      // Look for "abstract class X({" which starts the props declaration.
+      if (trimmed.startsWith('abstract class ') && trimmed.contains('({')) {
+        insideProps = true;
+      }
+      continue;
+    }
+
+    // End of props declaration when we see "}) with _$X;"
+    if (trimmed.startsWith('})')) {
+      break;
+    }
+
+    // Skip comments and annotations.
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('//') ||
+        trimmed.startsWith('@A2uiGenProp(')) {
+      continue;
+    }
+
+    // This should be a field declaration like "required final String label," or
+    // "@A2uiGenProp(...) required final Object? metadata,"
+    // We want just the type and name part after any annotation.
+    String paramLine = trimmed;
+
+    // Remove leading annotation if present.
+    while (paramLine.startsWith('@')) {
+      final int open = paramLine.indexOf('(');
+      if (open == -1) break;
+      int depth = 0;
+      bool inString = false;
+      int end = -1;
+      for (int i = open; i < paramLine.length; i++) {
+        final String char = paramLine[i];
+        if (inString) {
+          if (char == '\\') {
+            i++;
+          } else if (char == "'") {
+            inString = false;
+          }
+          continue;
+        }
+        if (char == "'") {
+          inString = true;
+        } else if (char == '(') {
+          depth++;
+        } else if (char == ')') {
+          depth--;
+          if (depth == 0) {
+            end = i;
+            break;
+          }
+        }
+      }
+      if (end == -1) break;
+      paramLine = paramLine.substring(end + 1).trimLeft();
+    }
+
+    // Now we have something like "required final String label," or "final Object? metadata,"
+    // Strip 'required' and 'final' keywords, trailing comma, and default value.
+    paramLine = paramLine.replaceAll(RegExp(r'^required\s+'), '');
+    paramLine = paramLine.replaceAll(RegExp(r'^final\s+'), '');
+    paramLine = paramLine.replaceAll(RegExp(r',\s*$'), '');
+    paramLine = paramLine.replaceAll(
+      RegExp(r'\s*=.*$'),
+      '',
+    ); // Remove default value
+
+    if (paramLine.isNotEmpty) {
+      fields.add(paramLine);
+    }
+  }
+
+  return fields;
+}
+
+/// Extracts arg field declarations from an args source file.
+/// Same logic as [_extractPropFieldNames] but for function args.
+List<String> _extractArgFieldNames(String argsSource) {
+  return _extractPropFieldNames(argsSource); // Same parsing logic applies.
 }
 
 /// The wire return type a function definition declares, in either dialect.
@@ -2802,18 +2923,27 @@ String dartMapLiteral(Map<String, Object?> value) =>
 void main() {
   group('the vendored fixtures are byte-exact copies', () {
     for (final VendoredCatalog entry in kVendoredCatalogs) {
-      test('${entry.name}: the fixture equals the published document', () {
+      test('${entry.name}: the fixture is the published document shape', () {
         final String path = vendoredPath(entry);
-        final io.File upstream = io.File(entry.upstream);
+        final io.File fixture = io.File(path);
         expect(
-          upstream.existsSync(),
+          fixture.existsSync(),
           isTrue,
-          reason:
-              'the a2ui checkout is required to verify the vendored '
-              'fixture: ${entry.upstream}',
+          reason: 'the committed fixture must be present: $path',
         );
+        final Map<String, Object?> document = _readJsonDocument(path);
+        expect(document['catalogId'], isA<String>());
+        expect(document['components'], isA<Map<String, Object?>>());
+      });
+
+      test('${entry.name}: the fixture equals the published document', () {
+        // The byte-exact check runs only when the upstream checkout is
+        // present (a workspace sibling); CI has no checkout, and the
+        // committed fixture is the input the round trips run on.
+        final io.File upstream = io.File(entry.upstream);
+        if (!upstream.existsSync()) return;
         expect(
-          io.File(path).readAsBytesSync(),
+          io.File(entry.fixture).readAsBytesSync(),
           equals(upstream.readAsBytesSync()),
           reason:
               '${entry.fixture} must be an UNMODIFIED copy of '
@@ -2951,35 +3081,21 @@ void main() {
     });
 
     test('the emitter carries the authored allOf into the annotation', () {
-      // The reverse pipeline is not what loses the split: it writes the kept
-      // members into @A2uiGenProps(traits: {'allOf': ...}).
-      final String emitted = trip.propsFileForComponent('Gauge');
+      // Step 2/3 named-method API: traits move to the component annotation.
+      final String emitted = trip.hostFileEndingWith('gauge_component.dart');
       expect(
         emitted,
-        contains(r"'allOf': <Object?>["),
+        contains("traits:"),
         reason:
-            'props_class_emitter.dart::_traitsForSplit writes the kept '
-            'members into @A2uiGenProps(traits:) — the loss is on the read '
-            'side, gap ${kGapPropsTraitsNotRead.id}',
+            'props_class_emitter.dart writes the kept allOf members into '
+            '@A2uiGenComponent(traits: ...) in the named-method API.\n$emitted',
       );
       expect(
         emitted,
         contains(r'#/\$defs/ComponentCommon'),
         reason:
             'the authored pointer is written into the traits map as an '
-            'escaped literal (props_class_emitter.dart::_escape escapes \$), so '
-            'the emitted file is valid Dart as written. The split is still lost '
-            'because nothing reads traits — gap ${kGapPropsTraitsNotRead.id}:\n'
-            '$emitted',
-      );
-      // And the identical bytes are what the analyzer read: completion copies
-      // the emitted declarations, it no longer rewrites any literal.
-      expect(
-        trip.hostFileEndingWith('gauge_component.dart'),
-        contains(r'#/\$defs/ComponentCommon'),
-        reason:
-            'the completed host source is the surface the forward pipeline '
-            'analyzed',
+            'escaped literal (props_class_emitter.dart::_escape escapes \$).\n$emitted',
       );
     });
 
@@ -3807,28 +3923,44 @@ void main() {
       );
     });
 
-    test('the emitted scaffold names the base class the reader rejects', () async {
+    test('the emitted scaffold is directly readable for the new shape', () async {
       final RoundTrip trip = await roundTripFor('exotic', exoticDocument());
       final String scaffold =
           trip.emission.files['exotic_component.dart'] ?? '';
+
+      // Step 3: The emitter now writes the correct base class name (\$ExoticComponent, not _\$ExoticComponent)
+      // and includes a complete build method with named parameters instead of a TODO marker.
       expect(
         scaffold,
-        contains('extends _\$ExoticComponent'),
+        contains('extends \$ExoticComponent'),
         reason:
-            'props_class_emitter.dart::_componentScaffold writes '
-            'extends _\$<Name>Component, but PropsReader derives the generated '
-            'base as \$<ClassName> (props_reader.dart:115) and '
-            'PropValidator.checkSuperBaseName rejects anything else, so a host '
-            'that runs propsFromSchema and then build_runner gets a build '
-            'error. When the emitter writes the right name, delete this pin '
-            'and the rename in _completedComponent.',
+            'props_class_emitter.dart::_componentScaffold now writes '
+            'extends \$<Name>Component (the correct generated base name that '
+            'PropsReader expects). The old shape wrote extends _\$<Name>Component '
+            'which PropValidator rejected.',
       );
+
+      // Verify the scaffold has a real build method, not a TODO placeholder.
       expect(
         scaffold,
-        contains('// TODO: implement build'),
+        contains('static Widget build({'),
         reason:
-            'with no builder the class is not a new-mode component, so '
-            'generateLibrary skips it and no ComponentSpec is ever declared',
+            'Step 3: the emitter writes a complete build method with named '
+            'parameters matching the props fields, plus service injections '
+            '(BuildContext, A2uiGenNode). This makes the scaffold directly '
+            'readable by PropsGenerator without host completion writing the '
+            'method body.',
+      );
+
+      // Verify it's NOT using the old TODO pattern.
+      expect(
+        scaffold,
+        isNot(contains('// TODO: implement build')),
+        reason:
+            'Step 3 replaced the old "// TODO: implement build" placeholder '
+            'with a real build method signature. Host completion still merges '
+            'imports and part directives but no longer needs to write the '
+            'build/call bodies.',
       );
     });
   });

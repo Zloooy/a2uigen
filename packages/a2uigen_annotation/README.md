@@ -4,9 +4,9 @@ The annotation surface for [`a2uigen`](../a2uigen), published as
 its own package so an app depends on annotations only — never on the
 generator, `build_runner`, or the analyzer at runtime.
 
-Annotate a props class and its implementation classes; `a2uigen`'s
+Annotate a component or function implementation class; `a2uigen`'s
 `build_runner` builder reads these markers and emits the JSON schema, the
-map→props decoder, and the catalog registries. The same markers feed
+decoder/adapter, and the catalog registries. The same markers feed
 `a2uigen`'s standalone catalog JSON exporter, which reads them by static
 analysis and needs no build step.
 
@@ -15,91 +15,137 @@ import 'package:flutter/material.dart';
 
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
-@A2uiGenProps()
-abstract class ButtonProps({
-  /// The text shown on the button
-  @A2uiGenProp()
-  @override
-  required final String label,
-}) with _$ButtonProps;
-
 @A2uiGenComponent('Button')
 class ButtonComponent extends $ButtonComponent {
   ButtonComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    ButtonProps props,
-  ) => OutlinedButton(onPressed: null, child: Text(props.label));
+  static const ComponentSpec spec = $ButtonComponent.spec;
+
+  static Widget build({
+    /// The text shown on the button
+    required String label,
+    @A2uiGenProp.action() required NodeAction? onPress,
+    required A2uiWritable<String> value,
+    required BuildContext context,
+  }) {
+    // ...
+  }
 }
 ```
 
-A props class is an `abstract class` whose primary-constructor named
-parameters are the properties, mixed in with the generated `_$<ClassName>`.
-The generated concrete implementation comes from the mixin; you never write
-it. `_$ButtonProps` and `$ButtonComponent` are emitted into the generated part,
-so the library that declares them needs a
-`part '<file_name>.a2ui.g.dart';` directive (see
-[`a2uigen`](../a2uigen/README.md#regenerating) for the build step).
+The annotated class is the contract container: it extends the generated
+`$<Name>` base and exposes a `static const spec`. The named `build({...})`
+(for components) or `call({...})` (for functions) method declares the
+contract's named parameters. `$ButtonComponent` is emitted into the generated
+part, so the library that declares it needs a `part '<file_name>.a2ui.g.dart';`
+directive (see [`a2uigen`](../a2uigen/README.md#regenerating) for the build step).
 
 ## The annotations
 
 | Annotation | Goes on | Carries |
 |---|---|---|
-| [`@A2uiGenProps`](lib/src/annotations.dart) | props/args class | `traits`, `codecs` |
-| [`@A2uiGenComponent`](lib/src/annotations.dart) | implementation class | contract `name`, `description`, `allowedParents`, `allowedChildren`, `allowAnyChild`, `validate` |
-| [`@A2uiGenFunction`](lib/src/annotations.dart) | function implementation class | `name`, `returnType`, `description`, `allowedCallers`, `requiresUserActivation`, `traits` |
+| [`@A2uiGenComponent`](lib/src/annotations.dart) | implementation class | contract `name`, `description`, `allowedParents`, `allowedChildren`, `allowAnyChild`, `validate`, `traits`, `codecs` |
+| [`@A2uiGenFunction`](lib/src/annotations.dart) | function implementation class | `name`, `returnType`, `description`, `allowedCallers`, `requiresUserActivation`, `traits`, `codecs` |
+| [`@A2uiGenProps`](lib/src/annotations.dart) | nested model class | `traits`, `codecs` (reusable nested object/value models only; not a component/function contract anchor) |
 | [`@A2uiGenCatalog`](lib/src/annotations.dart) | catalog definition class | `id`, `preamble` *or* `instructions`, `components`, `functions`, `title`, `description`, `protocolVersion`, `traits`, `codecs` |
-| [`@A2uiGenProp`](lib/src/annotations.dart) | props constructor parameter | `required`, `validate`, `codec`, plus at most one role carrier (`action`, `call`, `writable`, `child`, `children`) |
+| [`@A2uiGenProp`](lib/src/annotations.dart) | `build` / `call` parameter (or nested-model field) | `validate`, `codec`, plus role-specific constructor settings |
 
-Descriptions and defaults are **not** annotation arguments (D18): the
-parameter's `///` doc comment is the schema `description`, and its Dart default
-value is the schema `default` and the decoder's fallback. A non-nullable
-optional parameter with no Dart default is a build error.
+`ComponentSpec` and `FunctionSpec` are the const carriers emitted as
+`static const spec` on generated bases, so `@A2uiGenCatalog` can register them
+by typed reference.
 
-A property's role is one nested const carrier on `@A2uiGenProp` — never a
-second annotation on the parameter:
+## Named parameters, requiredness, and services
 
-| Carrier | Property |
+All `build` and `call` parameters are named; positional parameters are a build
+error. **Requiredness comes only from the Dart `required` modifier** — there is
+no `A2uiGenProp.required`.
+
+A closed set of framework services is injected by declared type (not by name or
+position), and only when used:
+
+| Service | Components | Functions |
+|---|---:|---:|
+| `BuildContext` | yes | no |
+| `A2uiGenNode` | yes | no |
+| `DataContext` | no | yes |
+
+An undeclared service consumes no slot. Duplicate or unsupported injection
+declarations are rejected.
+
+## `A2uiGenProp` constructors
+
+Ordinary properties need no annotation. Use a role-specific constructor when the
+property is an action, call, child, or child list:
+
+| Constructor | Use |
 |---|---|
-| `action: A2uiAction(contract:, oneOf:)` | runs an action (e.g. a button's `onPress`) |
-| `call: A2uiCall(calls:, contract:, oneOf:)` | carries a whitelisted function call |
-| `writable: A2uiWritable()` | two-way-bound property (getter, setter, `canWrite<Pascal>` from the mixin) |
-| `child: A2uiChild()` | a single child component |
-| `children: A2uiChildList(minItems:)` | a list of child components |
+| `A2uiGenProp({validate, codec})` | Ordinary property needing only an explicit codec or validation setting. |
+| `A2uiGenProp.action({validate, codec, contract, variants})` | Action property (e.g. a button `onPress`). |
+| `A2uiGenProp.call({validate, codec, contract, variants})` | Call/value property carrying whitelisted function calls. |
+| `A2uiGenProp.child({validate, codec})` | Single-child property. |
+| `A2uiGenProp.children({validate, codec, minItems})` | Child-list property. |
 
-At most one carrier per `@A2uiGenProp`; declaring two is a build error that
-names the parameter and both keys. `oneOf` belongs only to the carrier whose
-branch it constrains (`A2uiAction`, `A2uiCall`); on a plain prop it is a build
-error, and so is a carrier combined with `codec:` — role carriers are not
-codecs. The carriers hold `A2uiGenRef` refs (`A2uiGenRef.dataBinding` /
-`.functionCall` / `.def(...)`) and raw schema maps where a branch is
-constrained by `$ref`.
+There is no `.writable`, no `required`, no `calls`, and no raw `oneOf` on
+`A2uiGenProp`: writability is declared by the `A2uiWritable<T>` type,
+requiredness by Dart, and schema alternatives/call whitelists by `variants`.
 
-`@A2uiGenComponent`'s `allowedChildren` decides composition: omitting it on a
-component with no child property makes it a leaf (its `build` takes three
-positional parameters); a non-empty list names the components it may contain;
-`allowAnyChild: true` is the explicit opt-in for "any child without declaring
-a child prop".
+Descriptions and defaults are **not** annotation arguments: the parameter's
+`///` doc comment is the schema `description`, and its Dart default value is the
+schema `default` and the decoder's fallback. A non-nullable optional parameter
+with no Dart default is a build error.
 
-`A2uiReturnType` and `AllowedCallers` are `a2ui_core` types
-(`package:a2ui_core/a2ui_core.dart`), not re-declared here.
+## Writable properties
 
-### Removed in 0.4.0
+`A2uiWritable<T>` is the only writable declaration — a generic runtime binding
+type, not an annotation carrier:
 
-The props class — its parameter types, doc comments, and Dart defaults — is the
-source of truth, so the schema-metadata keys that duplicated it are gone:
+```dart
+static Widget build({
+  required String label,
+  required A2uiWritable<String?> value,
+}) { /* ... */ }
+```
 
-- `@A2uiGenProp`: `defaultValue`, `description`, `minimum`, `minItems`,
-  `format`, `type` (`A2uiChildList.minItems` remains for child lists, and a
-  codec schema carries its own constraints);
-- `@A2uiGenProps.anyOf` — constrain a property's shape with a codec instead
-  (`A2uiExactCodec`, `A2uiConstrainedCodec`);
-- the `A2uiGenScalar` and `A2uiGenFormat` enums.
+- `A2uiWritable<T?>` means a writable nullable value; `A2uiWritable<T>?` means an
+  optional binding.
+- It exposes `value`, `canWrite`, and `write(...)`. `write(...)` is non-silent:
+  it returns `false` when the binding is read-only.
+- Codec and schema inference operate on `T`, not on the wrapper.
 
-Declaring a removed key is a compile error on the annotation, not a migration
-diagnostic: there is no removed-marker check to fall back on.
+## Schema alternatives (`A2uiSchema`)
+
+`A2uiGenProp.variants` is `List<A2uiSchema>?` and describes **wire schemas**
+(not Dart types):
+
+- `null` means use the normal schema for that role;
+- a non-empty list means emit a JSON Schema `oneOf` over those alternatives;
+- an empty list is a generation error.
+
+The call whitelist is expressed as `A2uiSchema.functionCall(spec)` nodes:
+
+```dart
+@A2uiGenProp.call(
+  contract: CallContract.callOnly,
+  variants: [A2uiSchema.functionCall(AlertFunction.spec)],
+)
+Object? command,
+```
+
+`A2uiSchema` constructors:
+
+| Constructor | Effect |
+|---|---|
+| `A2uiSchema.ref(A2uiGenRef)` | A `$ref` node pointing at a published def. |
+| `A2uiSchema.functionCall(FunctionSpec)` | A function-call branch described by `spec`. |
+| `A2uiSchema.raw(Map<String, Object?>)` | An arbitrary JSON Schema map preserved verbatim. |
+| `A2uiSchema.oneOf(List<A2uiSchema>)` | Accepts any of the alternatives (`oneOf`). |
+| `A2uiSchema.allOf(List<A2uiSchema>)` | Requires all of the alternatives (`allOf`). |
+| `A2uiSchema.anyOf(List<A2uiSchema>)` | Accepts any of the alternatives (`anyOf`). |
+
+`A2uiSchema.raw` is the explicit escape hatch for unknown JSON Schema keywords
+or dialects. Raw schemas have a narrower static guarantee: the generator
+preserves the map verbatim but does not validate its structure against the A2UI
+schema model. Prefer the typed constructors when they cover your shape.
 
 ## Codecs
 
@@ -141,10 +187,10 @@ Wrappers (in `lib/src/codecs.dart`) adapt a shipped codec without writing one:
 | `A2uiRawCodec(schema)` | leaf for `Object?`; decode/encode return the value unchanged |
 
 Registration lives at three levels, narrowest first; the narrowest match for the
-field's type wins:
+field's type wins (after unwrapping `A2uiWritable<T>` to `T`):
 
-1. field — `@A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))`
-2. props/args class — `@A2uiGenProps(codecs: <A2uiCodec<Object?>>[...])`
+1. field/parameter — `@A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))`
+2. component/function declaration — `@A2uiGenComponent(codecs: ...)` / `@A2uiGenFunction(codecs: ...)` / nested `@A2uiGenProps(codecs: ...)`
 3. catalog — `@A2uiGenCatalog(codecs: <A2uiCodec<Object?>>[...])`
 
 Below them the generator resolves a shipped codec by Dart type, and emits a
@@ -154,24 +200,22 @@ resolvable at the top level of the host library — its source text is repeated
 verbatim in the generated part. Two codecs for the same type in one level, or a
 type no codec resolves for, are build errors.
 
-Codecs also drive write-back: a `writable:` field's setter encodes through the
+Codecs also drive write-back: a writable field's setter encodes through the
 field's codec before writing the data path.
 
 ## Traits
 
 `traits:` is a raw JSON Schema map the **catalog exporter** merges onto the
 document it writes: `@A2uiGenCatalog(traits:)` at the top level (a `$defs` entry
-merges by name) and `@A2uiGenFunction(traits:)` into that function's document. A
-key or definition that collides with what the generator already writes is a build
+merges by name), `@A2uiGenComponent(traits:)` / `@A2uiGenFunction(traits:)` into
+that contract's document, and `@A2uiGenProps(traits:)` on a nested model. A key
+or definition that collides with what the generator already writes is a build
 error; `allOf` is the supported exception — the assembled structural keys move
 into a trailing object member.
 
 To constrain a *property*, register a codec instead:
 `A2uiConstrainedCodec(inner, traits)` shallow-merges its traits over the inner
 codec's schema, and `A2uiExactCodec` replaces the schema outright.
-`@A2uiGenProps(traits:)` is accepted on the annotation (and written by
-`props_from_schema` when a catalog document carries an `allOf` mixin), but no
-pipeline stage reads it yet — it does not change the generated schema.
 
 ## Catalog metadata
 
@@ -194,25 +238,23 @@ getter fallback on the definition class. See
 
 The generator recognizes every annotation through the canonical package URI
 checker contract — `TypeChecker.fromUrl('package:a2uigen_annotation/src/annotations.dart#X')`
-— and every SDK type it matches (`DataContext`, `A2uiGenNodeRef`,
-`A2uiGenActionRef`, `ComponentApi`, `FunctionImplementation`,
-`ValidationResult`) through its canonical
-`package:a2ui_core/a2ui_core.dart` URI (pinned in the generator's
-`sdk_contract.dart`). An app must import `package:a2uigen_annotation`; a local
-re-declaration of these classes is an error the build reports. The reader folds
-`A2uiGenRef` (`_ref`) and the `a2ui_core` enum values off the analyzer's
-`DartObject` field by field.
+— and every SDK type it matches (`DataContext`, `A2uiGenNode`,
+`ComponentApi`, `FunctionImplementation`, `ValidationResult`) through its
+canonical `package:a2ui_core/a2ui_core.dart` / `package:a2ui_flutter/...` URIs
+(pinned in the generator's `sdk_contract.dart`). An app must import
+`package:a2uigen_annotation`; a local re-declaration of these classes is an
+error the build reports.
 
 ## Usage
 
 ```yaml
 dependencies:
-  a2uigen_annotation: ^0.4.0
+  a2uigen_annotation: ^0.5.0
   a2ui_core: ^0.11.0
   a2ui_flutter: ^0.7.0
 
 dev_dependencies:
-  a2uigen: ^0.4.0
+  a2uigen: ^0.5.0
   build_runner: ^2.17.1
 ```
 

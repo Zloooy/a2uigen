@@ -13,7 +13,7 @@ library;
 
 import 'dart:io' as io;
 
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/golden_files.dart';
@@ -76,7 +76,7 @@ void main() {
       expect(
         report,
         contains(
-          'A2UIGEN_UPDATE_GOLDENS=1 flutter test '
+          'A2UIGEN_UPDATE_GOLDENS=1 dart test '
           'test/part_golden_test.dart',
         ),
         reason: 'the report names the capture command',
@@ -151,7 +151,7 @@ void main() {
               contains('no golden for missing'),
               contains('test/goldens/parts/missing.part'),
               contains(
-                'A2UIGEN_UPDATE_GOLDENS=1 flutter test '
+                'A2UIGEN_UPDATE_GOLDENS=1 dart test '
                 'test/part_golden_test.dart',
               ),
             ),

@@ -172,7 +172,7 @@ void main() {
     expect(
       instructions,
       contains(
-        '- value (optional, boolean, writable): '
+        '- value (required, boolean, writable): '
         'The data path the box reads and writes',
       ),
     );
@@ -194,7 +194,7 @@ void main() {
       instructions,
       contains(
         '- name (required, string): The timer name; its ticks write '
-        '/timers/<name>',
+        '`/timers/<name>`',
       ),
     );
     expect(instructions, contains('Function: formatTime'));

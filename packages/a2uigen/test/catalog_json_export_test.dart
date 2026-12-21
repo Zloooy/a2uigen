@@ -62,7 +62,7 @@ import 'package:a2uigen/src/catalog_json_export.dart';
 import 'package:a2uigen/src/code_emitter.dart' show CatalogModel;
 import 'package:a2uigen/src/props_generator.dart' show PropsGenerator;
 import 'package:analyzer/dart/element/element.dart' show LibraryElement;
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'catalog_export_fixture.dart';
 
@@ -738,22 +738,16 @@ mixin _\$PlainProps {
             '''
 $kExportSdkShells
 
-@A2uiGenProps()
-abstract class PanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$PanelProps;
-
-mixin _\$PanelProps {
-  String? get title;
-}
-
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, PanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -1097,7 +1091,7 @@ class BrokenCatalogDefinition {}
 /// below reuse.
 ///
 /// Unlike [kExportFixtureSource]'s Card (a child-list component:
-/// `@A2uiGenProp(children: A2uiChildList())` and NO `allowedChildren:`), this
+/// `@A2uiGenProp.children()` and NO `allowedChildren:`), this
 /// Card is a LEAF (`allowedChildren: []`): the validator rejects a child-list
 /// property on a leaf, and these fixtures pin catalog METADATA, not child
 /// lists. So no children field, no mixin getter, no `ChildWidgetBuilder`
@@ -1106,63 +1100,46 @@ const String _kMetadataDeclarations =
     '''
 $kExportSdkShells
 
-@A2uiGenProps()
-abstract class PanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$PanelProps;
-mixin _\$PanelProps {
-  String? get title;
-}
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
-  static Widget build(BuildContext context, A2uiGenNode node, PanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-@A2uiGenProps()
-abstract class CardProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$CardProps;
-mixin _\$CardProps {
-  String? get title;
-}
 @A2uiGenComponent('Card', allowedChildren: [])
 class CardComponent extends \$CardComponent {
   const CardComponent();
-  static Widget build(BuildContext context, A2uiGenNode node, CardProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
-@A2uiGenProps()
-abstract class GreetArgs({
-  /// Who to greet
-  @A2uiGenProp() required final String? name,
-}) with _\$GreetArgs;
-mixin _\$GreetArgs {
-  String? get name;
-}
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string)
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
-  static String call(GreetArgs args, DataContext context) =>
-      throw UnimplementedError();
+  static String call({
+    /// Who to greet
+    required String? name,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
-@A2uiGenProps()
-abstract class OpenUrlArgs({
-  /// The URL to open
-  @A2uiGenProp() required final String? url,
-}) with _\$OpenUrlArgs;
-mixin _\$OpenUrlArgs {
-  String? get url;
-}
 @A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_)
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();
-  static void call(OpenUrlArgs args, DataContext context) {}
+  static void call({
+    /// The URL to open
+    required String? url,
+    DataContext? dataContext,
+  }) {}
 }
 ''';
 

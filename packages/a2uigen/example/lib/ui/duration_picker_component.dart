@@ -1,28 +1,10 @@
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
+import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/a2ui_flutter.dart';
-import 'package:json_schema_builder/json_schema_builder.dart';
 import 'package:material_ui/material_ui.dart';
 
 part 'duration_picker_component.a2ui.g.dart';
-
-/// The `DurationPicker` component's props: the single source of truth for its
-/// contract.
-///
-/// `label` is the static text above the field. `value` carries an
-/// [A2uiWritable] and classifies as a two-way property: the generated mixin
-/// gives it a getter that reads the bound duration (whole minutes) and a
-/// setter that writes a picked duration back through the data path the SDK
-/// resolved for `value`. [canWriteValue] tells the builder whether a data path
-/// is bound at all — a literal `value` renders the field disabled.
-@A2uiGenProps()
-abstract class DurationPickerProps({
-  /// The text shown above the field
-  @A2uiGenProp() @override required final String label,
-
-  /// The data path holding a duration in whole minutes
-  @A2uiGenProp(writable: A2uiWritable()) int? value,
-}) with _$DurationPickerProps;
 
 /// The `DurationPicker` component's implementation: the generated
 /// [durationPickerComponentApi]'s contract paired with the widget that draws
@@ -42,15 +24,18 @@ class DurationPickerComponent extends $DurationPickerComponent {
   /// [DurationPickerComponent.spec])` entry names this class.
   static const ComponentSpec spec = $DurationPickerComponent.spec;
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    DurationPickerProps props,
-  ) {
-    final int? minutes = props.value;
-    final bool enabled = props.canWriteValue;
+  static Widget build({
+    /// The text shown above the field
+    required String label,
+
+    /// The data path holding a duration in whole minutes
+    required A2uiWritable<int?> value,
+    required BuildContext context,
+  }) {
+    final int? minutes = value.value;
+    final bool enabled = value.canWrite;
     return _DurationPicker(
-      label: props.label,
+      label: label,
       minutes: minutes,
       enabled: enabled,
       onPick: !enabled
@@ -64,7 +49,7 @@ class DurationPickerComponent extends $DurationPickerComponent {
                 ),
               );
               if (picked == null) return;
-              props.value = picked.hour * 60 + picked.minute;
+              value.write(picked.hour * 60 + picked.minute);
             },
     );
   }

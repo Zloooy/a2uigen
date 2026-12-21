@@ -7,39 +7,6 @@ part of 'card_component.dart';
 // A2uiGenPropsGenerator
 // **************************************************************************
 
-/// The generated contract of [CardProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$CardProps {
-  ComponentNode<ComponentImplementation>? get child;
-
-  CardProps copyWith({ComponentNode<ComponentImplementation>? child}) =>
-      _CardProps(child: child ?? this.child);
-
-  @override
-  bool operator ==(Object other) => other is _CardProps && other.child == child;
-
-  @override
-  int get hashCode => Object.hashAll(<Object?>[child]);
-
-  @override
-  String toString() => 'CardProps(child: $child)';
-}
-
-/// The generated concrete implementation of [CardProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _CardProps implements CardProps {
-  const _CardProps({this.child});
-
-  @override
-  final ComponentNode<ComponentImplementation>? child;
-
-  @override
-  CardProps copyWith({ComponentNode<ComponentImplementation>? child}) =>
-      _CardProps(child: child ?? this.child);
-}
-
 const Map<String, Object?> _cardSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -62,13 +29,6 @@ final ComponentApi cardComponentApi = ComponentApi(
   schema: Schema.fromMap(_cardSchema),
 );
 
-CardProps cardPropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  return _CardProps(child: raw.child('child'));
-}
-
 class $CardComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec('Card', _cardSchema);
 
@@ -82,11 +42,11 @@ class $CardComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               ChildWidgetBuilder buildChild,
-            ) => CardComponent.build(
-              context,
-              A2uiGenNode(node),
-              cardPropsFrom(raw, node),
-              buildChild,
-            ),
+            ) {
+              return CardComponent.build(
+                child: raw.child('child'),
+                buildChild: buildChild,
+              );
+            },
       );
 }

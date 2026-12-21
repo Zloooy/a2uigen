@@ -1,26 +1,11 @@
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
-import 'package:a2ui_core/a2ui_core.dart';
 import 'package:json_schema_builder/json_schema_builder.dart';
+import 'package:a2ui_core/a2ui_core.dart';
 
 part 'set_data_function.a2ui.g.dart';
 
-/// The `setData` function's arguments: the single source of truth for its
-/// contract, emitted as the `FunctionApi`'s `argumentSchema`.
-///
-/// `value` is declared `Object?`, the untyped (`any`) shape: the function
-/// writes whatever JSON value the agent sends — a string, number, boolean,
-/// list, or object — to the data model.
-@A2uiGenProps()
-abstract class SetDataArgs({
-  /// The data path to write, e.g. "/form/name"
-  @A2uiGenProp() @override required final String path,
-
-  /// The value to store at the path
-  @A2uiGenProp() @override required final Object? value,
-}) with _$SetDataArgs;
-
-/// The `setData` function's implementation: writes [SetDataArgs.value] to
-/// [SetDataArgs.path] in the surface's data model.
+/// The `setData` function's implementation: writes `value` to
+/// `path` in the surface's data model.
 ///
 /// This is the reactive primitive: every component whose prop is bound to
 /// the written path re-renders with the new value, because the data model
@@ -43,7 +28,14 @@ class SetDataFunction extends $SetDataFunction {
   /// `@A2uiGenCatalog(functions: [SetDataFunction.spec])` entry names this class.
   static const FunctionSpec spec = $SetDataFunction.spec;
 
-  static void call(SetDataArgs args, DataContext context) {
-    context.dataModel.set(args.path, args.value);
+  static void call({
+    /// The data path to write, e.g. "/form/name"
+    required String path,
+
+    /// The value to store at the path
+    required Object? value,
+    required DataContext context,
+  }) {
+    context.dataModel.set(path, value);
   }
 }

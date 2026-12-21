@@ -3,12 +3,12 @@
 ///
 /// The app's `Table` declares no `minItems` / enum / required-scalar field, so
 /// its generated decoder carries no `assert`. This file supplies the missing
-/// executable half: three minimal `@A2uiGenProps` components, one per emitted
-/// check, so the generated decoders in
-/// `decoder_validation_fixture.a2ui.g.dart` carry the real asserts the
-/// generator-side pins document but cannot execute.
+/// executable half: three minimal components, one per emitted check, so the
+/// generated decoders in `decoder_validation_fixture.a2ui.g.dart` carry the
+/// real asserts the generator-side pins document but cannot execute.
 ///
-/// The three fixtures:
+/// The three fixtures (new directParams API — named parameters on the component
+/// class, no top-level Props/Args classes):
 /// * `Badge` — validating: `tags` (required `List<String>`, `minItems: 1`),
 ///   `tone` (the `BadgeTone` enum), `label` (required `String`).
 /// * `QuietBadge` — same shape with `validate: false` on the component: every
@@ -26,6 +26,7 @@ import 'package:flutter/widgets.dart';
 import 'package:json_schema_builder/json_schema_builder.dart';
 
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
+import 'package:example/src/a2ui_node.dart';
 part 'decoder_validation_fixture.a2ui.g.dart';
 
 // The hand-written enum class (the reader's four-part structural contract).
@@ -51,25 +52,9 @@ enum BadgeTone {
 
 // The validating Badge: one field per emitted check.
 
-/// `tags` carries the `minItems` check, `tone` the enum check, `label` the
-/// required-presence check.
-@A2uiGenProps()
-abstract class BadgeProps({
-  /// Tags
-  @A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))
-  @override
-  required final List<String> tags,
-
-  /// Tone
-  @override final BadgeTone? tone,
-
-  /// Label
-  @override required final String label,
-}) with _$BadgeProps;
-
 /// The `Badge` component: the generator reads static [BadgeComponent.build] and
-/// emits [badgeComponentApi], the [badgePropsFrom] decoder, and the
-/// `$BadgeComponent` base this class extends.
+/// emits [badgeComponentApi], the inline decoder, and the `$BadgeComponent`
+/// base this class extends.
 ///
 /// Zero-value renderings the fallback tests pin: `tags: []` → `Badge has no
 /// tags.`, `label: ''` → `Badge: (none)`, `tone: null` → no tone Text.
@@ -77,19 +62,33 @@ abstract class BadgeProps({
 class BadgeComponent extends $BadgeComponent {
   BadgeComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    BadgeProps props,
-  ) {
+  /// The catalog entry carrier this class takes from `$BadgeComponent`
+  /// (`static const ComponentSpec spec`), re-declared so the
+  /// `@A2uiGenCatalog(components: [BadgeComponent.spec])` entry names this class.
+  static const ComponentSpec spec = $BadgeComponent.spec;
+
+  static Widget build({
+    /// Tags
+    @A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))
+    required List<String> tags,
+
+    /// Tone
+    BadgeTone? tone,
+
+    /// Label
+    required String label,
+
+    required BuildContext context,
+    A2uiGenNode? node,
+  }) {
     return Column(
       children: <Widget>[
-        if (props.tags.isEmpty)
+        if (tags.isEmpty)
           const Text('Badge has no tags.')
         else
-          for (final String tag in props.tags) Text('tag: $tag'),
-        if (props.tone case final BadgeTone tone) Text('tone: ${tone.wire}'),
-        Text(props.label.isEmpty ? 'Badge: (none)' : 'Badge: ${props.label}'),
+          for (final String tag in tags) Text('tag: $tag'),
+        if (tone case final BadgeTone t) Text('tone: ${t.wire}'),
+        Text(label.isEmpty ? 'Badge: (none)' : 'Badge: $label'),
       ],
     );
   }
@@ -97,40 +96,40 @@ class BadgeComponent extends $BadgeComponent {
 
 // The component-level opt-out: `validate: false` on the component annotation.
 
-/// Same shape and constraints as [BadgeProps] (the flag never reaches the schema).
-@A2uiGenProps()
-abstract class QuietBadgeProps({
-  /// Tags
-  @A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))
-  @override
-  required final List<String> tags,
-
-  /// Tone
-  @override final BadgeTone? tone,
-
-  /// Label
-  @override required final String label,
-}) with _$QuietBadgeProps;
-
 /// Same rendering as [BadgeComponent]; the decoder carries no assert for any
 /// field (the fallback carries every path).
 @A2uiGenComponent('QuietBadge', allowedChildren: [], validate: false)
 class QuietBadgeComponent extends $QuietBadgeComponent {
   QuietBadgeComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    QuietBadgeProps props,
-  ) {
+  /// The catalog entry carrier this class takes from `$QuietBadgeComponent`
+  /// (`static const ComponentSpec spec`), re-declared so the
+  /// `@A2uiGenCatalog(components: [QuietBadgeComponent.spec])` entry names this
+  /// class.
+  static const ComponentSpec spec = $QuietBadgeComponent.spec;
+
+  static Widget build({
+    /// Tags
+    @A2uiGenProp(codec: A2uiConstrainedCodec(stringList, {'minItems': 1}))
+    required List<String> tags,
+
+    /// Tone
+    BadgeTone? tone,
+
+    /// Label
+    required String label,
+
+    required BuildContext context,
+    A2uiGenNode? node,
+  }) {
     return Column(
       children: <Widget>[
-        if (props.tags.isEmpty)
+        if (tags.isEmpty)
           const Text('Badge has no tags.')
         else
-          for (final String tag in props.tags) Text('tag: $tag'),
-        if (props.tone case final BadgeTone tone) Text('tone: ${tone.wire}'),
-        Text(props.label.isEmpty ? 'Badge: (none)' : 'Badge: ${props.label}'),
+          for (final String tag in tags) Text('tag: $tag'),
+        if (tone case final BadgeTone t) Text('tone: ${t.wire}'),
+        Text(label.isEmpty ? 'Badge: (none)' : 'Badge: $label'),
       ],
     );
   }
@@ -138,43 +137,42 @@ class QuietBadgeComponent extends $QuietBadgeComponent {
 
 // The field-level opt-out: the component validates, one field does not.
 
-/// Identical to [BadgeProps] except `tags` opts out at the field level; field
-/// wins over component, the other fields keep their checks.
-@A2uiGenProps()
-abstract class LoudBadgeProps({
-  /// Tags
-  @A2uiGenProp(
-    codec: A2uiConstrainedCodec(stringList, {'minItems': 1}),
-    validate: false,
-  )
-  @override
-  required final List<String> tags,
-
-  /// Tone
-  @override final BadgeTone? tone,
-
-  /// Label
-  @override required final String label,
-}) with _$LoudBadgeProps;
-
 /// Same rendering as [BadgeComponent]; only the `tags` decoder check is missing.
 @A2uiGenComponent('LoudBadge', allowedChildren: [])
 class LoudBadgeComponent extends $LoudBadgeComponent {
   LoudBadgeComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    LoudBadgeProps props,
-  ) {
+  /// The catalog entry carrier this class takes from `$LoudBadgeComponent`
+  /// (`static const ComponentSpec spec`), re-declared so the
+  /// `@A2uiGenCatalog(components: [LoudBadgeComponent.spec])` entry names this
+  /// class.
+  static const ComponentSpec spec = $LoudBadgeComponent.spec;
+
+  static Widget build({
+    /// Tags
+    @A2uiGenProp(
+      codec: A2uiConstrainedCodec(stringList, {'minItems': 1}),
+      validate: false,
+    )
+    required List<String> tags,
+
+    /// Tone
+    BadgeTone? tone,
+
+    /// Label
+    required String label,
+
+    required BuildContext context,
+    A2uiGenNode? node,
+  }) {
     return Column(
       children: <Widget>[
-        if (props.tags.isEmpty)
+        if (tags.isEmpty)
           const Text('Badge has no tags.')
         else
-          for (final String tag in props.tags) Text('tag: $tag'),
-        if (props.tone case final BadgeTone tone) Text('tone: ${tone.wire}'),
-        Text(props.label.isEmpty ? 'Badge: (none)' : 'Badge: ${props.label}'),
+          for (final String tag in tags) Text('tag: $tag'),
+        if (tone case final BadgeTone t) Text('tone: ${t.wire}'),
+        Text(label.isEmpty ? 'Badge: (none)' : 'Badge: $label'),
       ],
     );
   }

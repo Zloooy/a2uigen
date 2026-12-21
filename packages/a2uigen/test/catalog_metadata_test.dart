@@ -56,7 +56,7 @@ import 'package:a2uigen/src/props_generator.dart';
 import 'package:a2uigen/src/props_model.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:collection/collection.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'synthetic_library.dart';
 
@@ -119,25 +119,19 @@ abstract class \$PanelComponent extends ComponentImplementation {}
 ''';
 
 /// The leaf Panel component declaration every catalog fixture reuses: one
-/// `@A2uiGenProps` class, one `@A2uiGenComponent` class with the static `build`, so
-/// the catalog parsing has a real component to register and the catalog half
+/// `@A2uiGenComponent` class with the static `build`, so the catalog parsing has a real component to register and the catalog half
 /// of the pipeline is exercised end to end.
 const String _kPanelDeclarations = '''
-@A2uiGenProps()
-abstract class PanelProps({
-  /// Heading
-  @A2uiGenProp()
-  required final String? title,
-});
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    PanelProps props,
-  ) => throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 ''';
 

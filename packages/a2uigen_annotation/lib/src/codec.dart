@@ -3,7 +3,6 @@
 library;
 
 import 'package:a2ui_core/a2ui_core.dart';
-import 'package:a2ui_flutter/a2ui_flutter.dart';
 
 /// A const-constructible codec that owns the complete static schema of one
 /// property and converts its wire value to and from the Dart type [T].
@@ -71,28 +70,47 @@ sealed class A2uiCodecContext {
   /// value, or `null` when the sibling is absent.
   Object? sibling(String name);
 
-  /// Unwraps [value] one [ResolvedBinding] level, as [ComponentProps.unwrap].
-  static Object? unwrap(Object? value) => ComponentProps.unwrap(value);
+  /// Unwraps [value] one [ResolvedBinding] level.
+  static Object? unwrap(Object? value) =>
+      value is ResolvedBinding<Object?> ? value.value : value;
 
   /// Reads [value] as a [String], coercing numbers and booleans the way
-  /// [ComponentProps.asString] does.
-  static String? asString(Object? value) => ComponentProps.asString(value);
+  /// JavaScript's `String()` converts them.
+  static String? asString(Object? value) => switch (unwrap(value)) {
+    final String s => s,
+    final num n => _numberToString(n),
+    final bool b => '$b',
+    _ => null,
+  };
 
   /// Reads [value] as a [double], or `null` when it is not a number.
-  static double? asNumber(Object? value) => ComponentProps.asNumber(value);
+  static double? asNumber(Object? value) => switch (unwrap(value)) {
+    final num n => n.toDouble(),
+    _ => null,
+  };
 
   /// Reads [value] as a [bool], or `null` when it is not a boolean (or a
   /// validation result).
-  static bool? asBoolean(Object? value) => ComponentProps.asBoolean(value);
+  static bool? asBoolean(Object? value) => switch (unwrap(value)) {
+    final bool b => b,
+    final Object? other => ValidationResult.validityOf(other),
+  };
+
+  static String _numberToString(num n) {
+    if (n is int) return '$n';
+    if (n == 0) return '0';
+    final s = n.toString();
+    return s.endsWith('.0') ? s.substring(0, s.length - 2) : s;
+  }
 }
 
-/// Decode/encode context for a component property, backed by [ComponentProps].
+/// Decode/encode context for a component property, backed by [NodeProps].
 final class A2uiComponentCodecContext extends A2uiCodecContext {
   /// Creates a component-property context.
   const A2uiComponentCodecContext({required super.key, required this.props});
 
   /// The resolved component properties the property is read from.
-  final ComponentProps props;
+  final NodeProps props;
 
   @override
   Object? sibling(String name) => A2uiCodec.unwrapDeep(props[name]);

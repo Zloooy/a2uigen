@@ -37,7 +37,7 @@ import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/file_system/physical_file_system.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'support/analyzer_harness.dart' as harness;
 
@@ -85,8 +85,9 @@ Future<LibraryElement> resolveSyntheticLibrary(String source) async {
 const String kA2uiAnnotationCanonicalUri =
     'package:a2uigen_annotation/src/annotations.dart';
 
-/// The canonical source URI the `A2uiGenNode` runtime type is declared under —
-/// the URI the `a2uiNodeChecker` in `src/annotation_checkers.dart` pins.
+/// The URI the `A2uiGenNode` stand-in is registered under. The generator
+/// recognizes `A2uiGenNode` by declared name (`a2uiNodeClassName`), so this URI
+/// only places the stand-in in a synthetic library.
 const String kA2uiGenNodeCanonicalUri =
     'package:a2uigen_annotation/src/a2ui_node.dart';
 

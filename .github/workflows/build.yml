@@ -34,10 +34,29 @@ jobs:
           flutter-version: '3.50.0'
           channel: stable
 
-      - name: Remove nested example
-        # The example is tested as its own matrix entry, like freezed's CI.
+      - name: Create sample .env
+        # The example app reads its OpenAI config from .env (a gitignored
+        # asset). CI only needs a syntactically valid sample so the build can
+        # bundle the asset; no real credentials are used.
+        if: matrix.package == 'packages/a2uigen/example'
+        run: cp .env.example .env
+
+      - name: Create sample .env (nested example)
+        # The a2uigen suites resolve the example package on disk (the golden
+        # gate pins the example's generated parts), so the example is kept in
+        # this job — like freezed's CI, which resolves its example in-package.
+        # Its own analysis_options.yaml keeps `flutter analyze` at this root
+        # from applying the a2uigen lints to it.
         if: matrix.package == 'packages/a2uigen'
-        run: rm -rf example
+        run: cp example/.env.example example/.env
+
+      - name: Resolve nested example
+        # The a2uigen suites resolve the example through the analyzer over its
+        # own .dart_tool/package_config.json, so the example must be pub-get'd
+        # like a package of its own.
+        if: matrix.package == 'packages/a2uigen'
+        working-directory: packages/a2uigen/example
+        run: flutter pub get
 
       - name: Install dependencies
         run: flutter pub ${{ matrix.dependencies }}
@@ -62,4 +81,18 @@ jobs:
         run: flutter analyze || true
 
       - name: Test
+        # Pure-Dart packages (no flutter_test dependency) run under `dart test`
+        # below instead: their suites locate the Dart SDK from the running
+        # executable's ancestor directories, and under `flutter test` the
+        # executable is the engine's flutter_tester, which has no `version`/
+        # `lib/` ancestors. The example app tests with flutter_test and uses
+        # `flutter test`.
+        if: matrix.package == 'packages/a2uigen/example'
         run: flutter test
+
+      - name: Test (pure Dart packages)
+        # The plain Dart runner ships with the Flutter SDK set up by
+        # flutter-action, and its resolvedExecutable is a real `dart` binary,
+        # so the SDK-locating harness resolves.
+        if: matrix.package != 'packages/a2uigen/example'
+        run: dart test

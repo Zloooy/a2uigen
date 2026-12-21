@@ -4,7 +4,7 @@
 
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2uigen/src/sdk_contract.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 void main() {
   group('kSdkTypes names exist in the SDK', () {

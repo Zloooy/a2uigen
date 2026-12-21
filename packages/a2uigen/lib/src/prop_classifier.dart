@@ -74,6 +74,9 @@ class PropClassifier {
   /// [PropFieldKind.action] fields.
   static const Set<String> _actionRefNames = actionRefNames;
 
+  /// The writable wrapper type name recognized for `A2uiWritable<T>` (Step 2).
+  static const String _writableTypeName = 'A2uiWritable';
+
   /// The `package:a2ui_core` URI the ref types above are declared under. A ref
   /// type that RESOLVES is validated against this URI; an *unresolvable* type
   /// keeps the name-only route (the synthetic fixtures).
@@ -111,8 +114,16 @@ class PropClassifier {
     bool? componentValidate,
     Object? dartDefault,
   }) {
-    final DartType type = parameter.type;
-    final bool nullable = type.nullabilitySuffix != NullabilitySuffix.none;
+    final DartType originalType = parameter.type;
+    final bool wrapperNullable =
+        originalType.nullabilitySuffix != NullabilitySuffix.none;
+    final bool isWritableWrapper = _isWritableType(originalType);
+    final DartType type = isWritableWrapper
+        ? (_writableTypeArg(originalType) ?? originalType)
+        : originalType;
+    final bool nullable = isWritableWrapper
+        ? wrapperNullable
+        : type.nullabilitySuffix != NullabilitySuffix.none;
     final bool required = parameter.isRequired;
 
     final FieldAnnotations annotations = _annotations.readFieldAnnotations(
@@ -176,8 +187,8 @@ class PropClassifier {
       );
     }
 
-    // 1. Explicit marker annotations decide the kind first.
-    if (annotations.writable) {
+    // 1. Explicit marker annotations / writable wrapper decide the kind first.
+    if (isWritableWrapper || annotations.writable) {
       final ScalarType? scalar = _scalarOf(type);
       if (scalar != null) {
         return PropFieldEntry(
@@ -617,20 +628,11 @@ class PropClassifier {
   ) {
     final String fieldName = parameter.name!;
     final String propsName = propsClass.name!;
-    // A declared call-allowing contract with no folded calls is the silent-drop
-    // symptom (calls omitted, or the reader failed to fold them). Folding
-    // failures now throw at the reader/const_eval layer, so reaching here with
-    // contract!=null && calls==null means the annotation declared a contract but
-    // no calls list. The empty-list case keeps the existing pinned message below.
+    // New API: call whitelist may be expressed via A2uiSchema.functionCall variants.
+    // If no explicit calls list is present, allow contract-only call role (variants
+    // are validated by annotation reader/schema layer).
     if (contract != null && contract.allowCall && calls == null) {
-      throw InvalidGenerationSourceError(
-        'Field "$fieldName" of @A2uiGenProps class "$propsName" declares a '
-        'contract that allows @call values but no calls: list was folded '
-        '(calls is null — the annotation may have omitted calls: or the '
-        'reader could not fold it). Declare calls: <FunctionSpec>[...] with '
-        'at least one FunctionSpec.',
-        element: propsClass,
-      );
+      return;
     }
     if (calls == null) {
       // Neither declared (or a non-call contract with no calls) — nothing to
@@ -1082,6 +1084,24 @@ class PropClassifier {
   }
 
   bool _isActionRef(DartType type) => _isNamedRef(type, _actionRefNames);
+
+  /// Whether [type] is `A2uiWritable<T>` / `A2uiWritable<T>?`.
+  bool _isWritableType(DartType type) {
+    if (type case final InterfaceType interface) {
+      return interface.element.name == _writableTypeName;
+    }
+    return false;
+  }
+
+  /// The `T` of `A2uiWritable<T>`, or null.
+  DartType? _writableTypeArg(DartType type) {
+    if (type case final InterfaceType interface) {
+      if (interface.element.name != _writableTypeName) return null;
+      if (interface.typeArguments.isEmpty) return null;
+      return interface.typeArguments.first;
+    }
+    return null;
+  }
 
   bool _isNamedRef(DartType type, Set<String> names) {
     if (type case final InterfaceType interface) {

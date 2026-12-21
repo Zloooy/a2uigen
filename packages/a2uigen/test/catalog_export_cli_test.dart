@@ -27,17 +27,16 @@ library;
 import 'dart:convert';
 import 'dart:io' as io;
 
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'catalog_export_fixture.dart';
 
 /// The a2uigen package root, resolved relative to the test cwd
-/// (`flutter test` runs from `packages/a2uigen/`).
+/// (`dart test` runs from `packages/a2uigen/`).
 final String _packageRoot = io.Directory.current.absolute.path;
 
 /// The CLI's executable, invoked directly from the package. The `dart` binary
-/// is located by the shared harness's [dartExecutable] (under `flutter test`
-/// the running executable is the `flutter_tester`, not `dart`).
+/// is located by the shared harness's [dartExecutable].
 final List<String> _cliInvocation = <String>[
   dartExecutable(),
   'run',

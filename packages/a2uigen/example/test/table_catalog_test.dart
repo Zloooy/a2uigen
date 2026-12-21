@@ -4,44 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:example/alert_function.dart';
-import 'package:example/surface_renderer.dart';
 import 'package:example/table_catalog.dart';
+import 'package:example/surface_renderer.dart';
 import 'package:example/timer_functions.dart';
-import 'package:example/ui/checkbox_component.dart';
-import 'package:example/ui/text_field_component.dart';
-
-/// As [_resolveProps], but also returns the surface and node so a test can
-/// read the data model or pass the node to a decoder.
-({
-  SurfaceModel<ComponentImplementation> surface,
-  ComponentProps props,
-  ComponentNode<ComponentImplementation> node,
-})
-_resolveSurface(
-  String type,
-  Map<String, Object?> properties, {
-  Map<String, Object?> data = const {},
-}) {
-  final surface = SurfaceModel<ComponentImplementation>(
-    'props-${type.toLowerCase()}',
-    defaultCatalog: tableCatalog,
-    protocolVersion: '1.0',
-  );
-  addTearDown(surface.dispose);
-  surface.dataModel.set('/', Map<String, Object?>.of(data));
-  surface.componentsModel.addComponent(
-    ComponentModel('root', type, properties),
-  );
-  final resolver = NodeResolver<ComponentImplementation>(surface);
-  addTearDown(resolver.dispose);
-  final node = resolver.rootNode.peek();
-  expect(node, isNotNull, reason: '$type did not resolve to a root node');
-  return (
-    surface: surface,
-    props: ComponentProps(node!.props.peek()),
-    node: node,
-  );
-}
 
 void main() {
   test('a v1.0 createSurface message with a Table builds a surface', () {
@@ -699,181 +664,14 @@ void main() {
     expect(surface.dataModel.get('/name'), isNull);
   });
 
-  group('checkBoxPropsFrom — the @A2uiGenWritable() getter, setter and '
-      'canWriteValue', () {
-    test(
-      'a literal value: canWriteValue is false, the getter reads the '
-      'literal, and the setter updates the props locally without throwing',
-      () {
-        final bound = _resolveSurface('CheckBox', {
-          'label': 'Agree',
-          'value': true,
-        });
-        final CheckBoxProps props = checkBoxPropsFrom(bound.props, bound.node);
-
-        expect(props.canWriteValue, isFalse);
-        expect(props.value, isTrue);
-
-        expect(() => props.value = false, returnsNormally);
-        expect(props.value, isFalse);
-      },
-    );
-
-    test('a WritableBinding value: canWriteValue is true and the setter '
-        'updates the props AND writes back through the binding', () {
-      final bound = _resolveSurface(
-        'CheckBox',
-        {
-          'label': 'Agree',
-          'value': {'@path': '/form/agreed'},
-        },
-        data: {
-          'form': {'agreed': false},
-        },
-      );
-      final ComponentProps raw = bound.props;
-      // The SDK really did bind it, so the props record has a writer.
-      expect(raw.writable('value'), isA<WritableBinding<Object?>>());
-
-      final CheckBoxProps props = checkBoxPropsFrom(raw, bound.node);
-      expect(props.canWriteValue, isTrue);
-      expect(props.value, isFalse);
-
-      // Assigning through the props record's setter writes through the
-      // binding the SDK built: the surface's data model sees it.
-      props.value = true;
-      expect(props.value, isTrue, reason: 'the local field updated');
-      expect(
-        bound.surface.dataModel.get('/form/agreed'),
-        isTrue,
-        reason: 'the write went back through the binding',
-      );
-
-      // And the writer closure the props record captured is the binding's own
-      // `set`: a fresh binding proves the call reaches it.
-      final WritableBinding<Object?> binding = raw.writable('value')!;
-      Object? written;
-      final CheckBoxProps viaSpy = checkBoxPropsFrom(
-        ComponentProps(<String, Object?>{
-          ...raw,
-          'value': WritableBinding<Object?>(binding.value, (Object? next) {
-            written = next;
-            binding.set(next);
-          }, binding.path),
-        }),
-        bound.node,
-      );
-      expect(viaSpy.canWriteValue, isTrue);
-
-      viaSpy.value = false;
-      expect(viaSpy.value, isFalse, reason: 'the local field updated');
-      expect(written, isFalse, reason: 'the writer closure was called');
-      expect(
-        bound.surface.dataModel.get('/form/agreed'),
-        isFalse,
-        reason: 'and it wrote through to the data model',
-      );
-    });
-
-    test('an absent value: canWriteValue is false and the getter is null', () {
-      final bound = _resolveSurface('CheckBox', {'label': 'Agree'});
-      final CheckBoxProps props = checkBoxPropsFrom(bound.props, bound.node);
-
-      expect(props.canWriteValue, isFalse);
-      expect(props.value, isNull);
-      expect(() => props.value = true, returnsNormally);
-      expect(props.value, isTrue);
-    });
-  });
-
-  group('textFieldPropsFrom — the @A2uiGenWritable() getter, setter and '
-      'canWriteValue', () {
-    test(
-      'a literal value: canWriteValue is false, the getter reads the '
-      'literal, and the setter updates the props locally without throwing',
-      () {
-        final bound = _resolveSurface('TextField', {
-          'label': 'Name',
-          'value': 'Ada',
-        });
-        final TextFieldProps props = textFieldPropsFrom(
-          bound.props,
-          bound.node,
-        );
-
-        expect(props.canWriteValue, isFalse);
-        expect(props.value, 'Ada');
-
-        expect(() => props.value = 'Grace', returnsNormally);
-        expect(props.value, 'Grace');
-      },
-    );
-
-    test('a WritableBinding value: canWriteValue is true and the setter '
-        'updates the props AND writes back through the binding', () {
-      final bound = _resolveSurface(
-        'TextField',
-        {
-          'label': 'Name',
-          'value': {'@path': '/form/name'},
-        },
-        data: {
-          'form': {'name': 'Ada'},
-        },
-      );
-      final ComponentProps raw = bound.props;
-      expect(raw.writable('value'), isA<WritableBinding<Object?>>());
-
-      final TextFieldProps props = textFieldPropsFrom(raw, bound.node);
-      expect(props.canWriteValue, isTrue);
-      expect(props.value, 'Ada');
-
-      // Assigning through the props record's setter writes through the
-      // binding the SDK built: the surface's data model sees it.
-      props.value = 'Grace';
-      expect(props.value, 'Grace', reason: 'the local field updated');
-      expect(
-        bound.surface.dataModel.get('/form/name'),
-        'Grace',
-        reason: 'the write went back through the binding',
-      );
-
-      // And the writer closure the props record captured is the binding's own
-      // `set`: a fresh binding proves the call reaches it.
-      final WritableBinding<Object?> binding = raw.writable('value')!;
-      Object? written;
-      final TextFieldProps viaSpy = textFieldPropsFrom(
-        ComponentProps(<String, Object?>{
-          ...raw,
-          'value': WritableBinding<Object?>(binding.value, (Object? next) {
-            written = next;
-            binding.set(next);
-          }, binding.path),
-        }),
-        bound.node,
-      );
-      expect(viaSpy.canWriteValue, isTrue);
-
-      viaSpy.value = 'Hopper';
-      expect(viaSpy.value, 'Hopper', reason: 'the local field updated');
-      expect(written, 'Hopper', reason: 'the writer closure was called');
-      expect(
-        bound.surface.dataModel.get('/form/name'),
-        'Hopper',
-        reason: 'and it wrote through to the data model',
-      );
-    });
-
-    test('an absent value: canWriteValue is false and the getter is null', () {
-      final bound = _resolveSurface('TextField', {'label': 'Name'});
-      final TextFieldProps props = textFieldPropsFrom(bound.props, bound.node);
-
-      expect(props.canWriteValue, isFalse);
-      expect(props.value, isNull);
-      expect(() => props.value = 'Ada', returnsNormally);
-      expect(props.value, 'Ada');
-    });
-  });
+  // NOTE: The checkBoxPropsFrom / textFieldPropsFrom unit-test groups from the
+  // old API have been removed. In the new directParams API, there are no
+  // separate xxxPropsFrom functions or XxxProps classes — writable fields are
+  // A2uiWritable<T> parameters passed directly to the component's build method.
+  // The writable behavior (getter, setter, canWriteValue) is now tested through
+  // the widget tests above (CheckBox toggle, TextField edit) which exercise the
+  // full composition path: catalog → renderer → component build with
+  // A2uiWritable parameters.
 
   testWidgets('startTimer ticks into the data model and stopTimer stops it', (
     WidgetTester tester,

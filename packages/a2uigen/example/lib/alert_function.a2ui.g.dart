@@ -7,32 +7,6 @@ part of 'alert_function.dart';
 // A2uiGenPropsGenerator
 // **************************************************************************
 
-/// The generated contract of [AlertArgs]: one abstract getter per argument,
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour. No copyWith: a function's
-/// args arrive as a decoded raw map the body only reads.
-mixin _$AlertArgs {
-  String get text;
-
-  @override
-  bool operator ==(Object other) => other is _AlertArgs && other.text == text;
-
-  @override
-  int get hashCode => Object.hashAll(<Object?>[text]);
-
-  @override
-  String toString() => 'AlertArgs(text: $text)';
-}
-
-/// The generated concrete implementation of [AlertArgs] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _AlertArgs implements AlertArgs {
-  const _AlertArgs({required this.text});
-
-  @override
-  final String text;
-}
-
 final FunctionApi alertFunctionApi = FunctionApi(
   name: 'alert',
   argumentSchema: Schema.fromMap(<String, Object?>{
@@ -69,14 +43,6 @@ final FunctionApi alertFunctionApi = FunctionApi(
   description: 'Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button\'s onPress. This function has no return value.',
   requiresUserActivation: true,
 );
-
-AlertArgs alertArgsFrom(Map<String, Object?> raw, DataContext context) {
-  final String? textDecoded = string.decode(
-    A2uiCodec.unwrapDeep(raw['text']),
-    A2uiFunctionCodecContext(key: 'text', args: raw, dataContext: context),
-  );
-  return _AlertArgs(text: textDecoded ?? '');
-}
 
 class $AlertFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
@@ -131,7 +97,12 @@ class $AlertFunction extends FunctionImplementation {
     DataContext context, [
     CancellationSignal? cancellationSignal,
   ]) {
-    AlertFunction.call(alertArgsFrom(args, context), context);
+    final Map<String, Object?> raw = args.cast<String, Object?>();
+    final String? textDecoded = string.decode(
+      A2uiCodec.unwrapDeep(raw['text']),
+      A2uiFunctionCodecContext(key: 'text', args: raw, dataContext: context),
+    );
+    AlertFunction.call(text: textDecoded ?? '');
     return null;
   }
 }

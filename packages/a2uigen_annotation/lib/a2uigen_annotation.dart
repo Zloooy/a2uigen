@@ -2,20 +2,26 @@
 /// instead of re-declaring them.
 library;
 
-export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
     show
         ActionContract,
         A2uiAction,
+        A2uiAllOfSchema,
+        A2uiAnyOfSchema,
         A2uiCall,
         A2uiChild,
         A2uiChildList,
+        A2uiFunctionCallSchema,
         A2uiGenCatalog,
         A2uiGenComponent,
         A2uiGenFunction,
         A2uiGenProp,
         A2uiGenProps,
         A2uiGenRef,
+        A2uiOneOfSchema,
+        A2uiRawSchema,
+        A2uiRefSchema,
+        A2uiSchema,
         A2uiWritable,
         CallContract,
         ComponentSpec,

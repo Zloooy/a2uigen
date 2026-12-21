@@ -12,7 +12,7 @@ import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:source_gen/source_gen.dart';
 
-import 'annotation_checkers.dart' show a2uiNodeChecker;
+import 'annotation_checkers.dart' show a2uiNodeClassName;
 import 'element_reader.dart';
 import 'props_model.dart' show PropFieldEntry, PropFieldKind, PropsModel;
 import 'sdk_contract.dart' show dataContextNames, validationResultName;
@@ -203,12 +203,11 @@ class PropValidator {
     final InterfaceElement? nodeElement = nodeType is InterfaceType
         ? nodeType.element
         : null;
-    if (nodeElement == null || !a2uiNodeChecker.isExactly(nodeElement)) {
+    if (nodeElement == null || nodeElement.name != a2uiNodeClassName) {
       final String className = builder.enclosingElement?.name ?? '';
       throw InvalidGenerationSourceError(
         'The @A2uiGenComponent builder "$className.$buildMethodName" must take '
-        'the `A2uiGenNode` declared by `package:a2uigen_annotation` as its second '
-        'positional parameter, but it takes '
+        'the `A2uiGenNode` class as its second positional parameter, but it takes '
         '"${nodeType.getDisplayString()}".',
         element: builder,
       );

@@ -2,6 +2,42 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.5.0
+
+### Added
+- Reader, validator, and model support for the class-container + named-method
+  API: components declare `static ... build({...})`, functions declare
+  `static ... call({...})`, and every named parameter becomes a contract field.
+- Injected services by declared type: `BuildContext` and `A2uiGenNode` for
+  components, `DataContext` for functions. Only declared services are passed;
+  undeclared services consume no slot.
+- `A2uiWritable<T>` writable bindings in generated decoders and adapter bases,
+  including non-silent `write(...)` results surfaced as renderer errors.
+- Schema alternatives via `A2uiGenProp.variants` (`A2uiSchema` nodes), including
+  `FunctionSpec` call branches and arbitrary raw JSON Schema maps.
+- Codec/schema compatibility validation during generation, including codec +
+  `variants` composition as `allOf`.
+- Reverse pipeline (`props_from_schema`) emits the new named-method
+  component/function contracts and scaffolds.
+
+### Changed
+- Hard switch to the class-container + named-method public API; the top-level
+  Props/Args declaration route is removed (no deprecation shim).
+- Requiredness is read only from Dart's `required` named-parameter modifier.
+- Services are identified from analyzer type information, not names or order.
+- `A2uiWritable<T>` unwrapping for codec and schema inference.
+- Version bumped to 0.5.0 to match the published README.
+
+### Removed
+- Support for top-level Props/Args carrier classes as the contract anchor.
+- Old positional signatures (rejected with pinned diagnostics).
+
+### Migration
+- Migrate components/functions to annotated classes with named `build`/`call`.
+- Regenerate `*.a2ui.g.dart` part files with `build_runner`.
+- Move codec/traits/argument-schema settings from top-level Props/Args classes
+  to the component/function declaration.
+
 ## 0.4.0
 
 ### Changed

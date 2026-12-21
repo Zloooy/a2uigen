@@ -29,22 +29,25 @@
 /// every generated `$` spelling (`$TableComponent`, `#/$defs/...`) must be
 /// written `\$` in the fixture, exactly as `props_generator_test.dart` does.
 ///
-/// ## Step 2 carrier surface (hard switch)
+/// ## Step 2/3 carrier surface (hard switch)
 ///
 /// These sources are analyzed against the REAL `package:a2uigen_annotation`,
-/// so they use the Step 2 carrier syntax: a property's role is a const carrier
-/// held by an `@A2uiGenProp(...)` named parameter (`children: A2uiChildList()`,
-/// `child: A2uiChild()`, `writable: A2uiWritable()`, `action: A2uiAction(...)`,
-/// `call: A2uiCall(...)`) — never a separate `@A2uiGenChildList()` /
-/// `@A2uiGenChild()` / `@A2uiGenWritable()` / `@A2uiGenAction()` marker
-/// annotation, and never the removed flat `bindable:` key.
+/// so they use the Step 2/3 named-method API: component `build` and function
+/// `call` methods declare their props/args as NAMED parameters directly — no
+/// separate `@A2uiGenProps` carrier class for component or function
+/// implementations. Requiredness is from Dart's `required` keyword only (no
+/// `@A2uiGenProp(required:)`). Services (BuildContext, A2uiGenNode,
+/// ChildWidgetBuilder for components; DataContext for functions) are injected
+/// by declared type as named params. Role-specific constructors
+/// (`@A2uiGenProp.children()`, `.child()`, `.action()`, `.call()`) annotate
+/// individual named params where needed.
 library;
 
 import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:analyzer/dart/element/element.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'support/analyzer_harness.dart';
 
@@ -128,6 +131,10 @@ InterfaceElement catalogClassNamed(LibraryElement library, String className) {
 /// The SDK shells the fixture's `build`/`call` signatures mention, plus the
 /// `$`-base shells the annotated implementation classes extend.
 ///
+/// Step 2/3 API: components and functions use named parameters directly on
+/// build/call methods. No separate @A2uiGenProps carrier classes for component
+/// or function implementations — those are only for nested models with traits/codecs.
+///
 /// The refs — the child ref `ComponentNode<T extends ComponentApi>`
 /// (`src/resolution/component_node.dart`) and the action ref `NodeAction`
 /// typedef (`src/core/metadata.dart`) — the `Object` carrier, and the
@@ -156,12 +163,14 @@ import 'package:a2ui_core/a2ui_core.dart';
 
 class BuildContext {}
 
+class A2uiGenNode {}
+
 class Widget {}
 
 class ChildWidgetBuilder {}
 
 /// The plain-named context type the `@A2uiGenFunction` class's `call` method's
-/// second positional parameter must be — recognized by *declared name*.
+/// DataContext parameter — recognized by *declared name*.
 class DataContext {}
 
 /// The `a2ui_core` validator result — the reader's return-type check
@@ -186,63 +195,41 @@ abstract class \$OpenUrlFunction extends FunctionImplementation {}
 /// `requiresUserActivation:`, so the export's component/function metadata
 /// assertions ride it.
 ///
+/// Step 2/3 API: no separate @A2uiGenProps carrier classes for component or
+/// function implementations. Fields are direct named parameters on build/call
+/// methods. Requiredness is from Dart `required` keyword only. Services are
+/// injected by declared type as named params.
+///
 /// `TableCatalogDefinition` is the single-catalog fixture; the two-catalog
 /// fixtures reuse these declarations and add their own definition classes.
 const String kExportFixtureSource =
     '''
 $kExportSdkShells
 
-@A2uiGenProps()
-abstract class PanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$PanelProps;
-
-mixin _\$PanelProps {
-  String? get title;
-}
-
 @A2uiGenComponent('Panel', description: 'A panel.', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, PanelProps props) =>
-      throw UnimplementedError();
-}
-
-@A2uiGenProps()
-abstract class CardProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-  @A2uiGenProp(children: A2uiChildList())
-  final List<ComponentNode<ComponentApi>>? children,
-}) with _\$CardProps;
-
-mixin _\$CardProps {
-  String? get title;
-  List<ComponentNode<ComponentApi>>? get children;
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenComponent('Card', description: 'A card.', allowedParents: ['Row'])
 class CardComponent extends \$CardComponent {
   const CardComponent();
 
-  static Widget build(
-    BuildContext context,
-    A2uiGenNode node,
-    CardProps props,
-    ChildWidgetBuilder buildChild,
-  ) => throw UnimplementedError();
-}
-
-@A2uiGenProps()
-abstract class GreetArgs({
-  /// Who to greet
-  @A2uiGenProp() required final String? name,
-}) with _\$GreetArgs;
-
-mixin _\$GreetArgs {
-  String? get name;
+  static Widget build({
+    /// Heading
+    required String? title,
+    @A2uiGenProp.children() List<ComponentNode<ComponentApi>>? children,
+    required BuildContext context,
+    required A2uiGenNode node,
+    required ChildWidgetBuilder buildChild,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenFunction('greet', returnType: A2uiReturnType.string,
@@ -250,18 +237,11 @@ mixin _\$GreetArgs {
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
 
-  static String call(GreetArgs args, DataContext context) =>
-      throw UnimplementedError();
-}
-
-@A2uiGenProps()
-abstract class OpenUrlArgs({
-  /// The URL to open
-  @A2uiGenProp() required final String? url,
-}) with _\$OpenUrlArgs;
-
-mixin _\$OpenUrlArgs {
-  String? get url;
+  static String call({
+    /// Who to greet
+    required String? name,
+    DataContext? dataContext,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
@@ -269,7 +249,11 @@ mixin _\$OpenUrlArgs {
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();
 
-  static void call(OpenUrlArgs args, DataContext context) {}
+  static void call({
+    /// The URL to open
+    required String? url,
+    DataContext? dataContext,
+  }) {}
 }
 
 @A2uiGenCatalog(
@@ -284,44 +268,34 @@ class TableCatalogDefinition {}
 /// The two-catalog source: two `@A2uiGenCatalog` definitions whose definition
 /// class names snake_case to DIFFERENT file names
 /// (`table_catalog_definition.json` / `card_catalog_definition.json`).
+///
+/// Step 2/3 API: named parameters on build/call, no separate Props carrier classes.
 const String kTwoCatalogSource =
     '''
 $kExportSdkShells
-
-@A2uiGenProps()
-abstract class PanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$PanelProps;
-
-mixin _\$PanelProps {
-  String? get title;
-}
 
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, PanelProps props) =>
-      throw UnimplementedError();
-}
-
-@A2uiGenProps()
-abstract class CardProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$CardProps;
-
-mixin _\$CardProps {
-  String? get title;
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenComponent('Card', allowedChildren: [])
 class CardComponent extends \$CardComponent {
   const CardComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, CardProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -351,26 +325,22 @@ class CardCatalogDefinition {}
 /// alpha file (`lib/collide_alpha.dart`) claims the plain
 /// `card_catalog_definition.json` and beta is the one disambiguated with a
 /// sanitized catalog-id suffix.
+///
+/// Step 2/3 API: named parameters on build, no separate Props carrier classes.
 const String kCollisionSourceAlpha =
     '''
 $kExportSdkShells
-
-@A2uiGenProps()
-abstract class PanelProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$PanelProps;
-
-mixin _\$PanelProps {
-  String? get title;
-}
 
 @A2uiGenComponent('Panel', allowedChildren: [])
 class PanelComponent extends \$PanelComponent {
   const PanelComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, PanelProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(
@@ -382,31 +352,27 @@ class CardCatalogDefinition {}
 ''';
 
 /// The beta half of the [kCollisionSourceAlpha] collision: its own library
-/// with its own `CardProps`/`CardComponent` declarations (each file is a
-/// separate library, so the names do not clash) and a `CardCatalogDefinition`
-/// whose name is IDENTICAL to the alpha file's definition class — the
-/// collision the exporter must disambiguate (sanitized catalog-id suffix),
-/// warn about, and never silently overwrite.
+/// with its own `CardComponent` declaration (each file is a separate library,
+/// so the names do not clash) and a `CardCatalogDefinition` whose name is
+/// IDENTICAL to the alpha file's definition class — the collision the exporter
+/// must disambiguate (sanitized catalog-id suffix), warn about, and never
+/// silently overwrite.
+///
+/// Step 2/3 API: named parameters on build, no separate Props carrier classes.
 const String kCollisionSourceBeta =
     '''
 $kExportSdkShells
-
-@A2uiGenProps()
-abstract class CardProps({
-  /// Heading
-  @A2uiGenProp() required final String? title,
-}) with _\$CardProps;
-
-mixin _\$CardProps {
-  String? get title;
-}
 
 @A2uiGenComponent('Card', allowedChildren: [])
 class CardComponent extends \$CardComponent {
   const CardComponent();
 
-  static Widget build(BuildContext context, A2uiGenNode node, CardProps props) =>
-      throw UnimplementedError();
+  static Widget build({
+    /// Heading
+    required String? title,
+    required BuildContext context,
+    required A2uiGenNode node,
+  }) => throw UnimplementedError();
 }
 
 @A2uiGenCatalog(

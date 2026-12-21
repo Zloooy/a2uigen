@@ -29,7 +29,9 @@ import 'annotation_checkers.dart';
 import 'const_eval.dart';
 import 'element_reader.dart';
 import 'props_model.dart'
-    show A2uiReturnType, AllowedCallers, CodecRef, CodecRefKind;
+    show A2uiReturnType, AllowedCallers, CodecRef, CodecRefKind, FunctionModel;
+import 'props_reader.dart';
+import 'schema_assembler.dart';
 
 /// The arguments of an annotation read off the declaration AST: named arguments
 /// by name and positional arguments in order. [expressions] keeps the *unparsed*
@@ -374,6 +376,10 @@ class AnnotationReader {
         ? owner
         : owner is ConstructorElement
         ? owner.enclosingElement
+        : owner is MethodElement
+        ? (owner.enclosingElement is InterfaceElement
+              ? owner.enclosingElement as InterfaceElement
+              : null)
         : null;
     final FieldElement? field = klass?.fields
         .where((FieldElement f) => f.name == parameter.name)
@@ -439,6 +445,10 @@ class AnnotationReader {
           declares('writable') ||
           declares('child') ||
           declares('children') ||
+          declares('variants') ||
+          declares('actionContract') ||
+          declares('callContract') ||
+          declares('minItems') ||
           declares('codec');
       if (!consultAst) return propArgs = null;
       return propArgs =
@@ -494,6 +504,7 @@ class AnnotationReader {
           element: klass ?? parameter,
         );
       }
+      // Legacy flat `calls` key is no longer supported (Step 2 uses .call variants).
       final bool callsPresent = _declaredOrConstPresent(
         propValue,
         args,
@@ -501,61 +512,25 @@ class AnnotationReader {
         field,
         'calls',
       );
-      final bool contractPresent = _declaredOrConstPresent(
-        propValue,
-        args,
-        parameter,
-        field,
-        'contract',
-      );
-      if (callsPresent || contractPresent) {
+      if (callsPresent) {
         throw InvalidGenerationSourceError(
           'Field "$fieldName" of @A2uiGenProps class "$className" declares '
-          '${callsPresent ? 'calls' : 'contract'} on @A2uiGenProp: move it to '
-          'call: A2uiCall(calls: ..., contract: ...).',
+          'calls on @A2uiGenProp: move it to call: A2uiCall(calls: ..., contract: ...).',
           element: klass ?? parameter,
         );
       }
 
-      // Carriers.
-      final DartObject? actionCarrier =
-          propValue?.getField('action')?.isNull == false
-          ? propValue?.getField('action')
-          : null;
-      final DartObject? callCarrier =
-          propValue?.getField('call')?.isNull == false
-          ? propValue?.getField('call')
-          : null;
-      final DartObject? writableCarrier =
-          propValue?.getField('writable')?.isNull == false
-          ? propValue?.getField('writable')
-          : null;
-      final DartObject? childCarrier =
-          propValue?.getField('child')?.isNull == false
-          ? propValue?.getField('child')
-          : null;
-      final DartObject? childrenCarrier =
-          propValue?.getField('children')?.isNull == false
-          ? propValue?.getField('children')
-          : null;
-
-      final AnnotationArgs? actionArgs = _carrierArgs(args, 'action');
-      final AnnotationArgs? callArgs = _carrierArgs(args, 'call');
-      final bool hasAction = actionCarrier != null || actionArgs != null;
-      final bool hasCall = callCarrier != null || callArgs != null;
-      final bool hasWritable =
-          writableCarrier != null || _carrierPresent(args, 'writable');
-      final bool hasChild =
-          childCarrier != null || _carrierPresent(args, 'child');
-      final bool hasChildren =
-          childrenCarrier != null ||
-          _carrierArgs(args, 'children') != null ||
-          _carrierPresent(args, 'children');
-
+      // New Step 2 shape: role is determined by the A2uiGenProp named constructor
+      // (action/call/child/children) or by direct fields on A2uiGenProp.
+      final String? ctorName = _propConstructorName(parameter, field);
+      final bool hasAction = ctorName == 'action';
+      final bool hasCall = ctorName == 'call';
+      final bool hasChild = ctorName == 'child';
+      final bool hasChildren = ctorName == 'children';
+      // Writable is type-driven (A2uiWritable<T>), not an annotation carrier.
       final List<String> carriers = <String>[
         if (hasAction) 'action',
         if (hasCall) 'call',
-        if (hasWritable) 'writable',
         if (hasChild) 'child',
         if (hasChildren) 'children',
       ];
@@ -569,7 +544,7 @@ class AnnotationReader {
       }
 
       action = hasAction;
-      writable = hasWritable;
+      writable = false; // Writable is type-driven (A2uiWritable<T>).
       child = hasChild;
       childList = hasChildren;
 
@@ -579,82 +554,67 @@ class AnnotationReader {
 
       if (hasAction) {
         actionContract =
-            actionContractFromObject(actionCarrier?.getField('contract')) ??
-            _actionContractFromArgs(actionArgs);
-        final List<Object?>? astOneOf = actionArgs == null
-            ? null
-            : _carrierRefList(actionArgs, 'oneOf', fieldName);
-        carrierOneOf =
-            astOneOf ??
-            refListFromObject(actionCarrier?.getField('oneOf'), fieldName);
+            actionContractFromObject(propValue?.getField('actionContract')) ??
+            actionContractFromObject(propValue?.getField('contract')) ??
+            _actionContractFromArgs(args);
       }
       if (hasCall) {
-        List<FunctionSpec>? callsFromConst;
-        try {
-          callsFromConst = functionSpecListFromObject(
-            callCarrier?.getField('calls'),
-            fieldName: fieldName,
-          );
-        } on InvalidGenerationSourceError {
-          callsFromConst = null;
-        }
-        final List<FunctionSpec>? callsFromAst = callsFromConst != null
-            ? null
-            : (callArgs == null
-                  ? null
-                  : _functionSpecListFromExpression(
-                      callArgs.named('calls'),
-                      fieldName: fieldName,
-                    ));
-        calls = callsFromConst ?? callsFromAst;
-        if (calls == null) {
-          final bool declaredInCarrier =
-              callArgs?.named('calls') != null ||
-              callArgs?.fields.containsKey('calls') == true;
-          final DartObject? constCalls = callCarrier?.getField('calls');
-          final bool declaredInConst = constCalls != null && !constCalls.isNull;
-          if (declaredInCarrier || declaredInConst) {
-            throw InvalidGenerationSourceError(
-              '@A2uiGenProp on field "$fieldName" declares a calls: list the '
-              'reader could not fold.',
-              element: klass ?? parameter,
-            );
-          }
-        }
-
-        CallContract? contractFromConst;
-        try {
-          contractFromConst = callContractFromObject(
-            callCarrier?.getField('contract'),
-            fieldName: fieldName,
-          );
-        } on InvalidGenerationSourceError {
-          contractFromConst = null;
-        }
+        // New shape has no calls whitelist on A2uiGenProp.call(); keep null.
+        calls = null;
         contract =
-            contractFromConst ??
-            (callArgs == null
+            callContractFromObject(
+              propValue?.getField('callContract'),
+              fieldName: fieldName,
+            ) ??
+            callContractFromObject(
+              propValue?.getField('contract'),
+              fieldName: fieldName,
+            ) ??
+            (args == null
                 ? null
                 : _callContractFromExpression(
-                    callArgs.named('contract'),
+                    args.named('contract'),
                     fieldName: fieldName,
                   ));
-
-        final List<Object?>? astOneOf = callArgs == null
-            ? null
-            : _carrierRefList(callArgs, 'oneOf', fieldName);
-        carrierOneOf =
-            astOneOf ??
-            refListFromObject(callCarrier?.getField('oneOf'), fieldName);
       }
       if (hasChildren) {
-        childListMinItems = childrenCarrier?.getField('minItems')?.toIntValue();
-        final Object? astMin = _carrierArgs(
-          args,
-          'children',
-        )?.fields['minItems'];
+        childListMinItems = propValue?.getField('minItems')?.toIntValue();
+        final Object? astMin = args?.fields['minItems'];
         if (childListMinItems == null && astMin is int) {
           childListMinItems = astMin;
+        }
+      }
+
+      // Variants (A2uiSchema list) for action/call roles.
+      final List<Object?>? variants = _readVariants(
+        propValue: propValue,
+        args: args,
+        fieldName: fieldName,
+        isAction: hasAction,
+        isCall: hasCall,
+        element: klass ?? parameter,
+      );
+      if (variants != null) {
+        if (variants.isEmpty) {
+          throw InvalidGenerationSourceError(
+            'Field "$fieldName" of @A2uiGenProps class "$className" declares '
+            'an empty variants list: provide at least one A2uiSchema alternative '
+            'or omit variants.',
+            element: klass ?? parameter,
+          );
+        }
+        carrierOneOf = variants;
+        if (hasCall) {
+          final List<FunctionSpec> extracted =
+              _extractFunctionSpecsFromVariants(
+                propValue: propValue,
+                args: args,
+                fieldName: fieldName,
+                element: klass ?? parameter,
+              );
+          if (extracted.isNotEmpty) {
+            calls = extracted;
+          }
         }
       }
 
@@ -663,21 +623,9 @@ class AnnotationReader {
           (args?.fields['minItems'] is int
               ? args?.fields['minItems'] as int
               : null);
-      int? effectiveMinItems = flatMinItems;
-      if (hasChildren && childListMinItems != null) {
-        if (flatMinItems != null) {
-          throw InvalidGenerationSourceError(
-            'Field "$fieldName" of @A2uiGenProps class "$className" declares '
-            'minItems both on @A2uiGenProp ($flatMinItems) and on '
-            'A2uiChildList ($childListMinItems): specify it in only one place.',
-            element: klass ?? parameter,
-          );
-        }
-        effectiveMinItems = childListMinItems;
-      } else if (hasChildren && childListMinItems == null) {
-        // No carrier minItems: keep flat minItems (if any).
-        effectiveMinItems = flatMinItems;
-      }
+      int? effectiveMinItems = hasChildren
+          ? (childListMinItems ?? flatMinItems)
+          : flatMinItems;
 
       final CodecRef? codec = _readCodecArg(
         constant: propValue?.getField('codec'),
@@ -783,7 +731,10 @@ class AnnotationReader {
     };
     if (metadata == null) return false;
     for (final Annotation meta in metadata) {
-      if (meta.name.name != annotation) continue;
+      final String annName = meta.name.name;
+      if (annName != annotation && !annName.startsWith('$annotation.')) {
+        continue;
+      }
       for (final Argument argument
           in meta.arguments?.arguments ?? const <Argument>[]) {
         if (argument case final NamedArgument named) {
@@ -968,45 +919,641 @@ class AnnotationReader {
         (field != null && _declaresNamed(field, 'A2uiGenProp', name));
   }
 
-  AnnotationArgs? _carrierArgs(AnnotationArgs? args, String name) {
-    final Object? value = args?.fields[name];
-    if (value is AnnotationArgs) return value;
-    final Expression? expr = args?.named(name);
-    if (expr is InstanceCreationExpression) {
-      final Object? folded = evaluateExpression(expr);
-      if (folded is AnnotationArgs) return folded;
-    }
-    if (expr is MethodInvocation) {
-      // Best-effort: fold method-invocation form as creation args.
-      final Object? folded = evaluateExpression(expr);
-      if (folded is AnnotationArgs) return folded;
+  String? _propConstructorName(
+    FormalParameterElement parameter,
+    FieldElement? field,
+  ) {
+    for (final Element candidate in <Element>[parameter, ?field]) {
+      // AST route first (works when declaration node is available).
+      final AstNode? node = _reader.declarationNode(candidate);
+      final NodeList<Annotation>? metadata = switch (node) {
+        final FormalParameter p => p.metadata,
+        final VariableDeclaration v =>
+          (v.parent is VariableDeclarationList)
+              ? ((v.parent!.parent) is FieldDeclaration
+                    ? ((v.parent!.parent) as FieldDeclaration).metadata
+                    : null)
+              : null,
+        _ => null,
+      };
+      if (metadata != null) {
+        for (final Annotation meta in metadata) {
+          final String annName = meta.name.name;
+          if (annName != 'A2uiGenProp' && !annName.startsWith('A2uiGenProp.')) {
+            continue;
+          }
+          final String? ctor = meta.constructorName?.name;
+          if (ctor != null && ctor.isNotEmpty) return ctor;
+          // If name is qualified (A2uiGenProp.action) but constructorName node was not exposed as expected,
+          // recover from the qualified name.
+          if (annName.startsWith('A2uiGenProp.')) {
+            final String recovered = annName.substring('A2uiGenProp.'.length);
+            if (recovered.isNotEmpty) return recovered;
+          }
+          // unnamed constructor
+          return null;
+        }
+      }
+
+      // Element-model fallback: resolved constructor element name.
+      for (final ElementAnnotation meta in candidate.metadata.annotations) {
+        final Element? annElement = meta.element;
+        if (annElement is ConstructorElement) {
+          final InterfaceElement enclosing = annElement.enclosingElement;
+          if (enclosing.name == 'A2uiGenProp') {
+            final String name = annElement.name ?? '';
+            // Analyzer versions expose unnamed constructor as '' or 'new'.
+            if (name.isEmpty || name == 'new') return null;
+            return name;
+          }
+        }
+        final DartObject? value = meta.computeConstantValue();
+        final DartType? type = value?.type;
+        if (type is InterfaceType && type.element.name == 'A2uiGenProp') {
+          // Try constructorInvocation if available (newer analyzer).
+          try {
+            final dynamic dyn = value as dynamic;
+            // ignore: avoid_dynamic_calls
+            final dynamic invocation = dyn.constructorInvocation;
+            // ignore: avoid_dynamic_calls
+            final dynamic ctor = invocation?.constructor;
+            // ignore: avoid_dynamic_calls
+            final String? ctorName = ctor?.name as String?;
+            if (ctorName != null && ctorName.isNotEmpty && ctorName != 'new') {
+              return ctorName;
+            }
+            if (ctorName != null) return null;
+          } catch (_) {
+            // ignore: older analyzer without constructorInvocation
+          }
+        }
+      }
     }
     return null;
   }
 
-  bool _carrierPresent(AnnotationArgs? args, String name) {
-    if (args == null) return false;
-    if (!args.fields.containsKey(name) && args.named(name) == null) {
-      return false;
+  List<Object?>? _readVariants({
+    required DartObject? propValue,
+    required AnnotationArgs? args,
+    required String fieldName,
+    required bool isAction,
+    required bool isCall,
+    required Element element,
+  }) {
+    final DartObject? variantsObj = propValue?.getField('variants');
+    final List<DartObject>? dartList =
+        variantsObj != null && !variantsObj.isNull
+        ? variantsObj.toListValue()
+        : null;
+    if (dartList != null && !dartList.any(_hasUnresolvedFunctionCall)) {
+      final List<Object?> out = <Object?>[];
+      for (final DartObject item in dartList) {
+        out.add(
+          _a2uiSchemaToJson(
+            item,
+            fieldName: fieldName,
+            isAction: isAction,
+            isCall: isCall,
+            element: element,
+          ),
+        );
+      }
+      return out;
     }
-    final Object? value = args.fields[name];
-    if (value == null) {
-      // Might be present as named expression but evaluateExpression returned null.
-      return args.named(name) != null || args.fields.containsKey(name);
+    // AST fallback: variants: [ ... ] as literal expressions.
+    final Expression? expr = args?.named('variants');
+    // A top-level const identifier (e.g. `_kPassthroughVariants`).
+    if (expr != null && expr is! ListLiteral) {
+      final DartObject? constVal = _constantValueOfExpression(expr);
+      if (constVal != null && !constVal.isNull) {
+        final List<DartObject>? list = constVal.toListValue();
+        if (list != null) {
+          final List<Object?> out = <Object?>[];
+          for (final DartObject item in list) {
+            out.add(
+              _a2uiSchemaToJson(
+                item,
+                fieldName: fieldName,
+                isAction: isAction,
+                isCall: isCall,
+                element: element,
+              ),
+            );
+          }
+          return out;
+        }
+      }
     }
-    return true;
+    if (expr is ListLiteral) {
+      if (expr.elements.isEmpty) return <Object?>[];
+      // Best-effort: try const-evaluating each element, then fall back to
+      // folding constructor calls (A2uiSchema.raw/ref/functionCall/...) off
+      // the declaration AST.
+      final List<Object?> out = <Object?>[];
+      for (final CollectionElement e in expr.elements) {
+        if (e is! Expression) {
+          throw InvalidGenerationSourceError(
+            'Field "$fieldName" declares a variants entry the reader could not fold.',
+            element: element,
+          );
+        }
+        final DartObject? v = _constantValueOfExpression(e);
+        if (v != null && !v.isNull && !_hasUnresolvedFunctionCall(v)) {
+          out.add(
+            _a2uiSchemaToJson(
+              v,
+              fieldName: fieldName,
+              isAction: isAction,
+              isCall: isCall,
+              element: element,
+            ),
+          );
+          continue;
+        }
+        final Map<String, Object?>? schema = _a2uiSchemaFromExpression(
+          e,
+          fieldName: fieldName,
+          isAction: isAction,
+          isCall: isCall,
+          element: element,
+        );
+        if (schema == null) {
+          throw InvalidGenerationSourceError(
+            'Field "$fieldName" declares a variants entry the reader could not fold.',
+            element: element,
+          );
+        }
+        out.add(schema);
+      }
+      return out;
+    }
+    if (dartList != null) {
+      return <Object?>[
+        for (final DartObject item in dartList)
+          _a2uiSchemaToJson(
+            item,
+            fieldName: fieldName,
+            isAction: isAction,
+            isCall: isCall,
+            element: element,
+          ),
+      ];
+    }
+    if (args?.fields.containsKey('variants') == true &&
+        args?.fields['variants'] == null &&
+        args?.named('variants') != null) {
+      // declared but couldn't fold
+      throw InvalidGenerationSourceError(
+        'Field "$fieldName" declares variants the reader could not fold.',
+        element: element,
+      );
+    }
+    return null;
   }
 
-  List<Object?>? _carrierRefList(
-    AnnotationArgs carrier,
-    String name,
-    String fieldName,
-  ) {
-    return carrier.refs(name, fieldName) ??
-        (switch (carrier.fields[name]) {
-          final List<Object?> value => value,
-          _ => null,
-        });
+  /// Whether [value] is, or nests, an `A2uiSchema.functionCall` whose `spec` the
+  /// analyzer could not fold. That happens when the spec names a generated
+  /// `$Class.spec` from another library, which build_runner does not expose
+  /// while the same builder is still writing it.
+  bool _hasUnresolvedFunctionCall(DartObject value) {
+    final DartType? type = value.type;
+    final String? typeName = type is InterfaceType ? type.element.name : null;
+    if (typeName == 'A2uiFunctionCallSchema') {
+      final DartObject? spec = value.getField('spec');
+      return spec == null || spec.isNull;
+    }
+    if (typeName == 'A2uiOneOfSchema' ||
+        typeName == 'A2uiAllOfSchema' ||
+        typeName == 'A2uiAnyOfSchema') {
+      final List<DartObject>? alternatives = value
+          .getField('alternatives')
+          ?.toListValue();
+      return alternatives != null &&
+          alternatives.any(_hasUnresolvedFunctionCall);
+    }
+    return false;
+  }
+
+  /// The `FunctionSpec` a `functionCall(spec)` argument [specExpr] denotes: the
+  /// constant when the analyzer folds it, otherwise the source-level fold of the
+  /// referenced `spec` field.
+  FunctionSpec? _functionSpecOfSpecExpression(
+    Expression specExpr, {
+    required String fieldName,
+    required Element element,
+  }) {
+    final DartObject? specObj = _constantValueOfExpression(specExpr);
+    if (specObj != null && !specObj.isNull) {
+      final FunctionSpec? folded = functionSpecFromObject(
+        specObj,
+        fieldName: fieldName,
+      );
+      if (folded != null) return folded;
+    }
+    return _functionSpecFromExpression(
+      specExpr,
+      fieldName: fieldName,
+      contextLibrary: element.library,
+    );
+  }
+
+  /// The `FunctionSpec` the generator emits for the `@A2uiGenFunction` class
+  /// [functionClass], rebuilt from its source the same way `emitFunction` builds
+  /// its `static const spec`. Used for `$Class.spec` references whose generated
+  /// part is not readable from this build step.
+  FunctionSpec? _functionSpecFromFunctionClass(InterfaceElement functionClass) {
+    if (annotationValue(functionClass, 'A2uiGenFunction') == null) return null;
+    final RefClassResolver? savedResolver = refClassResolver;
+    try {
+      final FunctionModel model = PropsReader().readFunction(functionClass);
+      return FunctionSpec(
+        model.functionName,
+        SchemaAssembler().emitArgs(model, traits: model.traits),
+        returnType: model.returnTypeDeclared ? model.returnType : null,
+        description: model.description,
+        allowedCallers: model.allowedCallers,
+        requiresUserActivation: model.requiresUserActivation,
+      );
+    } finally {
+      refClassResolver = savedResolver;
+    }
+  }
+
+  List<FunctionSpec> _extractFunctionSpecsFromVariants({
+    required DartObject? propValue,
+    required AnnotationArgs? args,
+    required String fieldName,
+    required Element element,
+  }) {
+    final List<FunctionSpec> out = <FunctionSpec>[];
+    final DartObject? variantsObj = propValue?.getField('variants');
+    final List<DartObject>? dartList =
+        variantsObj != null && !variantsObj.isNull
+        ? variantsObj.toListValue()
+        : null;
+    if (dartList != null && !dartList.any(_hasUnresolvedFunctionCall)) {
+      for (final DartObject item in dartList) {
+        _collectFunctionSpecs(
+          item,
+          out,
+          fieldName: fieldName,
+          element: element,
+        );
+      }
+      return out;
+    }
+    // AST route.
+    final Expression? expr = args?.named('variants');
+    if (expr == null && dartList != null) {
+      for (final DartObject item in dartList) {
+        _collectFunctionSpecs(
+          item,
+          out,
+          fieldName: fieldName,
+          element: element,
+        );
+      }
+      return out;
+    }
+    List<Expression> elements = <Expression>[];
+    if (expr is ListLiteral) {
+      for (final CollectionElement e in expr.elements) {
+        if (e is Expression) elements.add(e);
+      }
+    } else if (expr != null) {
+      final DartObject? constVal = _constantValueOfExpression(expr);
+      if (constVal != null && !constVal.isNull) {
+        final List<DartObject>? list = constVal.toListValue();
+        if (list != null) {
+          for (final DartObject item in list) {
+            _collectFunctionSpecs(
+              item,
+              out,
+              fieldName: fieldName,
+              element: element,
+            );
+          }
+          return out;
+        }
+      }
+    }
+    for (final Expression e in elements) {
+      String? ctorName;
+      ArgumentList? argList;
+      if (e is InstanceCreationExpression) {
+        ctorName = e.constructorName.name?.name;
+        argList = e.argumentList;
+      } else if (e is MethodInvocation) {
+        ctorName = e.methodName.name;
+        argList = e.argumentList;
+      }
+      if (ctorName != 'functionCall' || argList == null) {
+        final DartObject? constant = _constantValueOfExpression(e);
+        if (constant != null && !constant.isNull) {
+          _collectFunctionSpecs(
+            constant,
+            out,
+            fieldName: fieldName,
+            element: element,
+          );
+        }
+        continue;
+      }
+      Expression? specExpr;
+      for (final Argument a in argList.arguments) {
+        if (a is NamedArgument && a.name.lexeme == 'spec') {
+          specExpr = a.argumentExpression;
+        } else {
+          specExpr ??= a.argumentExpression;
+        }
+      }
+      if (specExpr == null) continue;
+      final FunctionSpec? spec = _functionSpecOfSpecExpression(
+        specExpr,
+        fieldName: fieldName,
+        element: element,
+      );
+      if (spec == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.functionCall variant the reader could not fold.',
+          element: element,
+        );
+      }
+      out.add(spec);
+    }
+    return out;
+  }
+
+  void _collectFunctionSpecs(
+    DartObject value,
+    List<FunctionSpec> out, {
+    required String fieldName,
+    required Element element,
+  }) {
+    final InterfaceType? t = value.type is InterfaceType
+        ? value.type as InterfaceType
+        : null;
+    final String? typeName = t?.element.name;
+    if (typeName == 'A2uiFunctionCallSchema') {
+      final DartObject? specObj = value.getField('spec');
+      final FunctionSpec? spec = functionSpecFromObject(
+        specObj,
+        fieldName: fieldName,
+      );
+      if (spec == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.functionCall variant the reader could not fold.',
+          element: element,
+        );
+      }
+      out.add(spec);
+      return;
+    }
+    if (typeName == 'A2uiOneOfSchema' ||
+        typeName == 'A2uiAllOfSchema' ||
+        typeName == 'A2uiAnyOfSchema') {
+      final List<DartObject>? list = value
+          .getField('alternatives')
+          ?.toListValue();
+      if (list != null) {
+        for (final DartObject item in list) {
+          _collectFunctionSpecs(
+            item,
+            out,
+            fieldName: fieldName,
+            element: element,
+          );
+        }
+      }
+    }
+  }
+
+  Object? _a2uiSchemaToJson(
+    DartObject value, {
+    required String fieldName,
+    required bool isAction,
+    required bool isCall,
+    required Element element,
+  }) {
+    final InterfaceType? t = value.type is InterfaceType
+        ? value.type as InterfaceType
+        : null;
+    final String? typeName = t?.element.name;
+    if (typeName == 'A2uiRefSchema') {
+      final DartObject? refObj = value.getField('ref');
+      String? ref = refObj?.getField('_ref')?.toStringValue();
+      ref ??= refObj?.getField('ref')?.toStringValue();
+      // Some stand-ins store the ref string directly.
+      ref ??= refObj?.toStringValue();
+      if (ref == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.ref variant the reader could not fold.',
+          element: element,
+        );
+      }
+      // If we accidentally got the whole object string, ignore.
+      if (ref.startsWith('Instance of') || ref.contains('A2uiGenRef')) {
+        ref = null;
+      }
+      if (ref == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.ref variant the reader could not fold.',
+          element: element,
+        );
+      }
+      return <String, Object?>{r'$ref': ref};
+    }
+    if (typeName == 'A2uiFunctionCallSchema') {
+      if (!isCall) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.functionCall variant but it is not a call role; functionCall variants are valid only in call variants.',
+          element: element,
+        );
+      }
+      final DartObject? specObj = value.getField('spec');
+      final FunctionSpec? spec = functionSpecFromObject(
+        specObj,
+        fieldName: fieldName,
+      );
+      if (spec == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.functionCall variant the reader could not fold.',
+          element: element,
+        );
+      }
+      return <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          r'$call': <String, Object?>{'const': spec.name},
+          'args': spec.argumentSchemaMap,
+        },
+        'required': <Object?>[r'$call', 'args'],
+        'additionalProperties': false,
+      };
+    }
+    if (typeName == 'A2uiRawSchema') {
+      final DartObject? mapObj = value.getField('map');
+      final Map<String, Object?>? map = mapObj == null
+          ? null
+          : _dartObjectToStringKeyMap(mapObj);
+      if (map == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.raw variant the reader could not fold.',
+          element: element,
+        );
+      }
+      // role-incompatible: raw is fine for either? but functionCall is restricted.
+      return map;
+    }
+    if (typeName == 'A2uiOneOfSchema' ||
+        typeName == 'A2uiAllOfSchema' ||
+        typeName == 'A2uiAnyOfSchema') {
+      final DartObject? alts = value.getField('alternatives');
+      final List<DartObject>? list = alts?.toListValue();
+      if (list == null) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema composition variant the reader could not fold.',
+          element: element,
+        );
+      }
+      final String key = typeName == 'A2uiOneOfSchema'
+          ? 'oneOf'
+          : typeName == 'A2uiAllOfSchema'
+          ? 'allOf'
+          : 'anyOf';
+      return <String, Object?>{
+        key: <Object?>[
+          for (final DartObject item in list)
+            _a2uiSchemaToJson(
+              item,
+              fieldName: fieldName,
+              isAction: isAction,
+              isCall: isCall,
+              element: element,
+            ),
+        ],
+      };
+    }
+    // Fallback: try toJson() is not possible from DartObject; try reading as raw map-like.
+    throw InvalidGenerationSourceError(
+      'Field "$fieldName" declares an A2uiSchema variant of unsupported type "${typeName ?? value.type}"; use A2uiSchema.ref/functionCall/raw/oneOf/allOf/anyOf.',
+      element: element,
+    );
+  }
+
+  /// Folds an `A2uiSchema` constructor call off the declaration AST into the
+  /// JSON-Schema map it denotes, mirroring [_a2uiSchemaToJson] but operating on
+  /// expressions rather than [DartObject]s. Returns null when the expression
+  /// cannot be represented.
+  Map<String, Object?>? _a2uiSchemaFromExpression(
+    Expression expression, {
+    required String fieldName,
+    required bool isAction,
+    required bool isCall,
+    required Element element,
+  }) {
+    // Resolve the constructor name and argument list from either an instance
+    // creation (`A2uiSchema.raw(...)`) or a method invocation
+    // (`A2uiSchema.raw(...)` parsed as a call) — the V1 AST view.
+    String? ctorName;
+    ArgumentList? args;
+    if (expression is InstanceCreationExpression) {
+      ctorName = expression.constructorName.name?.name;
+      args = expression.argumentList;
+    } else if (expression is MethodInvocation) {
+      ctorName = expression.methodName.name;
+      args = expression.argumentList;
+    } else {
+      // A bare identifier / property access: resolve to a DartObject first.
+      final DartObject? v = _constantValueOfExpression(expression);
+      if (v != null && !v.isNull) {
+        final Object? converted = _a2uiSchemaToJson(
+          v,
+          fieldName: fieldName,
+          isAction: isAction,
+          isCall: isCall,
+          element: element,
+        );
+        if (converted is Map<String, Object?>) return converted;
+        return null;
+      }
+      return null;
+    }
+    final ArgumentList argList = args;
+    Expression? argNamed(String name) {
+      for (final Argument a in argList.arguments) {
+        if (a is NamedArgument && a.name.lexeme == name) {
+          return a.argumentExpression;
+        }
+      }
+      return argList.arguments.isNotEmpty
+          ? argList.arguments.first.argumentExpression
+          : null;
+    }
+
+    if (ctorName == 'raw') {
+      final Expression? mapExpr = argNamed('map');
+      if (mapExpr == null) return null;
+      final Object? evaluated = evaluateExpression(mapExpr);
+      if (evaluated is! Map) return null;
+      return Map<String, Object?>.from(evaluated);
+    }
+    if (ctorName == 'ref') {
+      final Expression? refExpr = argNamed('ref');
+      if (refExpr == null) return null;
+      final Map<String, Object?>? ref = refFromExpression(refExpr, fieldName);
+      if (ref == null) return null;
+      return ref;
+    }
+    if (ctorName == 'functionCall') {
+      final Expression? specExpr = argNamed('spec');
+      if (specExpr == null) return null;
+      final FunctionSpec? spec = _functionSpecOfSpecExpression(
+        specExpr,
+        fieldName: fieldName,
+        element: element,
+      );
+      if (spec == null) return null;
+      if (!isCall) {
+        throw InvalidGenerationSourceError(
+          'Field "$fieldName" declares an A2uiSchema.functionCall variant but it is not a call role; functionCall variants are valid only in call variants.',
+          element: element,
+        );
+      }
+      return <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          r'$call': <String, Object?>{'const': spec.name},
+          'args': spec.argumentSchemaMap,
+        },
+        'required': <Object?>[r'$call', 'args'],
+        'additionalProperties': false,
+      };
+    }
+    if (ctorName == 'oneOf' || ctorName == 'allOf' || ctorName == 'anyOf') {
+      final Expression? altExpr = argNamed('alternatives');
+      if (altExpr is! ListLiteral) return null;
+      final List<Object?> out = <Object?>[];
+      for (final CollectionElement item in altExpr.elements) {
+        if (item is! Expression) return null;
+        final Map<String, Object?>? schema = _a2uiSchemaFromExpression(
+          item,
+          fieldName: fieldName,
+          isAction: isAction,
+          isCall: isCall,
+          element: element,
+        );
+        if (schema == null) return null;
+        out.add(schema);
+      }
+      final String key = ctorName == 'oneOf'
+          ? 'oneOf'
+          : ctorName == 'allOf'
+          ? 'allOf'
+          : 'anyOf';
+      return <String, Object?>{key: out};
+    }
+    return null;
   }
 
   /// Reads a codec expression (D13): static data from constant evaluation, `T`
@@ -1449,6 +1996,24 @@ class AnnotationReader {
       return element.computeConstantValue();
     }
     // Fallback: parsed AST may have unresolved elements; resolve by name.
+    if (expression is PrefixedIdentifier) {
+      final String prefix = expression.prefix.name;
+      final String name = expression.identifier.name;
+      final LibraryElement? lib = library;
+      if (lib != null) {
+        for (final LibraryElement visible in visibleLibraries(lib)) {
+          for (final InterfaceElement cls in visible.classes) {
+            if (cls.name != prefix) continue;
+            for (final FieldElement field in cls.fields) {
+              if (field.name != name) continue;
+              if (!field.isConst) continue;
+              final DartObject? value = field.computeConstantValue();
+              if (value != null) return value;
+            }
+          }
+        }
+      }
+    }
     if (expression is SimpleIdentifier) {
       final VariableElement? variable = _topLevelConstByName(expression.name);
       if (variable != null) return variable.computeConstantValue();
@@ -1464,6 +2029,25 @@ class AnnotationReader {
         expression.propertyName.name,
       );
       if (variable != null) return variable.computeConstantValue();
+      final String? targetName = expression.target is SimpleIdentifier
+          ? (expression.target as SimpleIdentifier).name
+          : null;
+      if (targetName != null) {
+        final LibraryElement? lib = library;
+        if (lib != null) {
+          for (final LibraryElement visible in visibleLibraries(lib)) {
+            for (final InterfaceElement cls in visible.classes) {
+              if (cls.name != targetName) continue;
+              for (final FieldElement field in cls.fields) {
+                if (field.name != expression.propertyName.name) continue;
+                if (!field.isConst) continue;
+                final DartObject? value = field.computeConstantValue();
+                if (value != null) return value;
+              }
+            }
+          }
+        }
+      }
     }
     return null;
   }
@@ -2111,7 +2695,10 @@ class AnnotationReader {
     };
     if (metadata == null) return null;
     for (final Annotation meta in metadata) {
-      if (meta.name.name != annotation) continue;
+      final String annName = meta.name.name;
+      if (annName != annotation && !annName.startsWith('$annotation.')) {
+        continue;
+      }
       return readAnnotationArguments(meta);
     }
     return null;
@@ -2321,103 +2908,6 @@ class AnnotationReader {
     };
   }
 
-  /// Folds a `calls:` list literal on the declaration-AST route.
-  ///
-  /// Each element is a `FunctionSpec` constant reference (for example
-  /// `GreetFunction.spec` or a prefixed/aliased form). Resolution prefers the
-  /// element-resolved constant value and falls back to name-based lookup so an
-  /// unresolved parse (no `.element`) can still recover the spec.
-  List<FunctionSpec>? _functionSpecListFromExpression(
-    Expression? expression, {
-    String? fieldName,
-  }) {
-    if (expression == null) return null;
-    if (expression is ListLiteral) {
-      return _foldFunctionSpecListLiteral(expression, fieldName: fieldName);
-    }
-
-    // Const identifier/reference to a List<FunctionSpec> (e.g. top-level
-    // `const List<FunctionSpec> kPair = [...]`).
-    final DartObject? value = _constValueOfExpression(expression);
-    if (value != null && !value.isNull) {
-      final List<FunctionSpec>? constFolded = functionSpecListFromObject(
-        value,
-        fieldName: fieldName,
-      );
-      if (constFolded != null) return constFolded;
-    }
-
-    final ListLiteral? initializer = _listLiteralInitializer(expression);
-    if (initializer != null) {
-      return _foldFunctionSpecListLiteral(initializer, fieldName: fieldName);
-    }
-
-    final String where = fieldName == null ? '' : ' on field "$fieldName"';
-    throw InvalidGenerationSourceError(
-      '@A2uiGenProp$where declares calls: but the value is not a list literal '
-      'the reader can fold.',
-    );
-  }
-
-  List<FunctionSpec> _foldFunctionSpecListLiteral(
-    ListLiteral expression, {
-    String? fieldName,
-  }) {
-    final List<FunctionSpec> specs = <FunctionSpec>[];
-    for (final CollectionElement element in expression.elements) {
-      if (element is! Expression) {
-        final String where = fieldName == null ? '' : ' on field "$fieldName"';
-        throw InvalidGenerationSourceError(
-          '@A2uiGenProp$where declares a calls: element the reader cannot fold: '
-          'only const FunctionSpec references are allowed.',
-        );
-      }
-      final FunctionSpec? spec = _functionSpecFromExpression(
-        element,
-        fieldName: fieldName,
-      );
-      if (spec == null) {
-        final String where = fieldName == null ? '' : ' on field "$fieldName"';
-        throw InvalidGenerationSourceError(
-          '@A2uiGenProp$where declares a calls: entry the reader cannot fold: '
-          'expected a const FunctionSpec reference (e.g. SomeFunction.spec).',
-        );
-      }
-      specs.add(spec);
-    }
-    return specs;
-  }
-
-  ListLiteral? _listLiteralInitializer(Expression expression, {int depth = 0}) {
-    if (depth > 6) return null;
-    Element? element;
-    if (expression is SimpleIdentifier) {
-      element = expression.element;
-    } else if (expression is PrefixedIdentifier) {
-      element = expression.identifier.element;
-    } else if (expression is PropertyAccess) {
-      element = expression.propertyName.element;
-    } else {
-      return null;
-    }
-    VariableElement? variable;
-    if (element is PropertyAccessorElement) {
-      final Element? v = _accessorVariable(element);
-      if (v is VariableElement) variable = v;
-    } else if (element is VariableElement) {
-      variable = element;
-    }
-    if (variable == null) return null;
-    final AstNode? node = _reader.declarationNode(variable);
-    if (node is! VariableDeclaration) return null;
-    final Expression? initializer = node.initializer;
-    if (initializer is ListLiteral) return initializer;
-    if (initializer != null) {
-      return _listLiteralInitializer(initializer, depth: depth + 1);
-    }
-    return null;
-  }
-
   FunctionSpec? _functionSpecFromFieldElement(
     FieldElement field, {
     String? fieldName,
@@ -2500,6 +2990,9 @@ class AnnotationReader {
           if (foldedTarget != null) return foldedTarget;
         }
       }
+    }
+    if (field.name == 'spec' && enclosing is InterfaceElement) {
+      return _functionSpecFromFunctionClass(enclosing);
     }
 
     return null;

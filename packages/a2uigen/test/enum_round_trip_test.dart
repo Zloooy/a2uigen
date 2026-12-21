@@ -27,7 +27,7 @@
 ///
 /// Run:
 /// ```
-/// cd packages/a2uigen && fvm flutter test test/enum_round_trip_test.dart
+/// cd packages/a2uigen && fvm dart test test/enum_round_trip_test.dart
 /// ```
 library;
 
@@ -36,7 +36,7 @@ import 'dart:io' as io;
 
 import 'package:a2uigen/src/schema_to_props/catalog_loader.dart';
 import 'package:a2uigen/src/schema_to_props/props_class_emitter.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 // -----------------------------------------------------------------------------
 // The authored document the loop starts from
@@ -298,10 +298,13 @@ void main() {
     late final CatalogEmission v1;
 
     setUpAll(() {
-      const String path = '../../a2ui/catalogs/basic/v1/catalog.json';
+      // The vendored copy of the published v1.0 basic catalog committed in
+      // test/fixtures/catalogs/ — byte-identical to the upstream document
+      // (see that directory's NOTICE), so the suite needs no a2ui checkout.
+      const String path = 'test/fixtures/catalogs/basic_v1_catalog.json';
       final io.File file = io.File(path);
       if (!file.existsSync()) {
-        throw StateError('the specification checkout is required: $path');
+        throw StateError('the vendored catalog fixture is missing: $path');
       }
       final List<String> errors = <String>[];
       final LoadedCatalog? loaded = loadCatalogDocument(

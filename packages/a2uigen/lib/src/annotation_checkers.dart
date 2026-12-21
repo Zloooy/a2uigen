@@ -155,11 +155,11 @@ const TypeChecker functionSpecChecker = TypeChecker.fromUrl(
   'package:a2uigen_annotation/src/annotations.dart#FunctionSpec',
 );
 
-/// The `A2uiGenNode` wrapper a component builder receives as its second
-/// positional parameter — the runtime type `package:a2uigen_annotation` declares.
-const TypeChecker a2uiNodeChecker = TypeChecker.fromUrl(
-  'package:a2uigen_annotation/src/a2ui_node.dart#A2uiGenNode',
-);
+/// The declared name of the `A2uiGenNode` wrapper a component builder receives
+/// as its second positional parameter. The host app declares it, not
+/// `package:a2uigen_annotation`, so it is recognized by name, as `DataContext`
+/// and `BuildContext` are.
+const String a2uiNodeClassName = 'A2uiGenNode';
 
 /// The `A2uiCodec<T>` base class — the contract every codec implements.
 const TypeChecker a2uiCodecChecker = TypeChecker.fromUrl(

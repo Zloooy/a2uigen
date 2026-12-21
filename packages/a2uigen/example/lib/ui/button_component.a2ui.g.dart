@@ -7,60 +7,6 @@ part of 'button_component.dart';
 // A2uiGenPropsGenerator
 // **************************************************************************
 
-/// The generated contract of [ButtonProps]: one abstract getter per property,
-/// `copyWith`, and
-/// field-wise `==` / `hashCode` — `List` fields compare by identity,
-/// matching freezed's documented behaviour.
-mixin _$ButtonProps {
-  String get label;
-  NodeAction? get onPress;
-  Object? get command;
-
-  ButtonProps copyWith({String? label, NodeAction? onPress, Object? command}) =>
-      _ButtonProps(
-        label: label ?? this.label,
-        onPress: onPress ?? this.onPress,
-        command: command ?? this.command,
-      );
-
-  @override
-  bool operator ==(Object other) =>
-      other is _ButtonProps &&
-      other.label == label &&
-      other.onPress == onPress &&
-      other.command == command;
-
-  @override
-  int get hashCode => Object.hash(label, onPress, command);
-
-  @override
-  String toString() =>
-      'ButtonProps(label: $label, onPress: $onPress, command: $command)';
-}
-
-/// The generated concrete implementation of [ButtonProps] — the storage the
-/// user class leaves to the part file (freezed's Concrete half).
-class _ButtonProps implements ButtonProps {
-  const _ButtonProps({required this.label, this.onPress, this.command});
-
-  @override
-  final String label;
-
-  @override
-  final NodeAction? onPress;
-
-  @override
-  final Object? command;
-
-  @override
-  ButtonProps copyWith({String? label, NodeAction? onPress, Object? command}) =>
-      _ButtonProps(
-        label: label ?? this.label,
-        onPress: onPress ?? this.onPress,
-        command: command ?? this.command,
-      );
-}
-
 const Map<String, Object?> _buttonSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -133,21 +79,6 @@ final ComponentApi buttonComponentApi = ComponentApi(
   schema: Schema.fromMap(_buttonSchema),
 );
 
-ButtonProps buttonPropsFrom(
-  ComponentProps raw,
-  ComponentNode<ComponentImplementation> node,
-) {
-  final String? labelDecoded = string.decode(
-    A2uiCodec.unwrapDeep(raw['label']),
-    A2uiComponentCodecContext(key: 'label', props: raw),
-  );
-  return _ButtonProps(
-    label: labelDecoded ?? '',
-    onPress: raw.action('onPress'),
-    command: raw.value('command'),
-  );
-}
-
 class $ButtonComponent extends ComponentImplementation {
   static const ComponentSpec spec = ComponentSpec('Button', _buttonSchema);
 
@@ -161,10 +92,16 @@ class $ButtonComponent extends ComponentImplementation {
               ComponentNode<ComponentImplementation> node,
               ComponentProps raw,
               Object? _,
-            ) => ButtonComponent.build(
-              context,
-              A2uiGenNode(node),
-              buttonPropsFrom(raw, node),
-            ),
+            ) {
+              final String? labelDecoded = string.decode(
+                A2uiCodec.unwrapDeep(raw['label']),
+                A2uiComponentCodecContext(key: 'label', props: raw),
+              );
+              return ButtonComponent.build(
+                label: labelDecoded ?? '',
+                onPress: raw.action('onPress'),
+                command: raw.value('command'),
+              );
+            },
       );
 }

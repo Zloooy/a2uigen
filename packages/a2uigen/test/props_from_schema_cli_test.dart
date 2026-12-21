@@ -27,7 +27,7 @@
 ///
 /// Run:
 /// ```
-/// cd packages/a2uigen && fvm flutter test test/props_from_schema_cli_test.dart
+/// cd packages/a2uigen && fvm dart test test/props_from_schema_cli_test.dart
 /// ```
 library;
 
@@ -35,7 +35,7 @@ import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:a2uigen/src/schema_to_props/props_from_schema.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:test/test.dart';
 
 import 'support/analyzer_harness.dart' show dartExecutable;
 
@@ -368,16 +368,14 @@ const List<String> kBadgeOutFiles = <String>[
   'badge_catalog_definition.dart',
 ];
 
-/// The published v1.0 basic catalog (`a2ui/catalogs/basic/v1/catalog.json`),
-/// read from the specification checkout. This is the real-world input
-/// acceptance item (a) names. Returns null when the checkout is absent (the
-/// file lives outside `packages/a2uigen/`, so a packaged checkout has no
-/// `../../a2ui` sibling); the cases that read it then return early.
-Map<String, Object?>? readPublishedBasicCatalog() {
-  const String path = '../../a2ui/catalogs/basic/v1/catalog.json';
-  final io.File file = io.File(path);
-  if (!file.existsSync()) return null;
-  return jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+/// The published v1.0 basic catalog, read from the vendored copy committed in
+/// `test/fixtures/catalogs/` (byte-identical to the upstream document; see
+/// that directory's NOTICE). This is the real-world input acceptance item (a)
+/// names. The fixture is committed with the package, so this always resolves —
+/// no `a2ui/` checkout required.
+Map<String, Object?> readPublishedBasicCatalog() {
+  const String path = 'test/fixtures/catalogs/basic_v1_catalog.json';
+  return jsonDecode(io.File(path).readAsStringSync()) as Map<String, Object?>;
 }
 
 // -----------------------------------------------------------------------------
@@ -664,8 +662,7 @@ void main() {
     });
 
     test('the published basic catalog is the same wire vocabulary', () {
-      final Map<String, Object?>? catalog = readPublishedBasicCatalog();
-      if (catalog == null) return;
+      final Map<String, Object?> catalog = readPublishedBasicCatalog();
       final Map<String, Object?> text = propertiesOf(catalog, 'Text');
       expect(
         text['component'],
@@ -702,8 +699,7 @@ void main() {
 
     test('the published v1 basic catalog exits 0 and writes one props file '
         'per component and one args file per function', () async {
-      final Map<String, Object?>? catalog = readPublishedBasicCatalog();
-      if (catalog == null) return;
+      final Map<String, Object?> catalog = readPublishedBasicCatalog();
       final _Capture capture = _Capture()
         ..files['catalogs/basic.json'] = jsonEncode(catalog);
       int code = await _run(<String>[
@@ -924,17 +920,16 @@ class TextComponent extends _\$TextComponent {
       final _Capture capture = await _emit(wireDocument());
       String scaffold = _fileOf(capture, 'text_component.dart');
       expect(scaffold, contains("@A2uiGenComponent('Text')"));
-      expect(
-        scaffold,
-        contains('class TextComponent extends _\$TextComponent'),
-      );
+      expect(scaffold, contains('class TextComponent extends \$TextComponent'));
       expect(scaffold, contains("part 'text_component.a2ui.g.dart';"));
+      expect(scaffold, contains('static Widget build('));
       final String fnScaffold = _fileOf(capture, 'open_url_function.dart');
       expect(fnScaffold, contains("@A2uiGenFunction('openUrl')"));
       expect(
         fnScaffold,
-        contains('class OpenUrlFunction extends _\$OpenUrlFunction'),
+        contains('class OpenUrlFunction extends \$OpenUrlFunction'),
       );
+      expect(fnScaffold, contains(' call('));
     });
   });
 
@@ -1344,8 +1339,7 @@ class TextComponent extends _\$TextComponent {
     });
 
     test('a lint error in the published catalog stops the whole run', () async {
-      final Map<String, Object?>? catalog = readPublishedBasicCatalog();
-      if (catalog == null) return;
+      final Map<String, Object?> catalog = readPublishedBasicCatalog();
       propertiesOf(catalog, 'Text')['component'] = <String, Object?>{
         'const': 'Label',
       };
