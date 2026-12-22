@@ -2,12 +2,12 @@
 /// into a [PropsModel] / [FunctionModel], classified by *Dart type*, not schema
 /// heuristics.
 ///
-/// Step 2 (named-parameter API): the annotated class is the anchor. The
-/// `@A2uiGenComponent` class declares a static `build` method whose named
-/// parameters are the A2UI props plus any injected framework services
-/// (`BuildContext`, `A2uiGenNode`). The `@A2uiGenFunction` class declares a static
-/// `call` method whose named parameters are the A2UI args plus any injected
-/// `DataContext`. There is no top-level Props/Args class parameter.
+/// The annotated class is the anchor. The `@A2uiGenComponent` class declares a
+/// static `build` method whose named parameters are the A2UI props plus any
+/// injected framework services (`BuildContext`, `A2uiGenNode`). The
+/// `@A2uiGenFunction` class declares a static `call` method whose named
+/// parameters are the A2UI args plus any injected `DataContext`. There is no
+/// top-level Props/Args class parameter.
 ///
 /// Nested `@A2uiGenProps()` classes are still read (for nested object fields)
 /// through their primary constructor.
@@ -264,7 +264,7 @@ class PropsReader {
   }
 
   // ---------------------------------------------------------------------------
-  // Nested @A2uiGenProps class reading (old shape, still used for nested types)
+  // Nested @A2uiGenProps class reading (nested object/value models)
   // ---------------------------------------------------------------------------
 
   PropsModel _readNestedProps(

@@ -106,6 +106,8 @@ class CodecRegistry {
   /// available (e.g. generator-side cross-catalog checks). Structural, not name
   /// manipulation.
   static String typeKeyOfField(PropFieldEntry field) {
+    final String? custom = field.customDartTypeName;
+    if (custom != null) return custom;
     return switch (field.kind) {
       PropFieldKind.string => 'String',
       PropFieldKind.number when field.isInteger => 'int',

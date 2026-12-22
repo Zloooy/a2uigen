@@ -504,7 +504,7 @@ class AnnotationReader {
           element: klass ?? parameter,
         );
       }
-      // Legacy flat `calls` key is no longer supported (Step 2 uses .call variants).
+      // Legacy flat `calls` key is no longer supported; use .call variants.
       final bool callsPresent = _declaredOrConstPresent(
         propValue,
         args,
@@ -520,7 +520,7 @@ class AnnotationReader {
         );
       }
 
-      // New Step 2 shape: role is determined by the A2uiGenProp named constructor
+      // Role is determined by the A2uiGenProp named constructor
       // (action/call/child/children) or by direct fields on A2uiGenProp.
       final String? ctorName = _propConstructorName(parameter, field);
       final bool hasAction = ctorName == 'action';

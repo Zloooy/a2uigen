@@ -2675,8 +2675,7 @@ class PrivateCtorComponent extends \$PrivateCtorComponent {
   }) => throw UnimplementedError();
 }
 
-// The deleted redirecting-factory route: the old shape no longer reads
-// (Migration policy — hard switch, no deprecation).
+// A redirecting-factory constructor is not a supported @A2uiGenProps shape.
 @A2uiGenProps()
 abstract class LegacyFactoryProps {
   const factory LegacyFactoryProps({String? text}) = _LegacyFactoryProps;
@@ -4574,32 +4573,23 @@ $a2uiBaseStandIns
       );
     });
 
-    test('a call whose param 0 is a non-@A2uiGenProps class fails', () {
-      // The args class is read off the parameter type, so the build must fail
-      // naming the class and the args class.
-      expect(
-        () => reader.readFunction(classNamed(library, 'LegacyFunction')),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(contains('LegacyFunction'), contains('LegacyArgs')),
-          ),
-        ),
+    test('a call whose param is a non-@A2uiGenProps class is accepted as opaque custom type', () {
+      // Nested object types no longer require @A2uiGenProps; deserialization is
+      // handled by a handwritten codec.
+      final FunctionModel model = reader.readFunction(
+        classNamed(library, 'LegacyFunction'),
       );
+      final PropFieldEntry args = fnField(model, 'args');
+      expect(args.customDartTypeName, 'LegacyArgs');
+      expect(args.nullable, isTrue);
     });
 
-    test('a call whose param 1 is not named DataContext fails', () {
-      expect(
-        () => readFn('WrongContextFunction'),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(contains('WrongContextFunction'), contains('FooContext')),
-          ),
-        ),
-      );
+    test('a call whose param is not a recognized service type is accepted as opaque custom prop', () {
+      // Unknown parameter types are treated as opaque codec-backed props (not
+      // rejected). DataContext is the only recognized function service type.
+      final FunctionModel model = readFn('WrongContextFunction');
+      final PropFieldEntry context = fnField(model, 'context');
+      expect(context.customDartTypeName, 'FooContext');
     });
 
     test('a call whose param 1 is BuildContext fails', () {
@@ -4658,13 +4648,13 @@ $a2uiBaseStandIns
   });
 
   group('readFunction: old-mode invisibility', () {
-    test('a non-@A2uiGenProps param 0 fails cleanly, not a crash', () {
-      // The old-mode shape: such a function is never paired; if read directly,
-      // the build fails cleanly naming the class and the args class.
-      expect(
-        () => reader.readFunction(classNamed(library, 'LegacyFunction')),
-        throwsA(isA<InvalidGenerationSourceError>()),
+    test('a non-@A2uiGenProps param is accepted as opaque custom type (no crash)', () {
+      // The old-mode shape is no longer rejected: non-annotated class types are
+      // accepted as opaque codec-backed props.
+      final FunctionModel model = reader.readFunction(
+        classNamed(library, 'LegacyFunction'),
       );
+      expect(fnField(model, 'args').customDartTypeName, 'LegacyArgs');
     });
   });
 
@@ -4720,22 +4710,15 @@ $a2uiBaseStandIns
   });
 
   group('readFunction: unsupported arg type', () {
-    test(
-      'an arg field of an unsupported Dart type fails naming field and type',
-      () {
-        // The same _readField _unknownType path as the component route.
-        expect(
-          () => readFn('BadArgTypeFunction'),
-          throwsA(
-            isA<InvalidGenerationSourceError>().having(
-              (InvalidGenerationSourceError e) => e.message,
-              'message',
-              allOf(contains('meta'), contains('Map')),
-            ),
-          ),
-        );
-      },
-    );
+    test('an arg field of an unsupported Dart type is accepted as opaque custom type', () {
+      // Custom/generic types are no longer rejected: deserialization is
+      // handled by a handwritten codec, so the generator keeps the declared
+      // type and treats it as codec-backed.
+      final FunctionModel model = readFn('BadArgTypeFunction');
+      final PropFieldEntry meta = fnField(model, 'meta');
+      expect(meta.customDartTypeName, 'Map<String, Object?>');
+      expect(meta.nullable, isTrue);
+    });
   });
 
   // ===========================================================================

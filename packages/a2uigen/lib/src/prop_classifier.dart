@@ -74,7 +74,7 @@ class PropClassifier {
   /// [PropFieldKind.action] fields.
   static const Set<String> _actionRefNames = actionRefNames;
 
-  /// The writable wrapper type name recognized for `A2uiWritable<T>` (Step 2).
+  /// The writable wrapper type name recognized for `A2uiWritable<T>`.
   static const String _writableTypeName = 'A2uiWritable';
 
   /// The `package:a2ui_core` URI the ref types above are declared under. A ref
@@ -480,7 +480,9 @@ class PropClassifier {
           codec: prop?.codec,
         );
       }
-      throw unknownType(propsClass, parameter);
+      // Fall through: an unrecognized element type is accepted as an opaque
+      // custom type (e.g. List<T> generic arg or List<Foo> without
+      // @A2uiGenProps) — deserialization is handled by a handwritten codec.
     }
     final InterfaceElement? nestedClass = propsClassOf(type);
     if (nestedClass != null) {
@@ -561,7 +563,40 @@ class PropClassifier {
         codec: prop?.codec,
       );
     }
-    throw unknownType(propsClass, parameter);
+
+    // 5. Opaque/custom type: a generic type argument (e.g. `T`), an
+    // unresolved/invalid type, or any class not annotated with @A2uiGenProps.
+    // Deserialization is handled by a handwritten codec, so the generator must
+    // not restrict these types. Keep rejecting known SDK ref-name impostors
+    // (same name as a child/action ref but declared outside the trusted SDK).
+    if (_isKnownRefNameImpostor(type)) {
+      throw unknownType(propsClass, parameter);
+    }
+    final String display = type.getDisplayString();
+    final String customTypeName = display.endsWith('?')
+        ? display.substring(0, display.length - 1)
+        : display;
+    return PropFieldEntry(
+      name: parameter.name!,
+      kind: nullable ? PropFieldKind.any : PropFieldKind.dynamicValue,
+      required: effectiveRequired,
+      nullable: nullable,
+      description: description,
+      defaultValue: defaultValue,
+      dartDefault: foldedDartDefault ? dartDefault : null,
+      minimum: minimum,
+      minItems: minItems,
+      format: format,
+      oneOf: oneOf,
+      plainType: plainType,
+      type: declaredType,
+      validate: validate,
+      bindable: prop?.bindable ?? false,
+      calls: calls,
+      contract: contract,
+      codec: prop?.codec,
+      customDartTypeName: customTypeName,
+    );
   }
 
   /// Whether the parameter is a **plain** primary-constructor property
@@ -1118,6 +1153,28 @@ class PropClassifier {
       final String? aliasName = function.alias?.element.name;
       if (aliasName == null || !names.contains(aliasName)) return false;
       return _libraryIsTrusted(function.alias!.element);
+    }
+    return false;
+  }
+
+  /// A type whose name matches a known SDK ref name but whose declaring library
+  /// is not trusted — i.e. a host-declared impostor. Such a type must not be
+  /// silently accepted as an opaque custom field.
+  bool _isKnownRefNameImpostor(DartType type) {
+    final Set<String> refNames = <String>{
+      ..._childRefNames,
+      ..._actionRefNames,
+    };
+    if (type case final InterfaceType interface) {
+      final InterfaceElement element = interface.element;
+      final String? name = element.name;
+      if (name == null || !refNames.contains(name)) return false;
+      return !_libraryIsTrusted(element);
+    }
+    if (type case final FunctionType function) {
+      final String? aliasName = function.alias?.element.name;
+      if (aliasName == null || !refNames.contains(aliasName)) return false;
+      return !_libraryIsTrusted(function.alias!.element);
     }
     return false;
   }

@@ -3,6 +3,10 @@
 All notable changes to `a2uigen` are documented here.
 
 ## 0.5.0
+### Changed
+- Allowed to pass classes without A2uiGenProps annotation to a codecs.
+
+## 0.5.0
 
 ### Added
 - Reader, validator, and model support for the class-container + named-method

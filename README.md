@@ -1,8 +1,7 @@
-# A2UI Experiment
+# A2UIGen
 
 A2UI code generation in Flutter, organized as a monorepo of publishable
-packages under [`packages/`](packages), in the style of
-[`freezed`](https://github.com/rrousselGit/freezed).
+packages under [`packages/`](packages).
 
 | Package | What it is |
 |---|---|

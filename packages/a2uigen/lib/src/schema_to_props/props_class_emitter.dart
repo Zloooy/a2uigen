@@ -391,7 +391,7 @@ _FieldEmission _emitField({
   sb.write(',');
   lines.add(sb.toString());
 
-  // Named-param form for the new-style build/call method (Step 2).
+  // Named-param form for the build/call method.
   final StringBuffer pb = StringBuffer();
   if (decision.propAnnotation != null) {
     pb.write('@A2uiGenProp(');

@@ -378,9 +378,11 @@ Object? dartObjectToPlain(DartObject? object) {
   }
   final Set<DartObject>? setValue = object.toSetValue();
   if (setValue != null) {
-    return <Object?>{
+    // JSON has no set type; preserve insertion order as a list so callers like
+    // code_emitter._dartLiteral can render the value.
+    return <Object?>[
       for (final DartObject? e in setValue) dartObjectToPlain(e),
-    };
+    ];
   }
   final Map<DartObject?, DartObject?>? mapValue = object.toMapValue();
   if (mapValue != null) {

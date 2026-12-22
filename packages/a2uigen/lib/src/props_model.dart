@@ -205,6 +205,7 @@ class PropFieldEntry {
     this.actionContract,
     this.codec,
     this.resolvedCodec,
+    this.customDartTypeName,
   });
 
   /// The constructor parameter's name, e.g. `columns`.
@@ -322,6 +323,12 @@ class PropFieldEntry {
   /// value type (levels 4/3/2/1), when a level 2/3/4 codec wins. Null means the
   /// emitter should use its existing shipped/generated/default behavior.
   CodecRef? resolvedCodec;
+
+  /// The declared Dart type name for an opaque/custom-typed field whose
+  /// deserialization is handled by a handwritten codec (not by generated
+  /// nested-props decoding). When set, this overrides the type name emitted by
+  /// codegen and the type key used for codec resolution.
+  final String? customDartTypeName;
 }
 
 /// One `@A2uiGenProps()` class resolved for emission: the component's name, its
@@ -401,7 +408,7 @@ class PropsModel {
   /// params are listed.
   final List<ServiceParam> serviceParams;
 
-  /// Whether this model was read from direct named build/call parameters (Step 2)
+  /// Whether this model was read from direct named build/call parameters
   /// rather than a top-level @A2uiGenProps class.
   final bool directParams;
 
@@ -546,7 +553,7 @@ class FunctionModel {
   /// Injected framework service parameters (named, type-recognized).
   final List<ServiceParam> serviceParams;
 
-  /// Whether this model was read from direct named call parameters (Step 2).
+  /// Whether this model was read from direct named call parameters.
   final bool directParams;
 
   /// Whether any field writes back through the generated writer helper.

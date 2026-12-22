@@ -3,6 +3,7 @@ description: "A new Flutter project."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+resolution: workspace
 
 # The following defines the version and build number for your application.
 # A version number is three numbers separated by dots, like 1.2.43
@@ -49,11 +50,9 @@ dependencies:
   bloc_signals_flutter: ^1.5.0
   equatable: ^3.0.0
   # Local code generator; its builder is registered by build.yaml for lib/**.
-  a2uigen:
-    path: ../
+  a2uigen: ^0.5.0
   # The annotation surface the app's components and functions are marked with.
-  a2uigen_annotation:
-    path: ../../a2uigen_annotation
+  a2uigen_annotation: ^0.5.0
 
 dev_dependencies:
   flutter_test:

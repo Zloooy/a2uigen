@@ -1,0 +1,10 @@
+name: a2uigen_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+workspace:
+  - packages/a2uigen_annotation
+  - packages/a2uigen
+  - packages/a2uigen/example

@@ -607,6 +607,10 @@ class CodeEmitter {
   /// constructor parameter. Scalars, lists, enums and nested props classes
   /// all spell through names the host file imports (the part-file rule).
   static String _fieldType(PropFieldEntry field) {
+    final String? custom = field.customDartTypeName;
+    if (custom != null) {
+      return field.nullable ? '$custom?' : custom;
+    }
     final String base = switch (field.kind) {
       PropFieldKind.string => 'String',
       PropFieldKind.number =>
@@ -1279,7 +1283,10 @@ class CodeEmitter {
         field.kind == PropFieldKind.stringList ||
         field.kind == PropFieldKind.booleanList ||
         field.kind == PropFieldKind.numberList ||
-        field.kind == PropFieldKind.arrayOfNestedProps;
+        field.kind == PropFieldKind.arrayOfNestedProps ||
+        (field.customDartTypeName != null &&
+            CodecRegistry.listElementTypeKeyOf(field.customDartTypeName!) !=
+                null);
     // Optional/nullable lists are presence-aware (A2UIGEN_ISSUE #3): absent or
     // explicit null => null; a present list (including empty) => [].
     if (isListKind && (!field.required || field.nullable)) {
@@ -1936,20 +1943,31 @@ class CodeEmitter {
   /// Whether [field] is a primitive list whose effective codec targets the
   /// element type (D10 array assembly driven by a level 2/3/4 element codec).
   static bool _isPrimitiveListElementOverride(PropFieldEntry field) {
-    if (field.kind != PropFieldKind.stringList &&
-        field.kind != PropFieldKind.booleanList &&
-        field.kind != PropFieldKind.numberList) {
-      return false;
-    }
     final CodecRef? effective = field.resolvedCodec ?? field.codec;
     if (effective == null) return false;
     final String typeKey = CodecRegistry.typeKeyOfField(field);
     final String? elementKey = CodecRegistry.listElementTypeKeyOf(typeKey);
-    return elementKey != null &&
+    final bool elementCodec =
+        elementKey != null &&
         effective.typeArgument.replaceAll('?', '') == elementKey;
+    if (!elementCodec) return false;
+    if (field.kind == PropFieldKind.stringList ||
+        field.kind == PropFieldKind.booleanList ||
+        field.kind == PropFieldKind.numberList) {
+      return true;
+    }
+    // Custom opaque list type (e.g. List<Foo> without @A2uiGenProps, or
+    // List<T> generic arg) decoded via an element codec.
+    final String? custom = field.customDartTypeName;
+    return custom != null && CodecRegistry.listElementTypeKeyOf(custom) != null;
   }
 
   static String _listElementDartType(PropFieldEntry field) {
+    final String? custom = field.customDartTypeName;
+    if (custom != null) {
+      final String? elementKey = CodecRegistry.listElementTypeKeyOf(custom);
+      if (elementKey != null) return elementKey;
+    }
     return switch (field.kind) {
       PropFieldKind.stringList => 'String',
       PropFieldKind.booleanList => 'bool',

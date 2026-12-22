@@ -4,18 +4,16 @@ description: >-
   @A2uiGenComponent, @A2uiGenFunction, and @A2uiGenCatalog markers an app declares so
   build_runner can emit its A2UI schemas, props decoders, and catalog
   registries.
-version: 0.5.0
+version: 0.5.1
 repository: https://github.com/Zloooy/a2uigen
 issue_tracker: https://github.com/Zloooy/a2uigen/issues
 
 environment:
   sdk: ^3.14.0
 
+resolution: workspace
+
 dependencies:
-  # The SDK's own `A2uiReturnType` and `AllowedCallers` are the argument types
-  # of `@A2uiGenFunction.returnType`/`.allowedCallers` and
-  # `FunctionSpec.returnType`/`.allowedCallers`, so the emitted parts can bind
-  # one bare name to the SDK enums in the host file.
   a2ui_core: ^0.11.0
 
 dev_dependencies:

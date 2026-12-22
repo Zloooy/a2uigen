@@ -55,11 +55,10 @@
 ///     `part` directive, so `@A2uiGenProps` / `A2uiRawCodec` / `_$TextProps` are
 ///     unresolved. Completion merges each props/args file into its scaffold
 ///     library and prepends the imports and the `part`.
-///  2. **Step 3 update**: The emitter now writes complete scaffolds with correct
-///     base class names (`extends \$TextComponent`, not `extends _$TextComponent`)
-///     and real build/call method signatures with named parameters instead of
-///     TODO placeholders. Host completion still merges files and adds imports,
-///     but no longer needs to write the build/call bodies or rename bases.
+///  2. the emitter writes complete scaffolds with correct base class names
+///     (`extends \$TextComponent`) and real build/call method signatures with
+///     named parameters. Host completion still merges files and adds imports,
+///     but does not need to write the build/call bodies or rename bases.
 ///  3. `package:a2ui_flutter` cannot be analyzed by this harness (its
 ///     `package:flutter/widgets.dart` reaches `dart:ui`, which the bundled
 ///     standalone Dart SDK does not contribute — recorded in
@@ -2344,9 +2343,8 @@ String _parameterAfterAnnotation(String line) {
 /// a constructor, the `spec` re-export the catalog definition lists, and a
 /// `build` whose body is a placeholder (the exporter reads the signature).
 ///
-/// Step 3 adaptation: the emitter now writes `extends $Name` (correct base) and
-/// a real build method with named parameters. Completion still merges files and
-/// adds imports, but the base-rename and TODO-fill are no-ops on the new shape.
+/// The emitter already writes the correct base and a complete build method, so
+/// completion is mostly a merge of the scaffold with the props/args source.
 String _completedComponent({
   required String scaffold,
   required String propsClassName,
@@ -2356,15 +2354,15 @@ String _completedComponent({
   // Extract prop field names from the props source to write as named params.
   final List<String> propFields = _extractPropFieldNames(propsSource);
 
-  // The Step 3 emitter writes `extends $Name` directly; the old shape was
-  // `extends _$Name`. Handle both: rename if old, pass through if new.
+  // Normalize the base name for older emitted scaffolds that used
+  // `extends _$Name`; the emitter now writes `extends $Name` directly.
   String body = scaffold.replaceAll(
     'extends _\$$componentClassName',
     'extends \$$componentClassName',
   );
 
-  // If the scaffold still has a TODO body (old shape), fill it in.
-  // The new shape already has a real build method, so this is a no-op.
+  // Fill in a TODO-body scaffold when present; the emitter now writes a
+  // real build method, so this is normally a no-op.
   if (body.contains('  // TODO: implement build')) {
     body = body.replaceAll(
       '  // TODO: implement build',
@@ -2391,9 +2389,8 @@ String _completedComponent({
 /// document's `returnType` (the scaffold declares none — gap
 /// [kGapFunctionReturnTypeInferred]).
 ///
-/// Step 3 adaptation: the emitter now writes `extends $Name` (correct base) and
-/// a real call method with named parameters. Completion still merges files and
-/// adds imports, but the base-rename and TODO-fill are no-ops on the new shape.
+/// The emitter already writes the correct base and a complete call method, so
+/// completion is mostly a merge of the scaffold with the args source.
 String _completedFunction({
   required String scaffold,
   required String argsClassName,
@@ -2406,15 +2403,15 @@ String _completedFunction({
   // Extract arg field names from the args source to write as named params.
   final List<String> argFields = _extractArgFieldNames(argsSource);
 
-  // The Step 3 emitter writes `extends $Name` directly; the old shape was
-  // `extends _$Name`. Handle both: rename if old, pass through if new.
+  // Normalize the base name for older emitted scaffolds that used
+  // `extends _$Name`; the emitter now writes `extends $Name` directly.
   String body = scaffold.replaceAll(
     'extends _\$$functionClassName',
     'extends \$$functionClassName',
   );
 
-  // If the scaffold still has a TODO body (old shape), fill it in.
-  // The new shape already has a real call method, so this is a no-op.
+  // Fill in a TODO-body scaffold when present; the emitter now writes a
+  // real call method, so this is normally a no-op.
   if (body.contains('  // TODO: implement call')) {
     body = body.replaceAll(
       '  // TODO: implement call',
@@ -2445,7 +2442,7 @@ String _hostReturnTypeShells(Map<String, Object?> document) {
 }
 
 // -----------------------------------------------------------------------------
-// Step 3: Extract prop/arg field names from emitted source for named params
+// Extract prop/arg field names from emitted source for named params
 // -----------------------------------------------------------------------------
 
 /// Extracts prop field declarations from a props source file.
@@ -3081,7 +3078,7 @@ void main() {
     });
 
     test('the emitter carries the authored allOf into the annotation', () {
-      // Step 2/3 named-method API: traits move to the component annotation.
+      // Named-method API: traits live on the component annotation.
       final String emitted = trip.hostFileEndingWith('gauge_component.dart');
       expect(
         emitted,
@@ -3900,70 +3897,68 @@ void main() {
     });
   });
 
-  group('the emitted surface needs host completion (why the loop is lossy)', () {
-    test('the emitted props file is not a library on its own', () async {
-      final RoundTrip trip = await roundTripFor('exotic', exoticDocument());
-      final String props = trip.propsFileForComponent('Exotic');
-      expect(
-        props,
-        isNot(contains('import ')),
-        reason:
-            'the emitted props file declares no imports, so '
-            '@A2uiGenProps / A2uiRawCodec / the _\$ExoticProps mixin are '
-            'unresolved until a host adds them (and a part file exists). '
-            'When the emitter writes the imports and the part directive, '
-            'delete this pin and simplify _completeProject.',
-      );
-      expect(
-        props,
-        isNot(contains('part ')),
-        reason:
-            'same as above: nothing declares the part file the props class '
-            'needs for its _\$ExoticProps mixin',
-      );
-    });
+  group(
+    'the emitted surface needs host completion (why the loop is lossy)',
+    () {
+      test('the emitted props file is not a library on its own', () async {
+        final RoundTrip trip = await roundTripFor('exotic', exoticDocument());
+        final String props = trip.propsFileForComponent('Exotic');
+        expect(
+          props,
+          isNot(contains('import ')),
+          reason:
+              'the emitted props file declares no imports, so '
+              '@A2uiGenProps / A2uiRawCodec / the _\$ExoticProps mixin are '
+              'unresolved until a host adds them (and a part file exists). '
+              'When the emitter writes the imports and the part directive, '
+              'delete this pin and simplify _completeProject.',
+        );
+        expect(
+          props,
+          isNot(contains('part ')),
+          reason:
+              'same as above: nothing declares the part file the props class '
+              'needs for its _\$ExoticProps mixin',
+        );
+      });
 
-    test('the emitted scaffold is directly readable for the new shape', () async {
-      final RoundTrip trip = await roundTripFor('exotic', exoticDocument());
-      final String scaffold =
-          trip.emission.files['exotic_component.dart'] ?? '';
+      test(
+        'the emitted scaffold is directly readable for the new shape',
+        () async {
+          final RoundTrip trip = await roundTripFor('exotic', exoticDocument());
+          final String scaffold =
+              trip.emission.files['exotic_component.dart'] ?? '';
 
-      // Step 3: The emitter now writes the correct base class name (\$ExoticComponent, not _\$ExoticComponent)
-      // and includes a complete build method with named parameters instead of a TODO marker.
-      expect(
-        scaffold,
-        contains('extends \$ExoticComponent'),
-        reason:
-            'props_class_emitter.dart::_componentScaffold now writes '
-            'extends \$<Name>Component (the correct generated base name that '
-            'PropsReader expects). The old shape wrote extends _\$<Name>Component '
-            'which PropValidator rejected.',
-      );
+          // The emitter writes the correct base class name and a complete build
+          // method with named parameters (no TODO placeholder).
+          expect(
+            scaffold,
+            contains('extends \$ExoticComponent'),
+            reason:
+                'props_class_emitter.dart::_componentScaffold writes '
+                'extends \$<Name>Component, the generated base name PropsReader expects.',
+          );
 
-      // Verify the scaffold has a real build method, not a TODO placeholder.
-      expect(
-        scaffold,
-        contains('static Widget build({'),
-        reason:
-            'Step 3: the emitter writes a complete build method with named '
-            'parameters matching the props fields, plus service injections '
-            '(BuildContext, A2uiGenNode). This makes the scaffold directly '
-            'readable by PropsGenerator without host completion writing the '
-            'method body.',
-      );
+          expect(
+            scaffold,
+            contains('static Widget build({'),
+            reason:
+                'The emitter writes a complete build method with named parameters '
+                'and service injections (BuildContext, A2uiGenNode), so host '
+                'completion does not need to write the method body.',
+          );
 
-      // Verify it's NOT using the old TODO pattern.
-      expect(
-        scaffold,
-        isNot(contains('// TODO: implement build')),
-        reason:
-            'Step 3 replaced the old "// TODO: implement build" placeholder '
-            'with a real build method signature. Host completion still merges '
-            'imports and part directives but no longer needs to write the '
-            'build/call bodies.',
+          expect(
+            scaffold,
+            isNot(contains('// TODO: implement build')),
+            reason:
+                'The scaffold contains a real build method signature; host '
+                'completion only merges imports and part directives.',
+          );
+        },
       );
-    });
-  });
+    },
+  );
 
   group('the gap registry itself', () {
     test('every entry names a pattern and a reason that blames a file', () {
