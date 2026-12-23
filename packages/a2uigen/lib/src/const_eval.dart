@@ -13,7 +13,7 @@ import 'package:source_gen/source_gen.dart';
 
 import 'package:a2ui_core/a2ui_core.dart' show AllowedCallers;
 import 'package:a2uigen_annotation/annotations.dart'
-    show ActionContract, CallContract, FunctionSpec;
+    show ActionContract, CallContract, FunctionSpec, A2uiFunctionReturn;
 
 import 'annotation_checkers.dart' show a2uiRefChecker;
 import 'annotation_reader.dart' show AnnotationArgs;
@@ -994,7 +994,38 @@ FunctionSpec? functionSpecFromObject(DartObject? object, {String? fieldName}) {
   final AllowedCallers? allowedCallers = allowedCallersFromObject(
     object.getField('allowedCallers'),
   );
-  return FunctionSpec(name, argumentSchemaMap, allowedCallers: allowedCallers);
+  final A2uiFunctionReturn? returnType = _functionReturnFromObject(
+    object.getField('returnType'),
+  );
+  final String? description = object.getField('description')?.toStringValue();
+  final bool? requiresUserActivation = object
+      .getField('requiresUserActivation')
+      ?.toBoolValue();
+  return FunctionSpec(
+    name,
+    argumentSchemaMap,
+    returnType: returnType,
+    description: description,
+    allowedCallers: allowedCallers,
+    requiresUserActivation: requiresUserActivation,
+  );
+}
+
+A2uiFunctionReturn? _functionReturnFromObject(DartObject? object) {
+  if (object == null || object.isNull) return null;
+  final DartType? type = object.type;
+  final String? typeName = type is InterfaceType ? type.element.name : null;
+  return switch (typeName) {
+    'A2uiStringReturn' => const A2uiFunctionReturn.string(),
+    'A2uiNumberReturn' => const A2uiFunctionReturn.number(),
+    'A2uiBooleanReturn' => const A2uiFunctionReturn.boolean(),
+    'A2uiArrayReturn' => const A2uiFunctionReturn.array(),
+    'A2uiAnyReturn' => const A2uiFunctionReturn.any(),
+    'A2uiVoidReturn' => const A2uiFunctionReturn.void_(),
+    'A2uiValidationResultReturn' => const A2uiFunctionReturn.validationResult(),
+    'A2uiObjectReturn' => const A2uiFunctionReturn.object(),
+    _ => null,
+  };
 }
 
 /// A constant `List<FunctionSpec>` folded to a plain Dart list, or null when

@@ -1,50 +1,3 @@
-/// Emission contract for the 0.4.0 schema→props emitter (`PropsClassEmitter`).
-///
-/// `PropsClassEmitter.emitCatalog(LoadedCatalog)` turns one loaded catalog
-/// document (from `catalog_loader.dart`) into a `CatalogEmission`:
-///
-/// * `files` — the generated Dart sources, keyed by file name relative to the
-///   output directory: one `<snake(component)>_props.dart` per component, one
-///   `<snake(function)>_args.dart` per function, one scaffold
-///   `<snake(...)>_component.dart` / `<snake(...)>_function.dart` per unit, and
-///   one `<catalog base>_catalog_definition.dart` per document (D24);
-/// * `scaffoldFiles` — the names in `files` that are hand-editable scaffolds,
-///   i.e. the ones `propsFromSchema` may create only when absent (D24);
-/// * `coverage` — the D25 bucket counts (`shippedCodec` / `exactCodecTypedInner`
-///   / `leftAsObject`, with `total` their sum).
-///
-/// The per-property rules pinned here:
-///
-/// * **D23** — a property whose authored schema equals the shipped codec's schema
-///   emits a plain typed field with NO `@A2uiGenProp` at all. Any other authored
-///   schema keeps the wire verbatim inside
-///   `const A2uiExactCodec(<authored>, <shipped inner>)`; a shape no shipped
-///   codec recognises keeps it inside `A2uiRawCodec(<authored>)` on an `Object?`
-///   field. No property is ever dropped.
-/// * **D17** — an `allOf` is split: the member carrying `properties` becomes the
-///   class's fields, and the remaining members ride verbatim into
-///   `@A2uiGenProps(traits: {'allOf': [...]})`.
-/// * **D18** — a description becomes a doc comment and a `default` becomes a Dart
-///   default; neither rides as an annotation key.
-/// * **D22** — the Dart type and the inner codec come from `CatalogAnalyzer`.
-///
-/// Ownership boundaries: the CLI-level consequences (argument handling, exit
-/// codes, what lands on disk, the report line the run prints) belong to
-/// `props_from_schema_cli_test.dart`; the enum-class shape belongs to
-/// `enum_round_trip_test.dart`; the reverse/forward fidelity loop belongs to
-/// `round_trip_test.dart`. This file asserts only on what `emitCatalog` returns.
-///
-/// The last group pins five behaviours the step's rules require that the emitter
-/// does not yet implement (the two `allOf` collision cases, the un-composed
-/// closure keyword, the nested-model comparison, and the enum default). Each is
-/// labelled `[gap]`/`[defect]` and states in its `reason` what the correct
-/// emission is, so fixing the emitter turns the pin red instead of letting it
-/// pass unnoticed.
-///
-/// Run:
-/// ```
-/// cd packages/a2uigen && fvm dart test test/props_class_emitter_test.dart
-/// ```
 library;
 
 import 'dart:convert';
@@ -54,29 +7,17 @@ import 'package:a2uigen/src/schema_to_props/catalog_loader.dart';
 import 'package:a2uigen/src/schema_to_props/props_class_emitter.dart';
 import 'package:test/test.dart';
 
-// =============================================================================
-// Fixtures
-// =============================================================================
-
-/// The catalog id of the matrix document. The two path segments before
-/// `catalog.json` become the catalog base name (`emitter_v1`), which D24 derives
-/// the definition file's name from.
 const String kEmitterCatalogId =
     'https://example.com/catalogs/emitter/v1/catalog.json';
 
-/// The published `ComponentCommon` mixin ref: a member with no `properties`, so
-/// D17 keeps it as a trait.
 const Map<String, Object?> kComponentCommon = <String, Object?>{
   r'$ref': r'common_types.json#/$defs/ComponentCommon',
 };
 
-/// The published `Checkable` mixin ref.
 const Map<String, Object?> kCheckable = <String, Object?>{
   r'$ref': r'common_types.json#/$defs/Checkable',
 };
 
-/// The `DataBinding` member of a `Dynamic*` union, spelled the way the published
-/// wire spells it (inline shape beside its `commonTypesRef` marker).
 const Map<String, Object?> kBindingMember = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -86,7 +27,6 @@ const Map<String, Object?> kBindingMember = <String, Object?>{
   'commonTypesRef': r'common_types.json#/$defs/DataBinding',
 };
 
-/// The `FunctionCall` member of the same union.
 const Map<String, Object?> kCallMember = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -96,19 +36,6 @@ const Map<String, Object?> kCallMember = <String, Object?>{
   'commonTypesRef': r'common_types.json#/$defs/FunctionCall',
 };
 
-/// `Badge`: the D23 matrix in one props class.
-///
-/// | field      | authored shape                           | route |
-/// |------------|------------------------------------------|-------|
-/// | `title`    | `{'type':'string'}`                       | shipped → plain, no annotation |
-/// | `variant`  | `{'type':'string','enum':[…]}`            | shipped enum → plain, no annotation |
-/// | `caption`  | `{'type':'string','description':…}`       | exact, inner `plainString` |
-/// | `ratio`    | `{'type':'number','default':0.5}`         | exact, inner `number` + Dart default |
-/// | `quantity` | `{'type':'integer','minimum':0}`          | exact, inner `number` |
-/// | `tags`     | array of strings with `minItems`          | exact, inner `stringList` |
-/// | `size`     | enum + `description` + `default`          | exact, inner `badgeSizeCodec` |
-/// | `tone`     | inline `oneOf` union                      | unrecognised → `Object?` + raw |
-/// | `meta`     | object with `additionalProperties`        | unrecognised → `Object?` + raw |
 const Map<String, Object?> kBadgeComponent = <String, Object?>{
   'type': 'object',
   'description': 'A small status pill.',
@@ -155,8 +82,6 @@ const Map<String, Object?> kBadgeComponent = <String, Object?>{
   },
 };
 
-/// `Panel`: the D17 split — two trait members, then the fields member — plus the
-/// schema-level `unevaluatedProperties` the traits bag must preserve.
 const Map<String, Object?> kPanelComponent = <String, Object?>{
   'type': 'object',
   'description': 'Frames content with a title.',
@@ -176,8 +101,6 @@ const Map<String, Object?> kPanelComponent = <String, Object?>{
   ],
 };
 
-/// The document-local `BadgeRows` definition: an array of objects, so the
-/// analyzer names its model `LedgerRow` and the emitter declares it nested.
 const Map<String, Object?> kBadgeRowsDef = <String, Object?>{
   'type': 'array',
   'description': 'The rows of the badge.',
@@ -192,8 +115,6 @@ const Map<String, Object?> kBadgeRowsDef = <String, Object?>{
   },
 };
 
-/// `Ledger`: a document-local `$ref` into an array-of-objects definition — the
-/// typed nested-model route.
 const Map<String, Object?> kLedgerComponent = <String, Object?>{
   'type': 'object',
   'description': 'A list of label/count rows.',
@@ -204,9 +125,6 @@ const Map<String, Object?> kLedgerComponent = <String, Object?>{
   },
 };
 
-/// `openUrl`: a function whose args object carries one `$ref`-shaped
-/// `DynamicString` argument (recognised → exact codec) and one plain string
-/// argument (shipped → plain).
 const Map<String, Object?> kOpenUrlFunction = <String, Object?>{
   'type': 'object',
   'description': 'Opens a URL.',
@@ -229,7 +147,6 @@ const Map<String, Object?> kOpenUrlFunction = <String, Object?>{
   },
 };
 
-/// The matrix catalog document.
 Map<String, Object?> emitterDocument({
   Map<String, Object?> components = const <String, Object?>{
     'Badge': kBadgeComponent,
@@ -259,9 +176,6 @@ Map<String, Object?> emitterDocument({
   'functions': functions,
 };
 
-/// The D24 file set [emitterDocument] must produce, in emission order: each
-/// component's props file followed by its scaffold, each function's args file
-/// followed by its scaffold, then the catalog definition file.
 const List<String> kEmitterFiles = <String>[
   'badge_props.dart',
   'badge_component.dart',
@@ -274,8 +188,6 @@ const List<String> kEmitterFiles = <String>[
   'emitter_v1_catalog_definition.dart',
 ];
 
-/// The scaffolds within [kEmitterFiles] — exactly the names that must appear in
-/// `CatalogEmission.scaffoldFiles`.
 const Set<String> kEmitterScaffolds = <String>{
   'badge_component.dart',
   'panel_component.dart',
@@ -283,9 +195,6 @@ const Set<String> kEmitterScaffolds = <String>{
   'open_url_function.dart',
 };
 
-/// `Odds`: one property per role-carrying `$ref` shape, so the D23 route each
-/// one takes is visible by name. `ColorSwatch`: the D17 split with the fields
-/// member FIRST, and the multi-word name the snake_case file rule pins.
 Map<String, Object?> shapesDocument() => emitterDocument(
   catalogId: 'https://example.com/catalogs/shapes/v1/catalog.json',
   components: <String, Object?>{
@@ -333,8 +242,6 @@ Map<String, Object?> shapesDocument() => emitterDocument(
   functions: const <String, Object?>{},
 );
 
-/// `Duo`: the D17 collision case — two `allOf` members BOTH carry `properties`.
-/// `Sealed`: the closure keyword on a component with no `allOf` at all.
 Map<String, Object?> collisionDocument() => emitterDocument(
   catalogId: 'https://example.com/catalogs/collision/v1/catalog.json',
   components: <String, Object?>{
@@ -373,14 +280,6 @@ Map<String, Object?> collisionDocument() => emitterDocument(
   functions: const <String, Object?>{},
 );
 
-// =============================================================================
-// Harness
-// =============================================================================
-
-/// Loads [document] through the real loader and emits it.
-///
-/// Throws when the loader refuses the document: a fixture that cannot load is a
-/// bug in this file, never a silent pass.
 CatalogEmission emit(Map<String, Object?> document) {
   final List<String> errors = <String>[];
   final LoadedCatalog? loaded = loadCatalogDocument(
@@ -394,7 +293,6 @@ CatalogEmission emit(Map<String, Object?> document) {
   return PropsClassEmitter().emitCatalog(loaded);
 }
 
-/// The emitted file [name], with a readable failure when the naming rule moved.
 String fileOf(CatalogEmission emission, String name) {
   final String? source = emission.files[name];
   if (source == null) {
@@ -405,10 +303,6 @@ String fileOf(CatalogEmission emission, String name) {
   return source;
 }
 
-/// The line declaring the parameter [name] in [source], or null.
-///
-/// The match is anchored on the parameter tail (`<name>,` / `<name> = …,`) so a
-/// doc comment, a codec map key, or a nested class cannot be mistaken for it.
 String? parameterLine(String source, String name) {
   final RegExp tail = RegExp(r'\b' + RegExp.escape(name) + r'(?:\s*=.*)?,\s*$');
   for (final String line in source.split('\n')) {
@@ -421,7 +315,6 @@ String? parameterLine(String source, String name) {
   return null;
 }
 
-/// The `@A2uiGenProps(...)` marker line of [source] (the props class's own).
 String propsMarker(String source) {
   final String? line = source
       .split('\n')
@@ -431,13 +324,6 @@ String propsMarker(String source) {
   return line;
 }
 
-/// The parameter names of every props class in [source], keyed by class name in
-/// declaration order.
-///
-/// A parameter line is the emitter's own shape — optional `@A2uiGenProp(...)`,
-/// optional `required`, `final <type> <name>` and an optional Dart default —
-/// bounded by the `abstract class X({` opener and the `}) with _$X;` clause, so
-/// an enum member or a doc comment can never be read as a field.
 Map<String, List<String>> parametersByClass(String source) {
   final RegExp classOpen = RegExp(r'^abstract class (\w+)\(\{$');
   final RegExp fieldLine = RegExp(
@@ -465,19 +351,15 @@ Map<String, List<String>> parametersByClass(String source) {
   return out;
 }
 
-/// The parameter names of the file's own (first-declared) props class.
 List<String> parameterNames(String source) {
   final Map<String, List<String>> byClass = parametersByClass(source);
   if (byClass.isEmpty) throw StateError('no props class in:\n$source');
   return byClass.values.first;
 }
 
-/// Every parameter name in [source], including a nested model class's own fields.
 List<String> allParameterNames(String source) =>
     parametersByClass(source).values.expand((List<String> n) => n).toList();
 
-/// [value] as a plain `Map<String, Object?>` (a JSON-decoded fixture map may be
-/// a `Map<Object?, Object?>` at runtime).
 Map<String, Object?> _plainMap(Object? value) {
   if (value is Map<String, Object?>) return value;
   if (value is Map) {
@@ -489,13 +371,6 @@ Map<String, Object?> _plainMap(Object? value) {
   return const <String, Object?>{};
 }
 
-/// A deep copy of [schema] with every document-local `{'$ref': '#/$defs/X'}`
-/// replaced by the definition's own map (plus a `catalogDefRef` marker, the way
-/// a2ui_core's resolver writes it), so `authoredFields` sees the same member
-/// shape the emitter's D17 split sees on the resolved schema.
-///
-/// Only the keys the split walks (`properties`, `allOf`) are followed; [depth]
-/// bounds the walk.
 Map<String, Object?> _resolveLocalRefs(
   Map<String, Object?> schema,
   Map<String, Object?> defs,
@@ -540,14 +415,9 @@ Map<String, Object?> _resolveLocalRefs(
   return out;
 }
 
-/// The authored fields of [schema] — the `properties` keys minus the ones the
-/// emitter never emits (`component`, `weight`), in document order. Reads the
-/// `allOf` fields member when the schema is composed.
 List<String> authoredFields(Map<String, Object?> schema) {
   Map<String, Object?>? holder = schema['properties'] as Map<String, Object?>?;
   if (holder == null && schema['allOf'] is List) {
-    // Reversed, mirroring the emitter's split (the LAST properties-bearing
-    // member wins), so a collision fixture reports the member the emitter used.
     for (final Object? member in (schema['allOf']! as List<Object?>).reversed) {
       final Map<String, Object?> map = member! as Map<String, Object?>;
       if (map['properties'] case final Map<String, Object?> own) {
@@ -562,34 +432,16 @@ List<String> authoredFields(Map<String, Object?> schema) {
       .toList();
 }
 
-/// The published v1.0 basic catalog, read from the vendored copy committed in
-/// `test/fixtures/catalogs/` (byte-identical to the upstream document; see
-/// that directory's NOTICE). The fixture is committed with the package, so
-/// this always resolves — no `a2ui/` checkout required.
-///
-/// The path is relative to the package root — the process cwd `dart test`
-/// runs from — so this must be called from inside a test, not while the file is
-/// being collected.
 Map<String, Object?> readPublishedBasicCatalog() {
   const String path = 'test/fixtures/catalogs/basic_v1_catalog.json';
   return jsonDecode(io.File(path).readAsStringSync()) as Map<String, Object?>;
 }
 
-// =============================================================================
-// The D23 bucket each emitted line belongs to
-// =============================================================================
-
-/// Whether [line] is a plain typed field with no `@A2uiGenProp` at all (the
-/// shipped-codec route).
 bool isPlainField(String line) => !line.startsWith('@A2uiGenProp(');
 
-/// Whether [line] keeps the authored wire in an `A2uiExactCodec` over a typed
-/// inner codec expression.
 bool isExactCodecField(String line) =>
     line.contains('const A2uiExactCodec(') && !isRawCodecField(line);
 
-/// Whether [line] keeps the authored wire in an `A2uiRawCodec` (no shipped codec
-/// covers the shape).
 bool isRawCodecField(String line) => line.contains('codec: A2uiRawCodec(');
 
 void main() {
@@ -606,10 +458,6 @@ void main() {
     ledger = fileOf(emission, 'ledger_props.dart');
     args = fileOf(emission, 'open_url_args.dart');
   });
-
-  // ---------------------------------------------------------------------------
-  // D24: the output set
-  // ---------------------------------------------------------------------------
 
   group('D24 emits one file per unit', () {
     test('a catalog emits props + scaffold per component, args + scaffold per '
@@ -804,10 +652,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // D23 route 1: authored schema == shipped codec schema → plain field
-  // ---------------------------------------------------------------------------
-
   group('D23 emits a plain typed field when the schema equals the shipped '
       'codec', () {
     test('a bare {"type": "string"} field is plain, required, and carries no '
@@ -865,10 +709,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // D23 route 2: authored schema differs → A2uiExactCodec over the shipped inner
-  // ---------------------------------------------------------------------------
-
   group('D23 keeps a differing authored schema in an exact codec over the '
       'shipped inner', () {
     test('a differing description wraps the shipped plain codec', () {
@@ -895,16 +735,16 @@ void main() {
       );
     });
 
-    test('a differing minimum wraps the shipped numeric codec', () {
+    test('a differing minimum wraps the shipped integer codec', () {
       expect(
         parameterLine(badge, 'quantity'),
         "@A2uiGenProp(codec: const A2uiExactCodec(<String, Object?>{'type': "
-        "'integer', 'minimum': 0}, number)) final num? quantity,",
+        "'integer', 'minimum': 0}, integer)) final int? quantity,",
         reason:
             'the bound keeps the field off the plain route; the analyzer '
-            'types an integer property with the shipped numeric codec, so the '
-            'inner is `number` and the authored `integer` survives only in the '
-            'verbatim wire',
+            'types an integer property with the shipped integer codec, so the '
+            'inner is `integer` and the Dart type is the precise `int?`, while '
+            'the authored `minimum` survives only in the verbatim wire',
       );
     });
 
@@ -1006,10 +846,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // D23 route 3: unrecognised shape → Object? with A2uiRawCodec
-  // ---------------------------------------------------------------------------
-
   group(
     'D23 keeps an unrecognised shape as Object? with its wire verbatim',
     () {
@@ -1102,10 +938,6 @@ void main() {
     },
   );
 
-  // ---------------------------------------------------------------------------
-  // D17: allOf split into fields and traits
-  // ---------------------------------------------------------------------------
-
   group('D17 splits allOf into fields and traits', () {
     test('the properties-bearing member becomes the class fields', () {
       expect(
@@ -1197,10 +1029,6 @@ void main() {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // D18: descriptions and defaults
-  // ---------------------------------------------------------------------------
 
   group('D18 makes the doc comment the description source and the Dart default '
       'the default source', () {
@@ -1297,10 +1125,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // D25: the coverage report
-  // ---------------------------------------------------------------------------
-
   group('the coverage report counts every emitted property', () {
     test('an empty report totals zero and formats the D25 line', () {
       final PropsCoverageReport report = PropsCoverageReport();
@@ -1328,23 +1152,21 @@ void main() {
       expect(a.total, 12, reason: 'total is the sum of the three buckets');
     });
 
-    test('the matrix document counts 7 shipped, 7 exact and 2 raw over 16 '
+    test('the matrix document counts 6 shipped, 8 exact and 2 raw over 16 '
         'properties', () {
       final PropsCoverageReport coverage = emission.coverage;
-      expect(coverage.shippedCodec, 7);
-      expect(coverage.exactCodecTypedInner, 7);
+      expect(coverage.shippedCodec, 6);
+      expect(coverage.exactCodecTypedInner, 8);
       expect(coverage.leftAsObject, 2);
       expect(coverage.total, 16);
       expect(
         coverage.format(),
-        'Coverage: 16 properties (shipped codec: 7, exact codec with typed '
-        'inner: 7, left as Object?: 2)',
+        'Coverage: 16 properties (shipped codec: 6, exact codec with typed '
+        'inner: 8, left as Object?: 2)',
       );
     });
 
     test('the buckets are exactly what the emitted lines show', () {
-      // Independent of the counters: bucket the emitted source itself and
-      // compare, so the report cannot drift from what the emitter wrote.
       int shipped = 0;
       int exact = 0;
       int raw = 0;
@@ -1380,7 +1202,6 @@ void main() {
     });
 
     test('a nested model contributes its own fields', () {
-      // Badge 9 + Panel 2 + Ledger 1 + LedgerRow 2 + OpenUrlArgs 2 = 16.
       expect(parameterNames(badge), hasLength(9));
       expect(parameterNames(panel), hasLength(2));
       expect(
@@ -1432,13 +1253,7 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // The published document
-  // ---------------------------------------------------------------------------
-
   group('the published v1.0 basic catalog', () {
-    // A `late final` local: the file is read on first use (inside a test), not
-    // while the group is being collected.
     late final Map<String, Object?> catalog = readPublishedBasicCatalog();
     late final CatalogEmission published;
 
@@ -1536,12 +1351,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // Pins of behaviour the step's rules require but the emitter does not yet
-  // satisfy. Each states the correct emission in its reason: fixing the emitter
-  // turns these red, and the entry must then be replaced by the real pin.
-  // ---------------------------------------------------------------------------
-
   group('gaps D17/D23 leave open (current-behaviour pins, not targets)', () {
     test('[gap] D17: an allOf with two fields-bearing members silently drops '
         'the earlier one', () {
@@ -1567,8 +1376,6 @@ void main() {
 
     test('[gap] D17: an allOf with no fields-bearing member emits an empty '
         'class and loses the mixins', () {
-      // `loadCatalogDocument` cannot carry such a component (the lint requires
-      // the discriminator), so this reaches the class emitter directly.
       final String source = PropsClassEmitter().emitComponent(
         componentName: 'MixinOnly',
         schema: const <String, Object?>{
@@ -1608,18 +1415,16 @@ void main() {
       expect(sealed, isNot(contains('unevaluatedProperties')));
     });
 
-    test('[gap] D23: a nested model field is compared against a reconstructed '
-        'schema, so a constraint its descriptor does not carry is lost', () {
+    test('D23: a nested model integer field keeps its authored type via an '
+        'exact codec', () {
       expect(
         parameterLine(ledger, 'count'),
-        'final num? count,',
+        "@A2uiGenProp(codec: const A2uiExactCodec(<String, Object?>{'type': "
+        "'integer'}, integer)) final int? count,",
         reason:
-            r'KNOWN GAP: the document authors `count` as '
-            r"`{'type': 'integer'}` and the emitted field is PLAIN, because the "
-            'nested model has no authored map to compare against — the emitter '
-            'reconstructs one from the descriptor. D23 must compare the real '
-            'authored schema, which differs from the shipped number codec and '
-            'would take an exact codec.',
+            "the document authors `count` as {'type': 'integer'}; the "
+            'emitter preserves the authored integer schema as an exact codec '
+            'over the shipped `integer` codec, so the Dart type stays `int?`.',
       );
     });
 
@@ -1639,10 +1444,6 @@ void main() {
   });
 }
 
-/// The pinned snake_case form of the published names this group asserts on.
-///
-/// Written out rather than derived so the naming rule is pinned from the
-/// outside: an emitter-side rename has to change this table too.
 String _expectedSnake(String name) {
   const Map<String, String> known = <String, String>{
     'Text': 'text',

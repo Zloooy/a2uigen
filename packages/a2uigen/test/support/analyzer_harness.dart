@@ -1,69 +1,3 @@
-/// The single shared analyzer harness for the `a2uigen` generator tests.
-///
-/// This is the ONLY place in `test/**` that knows how to locate the Dart SDK
-/// (for the analyzer's `sdkPath` and for the `dart` binary used to spawn the
-/// catalog-export CLI). Every suite that needs a resolved library, a real
-/// on-disk project, or a Dart executable goes through these primitives, so the
-/// SDK-resolution logic exists exactly once.
-///
-/// ## Real-package resolution
-///
-/// The generator's canonical-URI checkers key on
-/// `package:a2uigen_annotation/src/annotations.dart#<Marker>`, and the
-/// classifier trusts `package:a2ui_core/`. A test fixture is therefore most
-/// faithful when it resolves against the REAL installed packages rather than
-/// hand-written stand-ins. [writeRealPackageProject] / [copyPackageConfig] make
-/// that possible without a `pub get` and without network:
-///
-///   * the temp project holds the test sources under `lib/` of a host package,
-///     so they register under `package:<host>/...` URIs;
-///   * its `.dart_tool/package_config.json` is THIS package's own resolved
-///     config with the `a2uigen` entry repointed at the temp root and RENAMED to
-///     the host package — the temp root therefore has exactly ONE entry, because
-///     `package_config` refuses a config that registers one directory as two
-///     packages (see [copyPackageConfig] and [_assertValidPackageConfig]). Every
-///     other entry (`a2uigen_annotation`, `a2ui_core`, `analyzer`, …) keeps
-///     pointing at the real pub-cache / path packages this package resolves
-///     against, with RELATIVE rootURIs (what `pub get` writes for a path
-///     dependency) absolutized so they still resolve from the temp directory;
-///   * [analysisContextCollection] then builds ONE [AnalysisContextCollection]
-///     over that on-disk config (cached per project directory), and
-///     [resolveProjectLibrary] reads a library through it.
-///
-/// The real packages this resolves against are `a2uigen_annotation` (the
-/// annotation surface), `a2ui_core` (the SDK model), and — where the package
-/// config lists it — `a2ui_cli`. The current `.dart_tool/package_config.json`
-/// maps `a2ui_core` and `a2uigen_annotation` directly; `a2ui_cli` resolves
-/// through the same copied-config mechanism whenever it is present in the
-/// resolved config.
-///
-/// ## One collection per test file
-///
-/// [analysisContextCollection] memoizes a single collection per project
-/// directory, and the suites create their fixture project inside `setUpAll`,
-/// so an entire test file shares one resolved analysis context rather than
-/// rebuilding it for every library read.
-///
-/// ## Can a fixture import `a2ui_flutter` (or anything else that reaches `dart:ui`)?
-///
-/// NO — and the answer is recorded here so the suite is not re-probed. The
-/// analysis contexts this harness builds use [dartSdkPath], the Flutter SDK's
-/// bundled STANDALONE Dart root (`<flutter>/bin/cache/dart-sdk`). Its `lib/` has
-/// no `ui` directory: `dart:ui` is contributed only by the Flutter engine
-/// (`<flutter>/bin/cache/pkg/sky_engine/lib/ui`), and no
-/// [AnalysisContextCollection] here points `sdkPath` at `sky_engine`. So a
-/// fixture source that does `import 'package:a2ui_flutter/a2ui_flutter.dart'`
-/// pulls in `package:flutter/widgets.dart`, which transitively imports
-/// `dart:ui`, and that import does not resolve in the harness under
-/// `dart test`. It does NOT break the rest of
-/// the config (an unresolvable import degrades that one library; it does not
-/// drop the project's packages), but the fixture's `Widget` / `BuildContext`
-/// types would read as unresolved, so fixtures declare their own plain shells
-/// (see `catalog_export_fixture.dart`'s `kExportSdkShells`) and never import
-/// `package:a2ui_flutter/`.
-///
-/// The suites run under `dart test`; Flutter-dependent suites live in
-/// `example/test`.
 library;
 
 import 'dart:convert';
@@ -77,11 +11,6 @@ import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:test/test.dart';
 import 'package:path/path.dart' as p;
 
-/// The Dart SDK root the analyzer reads: the nearest ancestor of the running
-/// `dart` executable that holds the SDK's `version` file and `lib/` directory
-/// (the standalone SDK, or the `bin/cache/dart-sdk` of a Flutter SDK).
-///
-/// This is the only SDK-locator in the test tree.
 String dartSdkPath() {
   io.Directory dir = io.File(io.Platform.resolvedExecutable).parent;
   for (int i = 0; i < 8; i++) {
@@ -96,50 +25,32 @@ String dartSdkPath() {
   );
 }
 
-/// The `dart` executable, for spawning the catalog-export CLI. The suites run
-/// under `dart test`, so the running executable is already `dart`.
-///
-/// This is the only `dart`-binary locator in the test tree.
 String dartExecutable() => io.Platform.resolvedExecutable;
 
-/// Copies THIS package's resolved `.dart_tool/package_config.json` into
-/// [projectRoot]/.dart_tool/, repointing the entry named [rewritePackageName]
-/// at [rewriteRootUri] (as a `file://` URI with `packageUri: lib/`).
-///
-/// This is how a fixture gets the REAL `a2uigen_annotation` / `a2ui_core` /
-/// `a2ui_cli` packages without a `pub get`: this package is already resolved,
-/// so its config lists every dependency at its real on-disk root.
-///
-/// Every RELATIVE `rootUri` in the source config (path dependencies are written
-/// relative to `.dart_tool/`; `pub get` emits `../../a2uigen_annotation` for the
-/// sibling `a2uigen_annotation` package) is ABSOLUTIZED against the source
-/// config's own directory before being written. A copied config would otherwise
-/// resolve those packages relative to the TEMP project — `package:a2uigen_annotation`
-/// → `<systemTemp>/a2uigen_annotation`, which does not exist — and the fixture's
-/// annotations would resolve to nothing, so no canonical-URI checker would match.
-/// (The catalog exporter repairs a copied config the same way, see its
-/// `_normalizePackageConfig`, but a plain `AnalysisContextCollection` over the
-/// project — [analysisContextCollection] — does not, so the config written here
-/// must be correct on disk.)
-///
-/// When [addPackageName] is given, the repointed entry is additionally RENAMED
-/// to it: [projectRoot] then registers under the fixture's own host package name
-/// (`package:my_app/host_codecs.dart` resolves across the fixture's libraries)
-/// and the temp root keeps exactly ONE entry. A config must not register one
-/// directory as two packages — [_assertValidPackageConfig] says why.
+io.File _findOwnPackageConfig() {
+  io.Directory dir = io.Directory.current;
+  for (int i = 0; i < 8; i++) {
+    final io.File candidate = io.File(
+      p.join(dir.path, '.dart_tool', 'package_config.json'),
+    );
+    if (candidate.existsSync()) return candidate;
+    final io.Directory parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  throw StateError(
+    'the a2uigen package itself is not resolved: no '
+    '.dart_tool/package_config.json found from ${io.Directory.current.path} upward',
+  );
+}
+
 void copyPackageConfig({
   required String projectRoot,
   required String rewritePackageName,
   required String rewriteRootUri,
   String? addPackageName,
 }) {
-  final io.File ownConfig = io.File('.dart_tool/package_config.json');
-  if (!ownConfig.existsSync()) {
-    throw StateError(
-      'the a2uigen package itself is not resolved: no '
-      '.dart_tool/package_config.json relative to ${io.Directory.current.path}',
-    );
-  }
+  final io.File ownConfig = _findOwnPackageConfig();
   final Uri configBase = ownConfig.absolute.uri;
   final Map<String, Object?> decoded =
       jsonDecode(ownConfig.readAsStringSync())! as Map<String, Object?>;
@@ -152,8 +63,6 @@ void copyPackageConfig({
     );
     final String rootUri = entry['rootUri']! as String;
     if (!rootUri.contains(':')) {
-      // Relative to THIS config's directory: make it absolute so it survives
-      // the copy to another place on disk.
       entry['rootUri'] = configBase.resolve(rootUri).toString();
     }
     if (entry['name'] != rewritePackageName) {
@@ -162,12 +71,7 @@ void copyPackageConfig({
     }
     entry['rootUri'] = _fileUri(rewriteRootUri);
     entry['packageUri'] = 'lib/';
-    // The host package the fixture sources belong to: `pub get` registers a
-    // project under its own pubspec name, and a multi-file fixture imports
-    // across its libraries (`package:my_app/host_codecs.dart`), so the repointed
-    // entry is RENAMED to that host name instead of a second entry being
-    // appended for the same directory. One root directory, one package: see
-    // [_assertValidPackageConfig].
+
     if (addPackageName != null) {
       entry['name'] = addPackageName;
     }
@@ -186,18 +90,6 @@ void copyPackageConfig({
   );
 }
 
-/// Rejects a generated config that `package_config` would refuse.
-///
-/// The check is not defensive padding: `parsePackageConfigJsonFile` (analyzer
-/// 14.7.0, `src/context/packages.dart`) wraps `PackageConfig.parseString` in
-/// `try { … } catch (e) { return Packages.empty; }`, and that parse THROWS for a
-/// config with a duplicate package name or with two packages sharing one root
-/// directory (`SimplePackageConfig._validatePackages` →
-/// `ConflictType.sameRoots`). The analyzer then reports no packages at all, so
-/// EVERY `package:` import in the project resolves to null — silently. A temp
-/// project built that way shows up far away from here, as "the library declares
-/// no @A2uiGenComponent class for X" or "A2uiCodec is not visible from the
-/// host". Catching it here names the offending entries instead.
 void _assertValidPackageConfig(List<Object?> packages) {
   final Set<String> names = <String>{};
   final Map<String, String> nameByRoot = <String, String>{};
@@ -224,28 +116,11 @@ void _assertValidPackageConfig(List<Object?> packages) {
   }
 }
 
-/// The identity of a package root as `package_config` compares it: the root URI
-/// with exactly one trailing `/` (`package_config_json.dart` resolves `rootUri`
-/// against the config's directory and then normalizes a root path that does not
-/// end in `/` by appending one).
 String _rootKey(String rootUri) {
   final String withoutFragment = rootUri.split('#').first;
   return withoutFragment.endsWith('/') ? withoutFragment : '$withoutFragment/';
 }
 
-/// Creates a temp real-package project directory holding [sources]
-/// (project-relative path → contents, e.g. `'lib/table_catalog.dart'`), a
-/// minimal `pubspec.yaml` for the host package named [name], and a
-/// `package_config.json` copied from THIS package with the `a2uigen` entry
-/// repointed at the temp root AND renamed to [name], so the sources resolve as
-/// `package:<name>/…` while every other entry keeps its real on-disk root (see
-/// the library doc comment and [copyPackageConfig]).
-///
-/// When [withPackageConfig] is false the copied config is removed again — the
-/// missing-package-config error case.
-///
-/// The directory is deleted in `addTearDown`, so call this from a test body or
-/// `setUp` / `setUpAll`.
 io.Directory writeRealPackageProject(
   Map<String, String> sources, {
   String name = 'my_app',
@@ -270,12 +145,7 @@ dependencies:
   a2ui_core: any
   a2uigen: any
 ''');
-  // The temp root is registered ONCE, under the host name: `pub get` would write
-  // the project's own entry as `name: my_app`, and the fixture sources import
-  // across their own libraries by that URI (`package:my_app/host_codecs.dart`).
-  // Nothing here registers the temp root a second time under `a2uigen` — a
-  // package_config with two packages for one root directory is rejected, and the
-  // analyzer then sees no packages at all (see [_assertValidPackageConfig]).
+
   copyPackageConfig(
     projectRoot: temp.path,
     rewritePackageName: 'a2uigen',
@@ -288,8 +158,6 @@ dependencies:
   return temp;
 }
 
-/// The on-disk `package:` URI a source at [relativePath] under a host package
-/// named [name] is registered to (e.g. `package:my_app/table_catalog.dart`).
 String packageUriFor(String name, String relativePath) {
   final String withoutLib = relativePath.startsWith('lib/')
       ? relativePath.substring('lib/'.length)
@@ -297,33 +165,32 @@ String packageUriFor(String name, String relativePath) {
   return 'package:$name/$withoutLib';
 }
 
-// One AnalysisContextCollection per resolved project directory: the suites
-// create their project in setUpAll and share the single context across every
-// library read in the file.
 final Map<String, AnalysisContextCollection> _collections =
     <String, AnalysisContextCollection>{};
 
-/// The [AnalysisContextCollection] over the on-disk real-package project at
-/// [projectDirectory], created with [dartSdkPath] and the physical file system.
-///
-/// Memoized per normalized project directory, so one test file (one fixture
-/// project) reuses a single collection rather than rebuilding it per call.
 AnalysisContextCollection analysisContextCollection(String projectDirectory) {
   final String projectPath = p.normalize(p.absolute(projectDirectory));
-  return _collections.putIfAbsent(
-    projectPath,
-    () => AnalysisContextCollection(
-      includedPaths: <String>[projectPath],
-      resourceProvider: PhysicalResourceProvider.INSTANCE,
-      sdkPath: dartSdkPath(),
-    ),
+  final AnalysisContextCollection? cached = _collections.remove(projectPath);
+  if (cached != null) {
+    _collections[projectPath] = cached;
+    return cached;
+  }
+  // Keep the cache small to avoid holding many analysis contexts (and their
+  // file watchers) alive across large test suites, which can surface as
+  // spurious IO failures.
+  const int maxCachedContexts = 4;
+  while (_collections.length >= maxCachedContexts) {
+    _collections.remove(_collections.keys.first);
+  }
+  final AnalysisContextCollection created = AnalysisContextCollection(
+    includedPaths: <String>[projectPath],
+    resourceProvider: PhysicalResourceProvider.INSTANCE,
+    sdkPath: dartSdkPath(),
   );
+  _collections[projectPath] = created;
+  return created;
 }
 
-/// Resolves [relativePath] inside the real-package project at
-/// [projectDirectory] through [analysisContextCollection] — so the REAL
-/// `package:a2uigen_annotation` / `package:a2ui_core` declarations back the
-/// annotations — and returns its [LibraryElement].
 Future<LibraryElement> resolveProjectLibrary(
   String projectDirectory,
   String relativePath,

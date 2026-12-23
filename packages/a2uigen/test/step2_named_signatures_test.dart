@@ -1,16 +1,3 @@
-/// Tests for Step 2 — direct named component/function signatures.
-///
-/// This step changes the generator to read/emit the new class-plus-named-method
-/// API where:
-/// - Components are `@A2uiGenComponent` classes with generated typed specs; their
-///   `build` method declares named props and only the services it needs.
-/// - Functions are `@A2uiGenFunction` classes with generated typed specs; their
-///   `call` method declares named args and only the services it needs.
-/// - All build/call parameters are named (no positional).
-/// - Services are injected by declared type: BuildContext, A2uiGenNode for components;
-///   DataContext for functions.
-/// - Writable properties use `A2uiWritable<T>` type directly (not annotation carrier).
-/// - Requiredness is read from Dart's `required` modifier only.
 library;
 
 import 'package:a2uigen/src/props_model.dart';
@@ -21,9 +8,6 @@ import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'synthetic_library.dart';
 
-/// The Step 2/Step 1 A2uiGenProp shape with named constructors (.action, .call,
-/// .child, .children) as required by the new API. This replaces kCanonicalAnnotationStandIns
-/// which has the OLD flat A2uiGenProp without these constructors.
 const String kStep2AnnotationStandIns = r'''
 class A2uiCodec<T> {
   const A2uiCodec();
@@ -125,7 +109,6 @@ class A2uiGenProp {
 void main() {
   group('Step 2 — Named parameter signatures', () {
     test('component build method uses named parameters', () async {
-      // Test fixture: component with named parameters in build method
       const String hostSource =
           '''
 import 'package:a2ui_core/a2ui_core.dart';
@@ -147,7 +130,7 @@ abstract class \$ButtonComponent extends ComponentImplementation {}
 @A2uiGenComponent('Button')
 class ButtonComponent extends \$ButtonComponent {
   ButtonComponent();
-  
+
   static Widget build({
     required String label,
     @A2uiGenProp.action() NodeAction? onPress,
@@ -191,7 +174,6 @@ class ButtonComponent extends \$ButtonComponent {
         'ButtonComponent',
       );
 
-      // Should successfully read the component
       final PropsModel model = reader.readProps(buttonClass);
 
       expect(model.componentName, 'Button');
@@ -200,7 +182,6 @@ class ButtonComponent extends \$ButtonComponent {
     });
 
     test('function call method uses named parameters', () async {
-      // Test fixture: function with named parameters in call method
       const String hostSource =
           '''
 $a2uiBaseStandIns
@@ -214,7 +195,7 @@ abstract class \$FormatPriceFunction extends FunctionImplementation {}
 @A2uiGenFunction('formatPrice')
 class FormatPriceFunction extends \$FormatPriceFunction {
   FormatPriceFunction();
-  
+
   static String call({
     required num amount,
     required DataContext dataContext,
@@ -256,7 +237,6 @@ class FormatPriceFunction extends \$FormatPriceFunction {
         'FormatPriceFunction',
       );
 
-      // Should successfully read the function
       final FunctionModel model = reader.readFunction(formatPriceClass);
 
       expect(model.functionName, 'formatPrice');
@@ -265,7 +245,6 @@ class FormatPriceFunction extends \$FormatPriceFunction {
     });
 
     test('positional parameters are rejected', () async {
-      // Test fixture: component with positional parameters (should fail)
       const String hostSource =
           '''
 $a2uiBaseStandIns
@@ -278,7 +257,7 @@ abstract class \$BadComponent extends ComponentImplementation {}
 @A2uiGenComponent('Bad')
 class BadComponent extends \$BadComponent {
   BadComponent();
-  
+
   static Widget build(String label, int count) => throw UnimplementedError();
 }
 ''';
@@ -327,7 +306,6 @@ class BadComponent extends \$BadComponent {
     });
 
     test('duplicate service injection is rejected', () async {
-      // Test fixture: component with duplicate BuildContext (should fail)
       const String hostSource =
           '''
 $a2uiBaseStandIns
@@ -340,7 +318,7 @@ abstract class \$DupServiceComponent extends ComponentImplementation {}
 @A2uiGenComponent('DupService')
 class DupServiceComponent extends \$DupServiceComponent {
   DupServiceComponent();
-  
+
   static Widget build({
     required BuildContext context,
     required BuildContext anotherContext,
@@ -395,7 +373,6 @@ class DupServiceComponent extends \$DupServiceComponent {
     });
 
     test('unsupported service type is rejected', () async {
-      // Test fixture: component with unsupported service type (should fail)
       const String hostSource =
           '''
 $a2uiBaseStandIns
@@ -409,7 +386,7 @@ abstract class \$BadServiceComponent extends ComponentImplementation {}
 @A2uiGenComponent('BadService')
 class BadServiceComponent extends \$BadServiceComponent {
   BadServiceComponent();
-  
+
   static Widget build({
     required UnsupportedService service,
   }) => throw UnimplementedError();
@@ -463,7 +440,6 @@ class BadServiceComponent extends \$BadServiceComponent {
     });
 
     test('writable property uses A2uiWritable<T> type', () async {
-      // Test fixture: component with A2uiWritable<T> property
       const String hostSource =
           '''
 $a2uiBaseStandIns
@@ -489,7 +465,7 @@ abstract class \$WritableComponent extends ComponentImplementation {}
 @A2uiGenComponent('Writable')
 class WritableComponent extends \$WritableComponent {
   WritableComponent();
-  
+
   static Widget build({
     required A2uiWritable<String> query,
     required BuildContext context,
@@ -533,7 +509,6 @@ class WritableComponent extends \$WritableComponent {
 
       final PropsModel model = reader.readProps(writableClass);
 
-      // Find the writable field
       final PropFieldEntry? queryField = model.fields.firstWhereOrNull(
         (f) => f.name == 'query',
       );
@@ -542,7 +517,6 @@ class WritableComponent extends \$WritableComponent {
     });
 
     test('nullable A2uiWritable<T>? means optional binding', () async {
-      // Test fixture: component with nullable A2uiWritable<T>?
       const String hostSource =
           '''
 $a2uiBaseStandIns
@@ -568,7 +542,7 @@ abstract class \$OptionalWritableComponent extends ComponentImplementation {}
 @A2uiGenComponent('OptionalWritable')
 class OptionalWritableComponent extends \$OptionalWritableComponent {
   OptionalWritableComponent();
-  
+
   static Widget build({
     A2uiWritable<String>? optionalQuery,
     required BuildContext context,
@@ -612,7 +586,6 @@ class OptionalWritableComponent extends \$OptionalWritableComponent {
 
       final PropsModel model = reader.readProps(optionalClass);
 
-      // Find the optional writable field
       final PropFieldEntry? queryField = model.fields.firstWhereOrNull(
         (f) => f.name == 'optionalQuery',
       );
@@ -635,7 +608,7 @@ abstract class \$WithContextComponent extends ComponentImplementation {}
 @A2uiGenComponent('WithContext')
 class WithContextComponent extends \$WithContextComponent {
   WithContextComponent();
-  
+
   static Widget build({
     required BuildContext context,
     required String label,
@@ -679,7 +652,6 @@ class WithContextComponent extends \$WithContextComponent {
 
       final PropsModel model = reader.readProps(contextClass);
 
-      // BuildContext should not appear as a field
       final bool hasContextField = model.fields.any((f) => f.name == 'context');
       expect(hasContextField, isFalse);
     });
@@ -698,7 +670,7 @@ abstract class \$WithDataContextFunction extends FunctionImplementation {}
 @A2uiGenFunction('withData')
 class WithDataContextFunction extends \$WithDataContextFunction {
   WithDataContextFunction();
-  
+
   static void call({
     required DataContext dataContext,
     required String message,
@@ -742,7 +714,6 @@ class WithDataContextFunction extends \$WithDataContextFunction {
 
       final FunctionModel model = reader.readFunction(dataContextClass);
 
-      // DataContext should not appear as a field
       final bool hasDataContextField = model.fields.any(
         (f) => f.name == 'dataContext',
       );
@@ -751,7 +722,6 @@ class WithDataContextFunction extends \$WithDataContextFunction {
   });
 }
 
-// Helper extension for firstWhereOrNull
 extension IterableExtension<T> on Iterable<T> {
   T? firstWhereOrNull(bool Function(T element) test) {
     for (final T element in this) {

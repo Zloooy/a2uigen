@@ -45,7 +45,7 @@ void writeTimerTick(DataContext context, String name, int seconds) {
 /// where the live timers live.
 @A2uiGenFunction(
   'startTimer',
-  returnType: A2uiReturnType.void_,
+  returnType: A2uiFunctionReturn.void_(),
   description:
       'Starts a named timer. Each second it writes the remaining seconds to '
       'the data path "/timers/<name>" and their mm:ss clock to '
@@ -105,7 +105,7 @@ class StartTimerFunction extends $StartTimerFunction {
 /// itself; calling this for it is harmless.
 @A2uiGenFunction(
   'stopTimer',
-  returnType: A2uiReturnType.void_,
+  returnType: A2uiFunctionReturn.void_(),
   description:
       'Stops the named timer started by startTimer. The last value stays at '
       '"/timers/<name>". This function has no return value.',
@@ -135,7 +135,7 @@ class StopTimerFunction extends $StopTimerFunction {
 /// {"@path": "/timers/quiz"}}}` re-renders on every tick.
 @A2uiGenFunction(
   'formatTime',
-  returnType: A2uiReturnType.string,
+  returnType: A2uiFunctionReturn.string(),
   description:
       'Formats a whole number of seconds as an mm:ss clock, e.g. 65 gives '
       '"01:05". Pass the seconds a timer ticks into "/timers/<name>" to show '

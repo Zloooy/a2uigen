@@ -65,6 +65,13 @@ class FormatPriceFunction extends $FormatPriceFunction {
 }
 ```
 
+Declare `returnType:` with `A2uiFunctionReturn` when you want an explicit wire
+contract (`.string()`, `.number()`, `.boolean()`, `.array()`, `.any()`,
+`.void_()`, `.validationResult()`, `.object(...)`); omit it to infer from the
+Dart return type. `A2uiFunctionReturn.object(codec: ...)` makes the generator
+encode a typed DTO return value in `execute`; `object()` without a codec accepts
+only a JSON-native `Map<String, Object?>` return.
+
 ### Injected services
 
 Services are injected by declared type, and only when used: `BuildContext` and

@@ -7,13 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:example/surface_renderer.dart';
 import 'package:example/table_catalog.dart';
 
-/// The exact turn path the app runs: the `A2uiRequestProcessor` from
-/// `TurnRunner` reads a payload through `openContinuingStream` against the
-/// renderer's `RendererState`, and a rejected block surfaces as an
-/// [ErrorPart] instead of throwing. Feeding the payloads straight to
-/// `MessageProcessor.processMessages` would not reproduce the failure: the
-/// stream path validates the payload against the catalog's v1.0 common types,
-/// where a data binding is the `@path` key.
 (SurfaceRenderer, A2uiRequestProcessor) _agent() {
   final renderer = SurfaceRenderer();
   addTearDown(renderer.dispose);
@@ -29,8 +22,6 @@ import 'package:example/table_catalog.dart';
   return (renderer, agent);
 }
 
-/// Runs [components] as one `createSurface` payload through the stream and
-/// returns the [ErrorPart] the block drew, or null when it was accepted.
 A2uiError? _runTurn(
   A2uiRequestProcessor agent,
   SurfaceRenderer renderer,
@@ -69,10 +60,6 @@ void main() {
   });
 
   test('a Text bound with the bare "path" key is rejected', () {
-    // The pin for the countdown-timer bug: protocol 1.0 spells a data
-    // binding {"@path": ...}, and the bare "path" object matches none of the
-    // DynamicString oneOf branches. The assembled instructions state the
-    // @path rule; this pins the rejection the old spelling produces.
     final (renderer, agent) = _agent();
     final error = _runTurn(agent, renderer, 'clock', [
       {
@@ -88,9 +75,6 @@ void main() {
   test(
     'the catalog definition carries no hand-written instructions getter',
     () {
-      // §1 moved instructions assembly into the generator: the definition
-      // exposes only the `preamble` annotation argument, so an `instructions`
-      // getter on TableCatalogDefinition must not come back.
       expect(
         () => (tableCatalogDefinition as dynamic).instructions,
         throwsA(isA<NoSuchMethodError>()),
@@ -102,17 +86,12 @@ void main() {
 
   test('the generated catalog assembles instructions from the registered '
       'contracts', () {
-    // The agent-facing text is the generator's assembly, not a hand-written
-    // prompt: read it off the composed catalog (the same
-    // tableCatalogFrom(...) the renderer registers, surfaced via
-    // surface_renderer.dart).
     final String instructions = tableCatalogFrom(
       tableCatalogDefinition,
       a2uiTableCatalogComponents,
       a2uiTableCatalogFunctions,
     ).instructions!;
 
-    // 1. The preamble from the @A2uiGenCatalog annotation leads.
     expect(
       instructions,
       startsWith(
@@ -123,8 +102,6 @@ void main() {
       ),
     );
 
-    // 2. The generator-owned Protocol block: the @path rule stated
-    // explicitly, the old bare {"path": ...} example spelling gone.
     expect(
       instructions,
       contains(
@@ -136,8 +113,6 @@ void main() {
     );
     expect(instructions, isNot(contains('{"path":')));
 
-    // 3. A "Component: ..." block per registered component, in annotation
-    // order, before any "Function: ..." block, in function annotation order.
     final List<String> headers = RegExp(
       r'^(Component|Function): \S+$',
       multiLine: true,
@@ -159,8 +134,6 @@ void main() {
       'Function: formatTime',
     ]);
 
-    // 4. Each block carries the contract lines generated from the props /
-    // args classes.
     expect(
       instructions,
       contains(
@@ -210,9 +183,6 @@ void main() {
   test(
     'the renderer catalog and a fresh composition agree on instructions',
     () {
-      // surface_renderer.dart composes tableCatalog from the same three pieces;
-      // the instructions are deterministic assembly of the registered
-      // contracts.
       final composed = tableCatalogFrom(
         tableCatalogDefinition,
         a2uiTableCatalogComponents,

@@ -77,7 +77,7 @@ class $AlertFunction extends FunctionImplementation {
       'required': <Object?>['text'],
       'unevaluatedProperties': false,
     },
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button\'s onPress. This function has no return value.',
     requiresUserActivation: true,
   );

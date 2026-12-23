@@ -2,6 +2,27 @@
 
 All notable changes to `a2uigen_annotation` are documented here.
 
+## 0.6.0
+
+### Added
+- `A2uiFunctionReturn` sealed return-type descriptor for `@A2uiGenFunction` with
+  variants `.string()`, `.number()`, `.boolean()`, `.array()`, `.any()`,
+  `.void_()`, `.validationResult()`, and `.object({A2uiCodec<Object?>? codec})`.
+- `A2uiFunctionReturn.object(codec: ...)` carries an optional codec for
+  generator-side encoding of typed object return values.
+
+### Changed
+- **Breaking:** `A2uiGenFunction.returnType` changed from `A2uiReturnType?` to
+  `A2uiFunctionReturn?`.
+- **Breaking:** `FunctionSpec.returnType` changed from `A2uiReturnType?` to
+  `A2uiFunctionReturn?`.
+
+### Migration
+- Replace `returnType: A2uiReturnType.string` (and other enum values) with
+  `returnType: A2uiFunctionReturn.string()` (and the matching sealed variant).
+- For typed DTO object returns, use
+  `A2uiFunctionReturn.object(codec: MyCodec())`.
+
 ## 0.5.0
 
 ### Added

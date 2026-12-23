@@ -1,92 +1,3 @@
-/// S2.1 — contract tests for reading codecs out of annotations (D13).
-///
-/// D13 (verbatim): "The generator learns a codec in three ways. Static data
-/// comes from constant evaluation of the annotation argument. `T` comes from the
-/// supertype `A2uiCodec<T>` of that constant. The runtime reference is the source
-/// text of the argument expression, repeated verbatim in the part file, so the
-/// expression must resolve at the top level of the host library. A leaf codec
-/// whose `schema` is not a final field set by a const constructor is a build
-/// error that names the codec class."
-///
-/// The suite drives `PropsReader.readProps` over a real on-disk project resolved
-/// against the REAL `package:a2uigen_annotation` (the harness in
-/// `support/analyzer_harness.dart`), because the codec surface is URI-keyed:
-/// `a2uiCodecChecker` / `a2uiExactCodecChecker` /
-/// `a2uiConstrainedCodecChecker` match the classes `package:a2uigen_annotation`
-/// declares, `_codecKind` recognizes a shipped codec by its declaring
-/// `package:a2uigen_annotation/` URI, and the shipped constants (`string`,
-/// `plainString`, `A2uiRawCodec`, the wrappers) only exist there. A synthetic
-/// stand-in cannot produce a `shippedConstant`/`generatedConstant` classification
-/// at all.
-///
-/// ## What is pinned
-///
-/// * **Reading** — every `CodecRefKind` shape: shipped top-level const, shipped
-///   const named through a PREFIXED import, a shipped wrapper created inline, the
-///   `A2uiExactCodec` wrapper, the `A2uiConstrainedCodec` wrapper, a user leaf
-///   (final `schema` field, and `schema` through the const constructor), and a
-///   const declared in a `.a2ui.g.dart` library. For each: `kind`, `schema`,
-///   `typeArgument` (the `T` of the `A2uiCodec<T>` supertype),
-///   `runtimeExpression` (the argument's verbatim source text), and
-///   `codecClassName`.
-/// * **Threading** — `PropFieldEntry.codec` on scalar and array fields,
-///   `PropsModel.codecs` for the props-class-level `codecs:` list, and both null
-///   / empty when no codec is declared.
-/// * **D13 errors** — each build error's message names the props class, the
-///   field (or the `codecs[i]` location), the offending codec, and the remedy.
-///
-/// ## EXPECTED-RED (implementation gaps these tests expose)
-///
-/// None of the gaps is papered over: the assertions are D13's requirements, not
-/// the current behavior. The list is the historical gap ledger for this step —
-/// each entry says whether the reader still has it, and every entry stays pinned
-/// here either way so the behavior cannot drift back.
-///
-/// 1. CLOSED — `annotation_checkers.dart` pinned the codec checkers to
-///    `package:a2uigen_annotation/src/codec.dart#…`, but only `A2uiCodec` lives
-///    in `src/codec.dart`: `A2uiExactCodec`, `A2uiConstrainedCodec` and
-///    `A2uiRawCodec` are declared in `src/codecs.dart` (plural). A checker
-///    pinned to the wrong file matches nothing, so no wrapper could classify as
-///    `exactWrapper`/`constrainedWrapper` — they fell through to the
-///    `package:a2uigen_annotation/` URI branch and read as `shippedConstant`.
-///    Still pinned here, so the pinning cannot drift back: "the codec class
-///    checkers name the file the real package declares them in" and the two
-///    wrapper kind tests.
-/// 2. CLOSED — `AnnotationReader._readCodecSchema` read the schema with
-///    `DartObject.getField('schema')`, and analyzer's `getField` returns ONLY
-///    instance-field state (`DartObjectImpl.getField` → `state.fields[name]`,
-///    analyzer-14.7.0) — it never invokes a getter. So a shipped codec that
-///    exposes `schema` as a getter (`_PlainStringCodec`, `_StringCodec`, …) and
-///    `A2uiConstrainedCodec` (whose `schema` getter merges `inner.schema` with
-///    `traits`) read as "could not be read as a const map". Pinned by the
-///    shipped-const and constrained-wrapper groups.
-/// 3. CLOSED — `AnnotationReader._codecKind` used to recognize a generated codec
-///    only through `constant.variable.library.uri`, and `DartObject.variable` is
-///    NULL for a constant reached through an annotation field
-///    (`DartObject.getField`): it is populated only for a constant folded
-///    straight off a variable's own initializer, so a `.a2ui.g.dart` const read
-///    as `userLeaf`. The reader now also keys on the declaring CODEC CLASS's
-///    library URI and falls back to the variable recovered from the argument
-///    expression (`_variableOfExpression`). Pinned by the generated-constant
-///    group.
-/// 4. CLOSED — a codec argument whose constant cannot be folded (a non-const
-///    `final`, a call) reaches `_readCodecArg` as `null` and is reported "not a
-///    const value", which is the right message for one. An INDEX expression is a
-///    different case: `codecList[0]` does fold to a constant, and the
-///    top-level-shape check runs on the expression BEFORE any fold, so it must
-///    report "not a top-level codec reference" — the argument cannot be repeated
-///    verbatim in the part file whatever its constant is. Pinned by the
-///    `codecList[0]` error test.
-///
-/// ## Deliberately unpinned
-///
-/// `AnnotationReader._checkLeafSchemaFinalField` also reports "`schema` is not
-/// final" and "no const constructor". Neither is reachable through a codec
-/// constant the annotation can fold: a class with a const constructor cannot
-/// declare a non-final instance field, and the runtime class of a folded const
-/// instance always owns a const constructor (a `const` of a type without one is
-/// an analyzer error, so the fixture cannot be written). The getter-only leaf
-/// shape (pinned here) is the reachable spelling of D13's leaf rule.
 library;
 
 import 'dart:io' as io;
@@ -106,21 +17,8 @@ import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'support/analyzer_harness.dart';
 
-// -----------------------------------------------------------------------------
-// The fixture sources (real-package resolution)
-// -----------------------------------------------------------------------------
-
-/// The `common_types.json#/$defs/<name>` address prefix (raw string: the `$` is
-/// literal).
 const String kDefs = r'common_types.json#/$defs/';
 
-/// The user codec classes and the top-level constants the read fixtures name.
-///
-/// Every leaf shape D13 describes is here: `schema` as a final field with a
-/// const initializer (`ColorCodec`), and `schema` arriving through a const
-/// constructor parameter (`SpanCodec`). The negative fixtures (not-a-codec,
-/// getter-only `schema`, non-const value, a const LIST a verbatim reference
-/// cannot spell) ride along so the error group reads one file.
 const String kHostCodecsSource = r'''
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
@@ -198,13 +96,6 @@ A2uiCodec<String> makeCodec() => ColorCodec();
 const List<A2uiCodec<Object?>> codecList = <A2uiCodec<Object?>>[colorCodec];
 ''';
 
-/// The generated-codec library: its file name ends in `.a2ui.g.dart`, which is
-/// what `CodecRefKind.generatedConstant` keys on (the codec *variable*'s library
-/// URI). Declared as a standalone library rather than a `part` because verified
-/// against analyzer 14.7.0: a top-level variable declared in a part reports its
-/// `library.uri` as the part-OF host's URI, so a part-declared const could never
-/// end in `.a2ui.g.dart`. A standalone generated library is the shape the check
-/// can actually match.
 const String kGeneratedCodecsSource = r'''
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
@@ -228,13 +119,6 @@ final class GeneratedSpanCodec extends A2uiCodec<List<int>> {
 const A2uiCodec<List<int>> generatedSpanCodec = GeneratedSpanCodec();
 ''';
 
-/// The props classes the POSITIVE reads ride: one per codec shape, so a failure
-/// names exactly one shape.
-///
-/// The props classes are read through the nested route (`PropsReader.readProps`
-/// on a class with no `@A2uiGenComponent`): no `build` method and no `$`-base
-/// mixin is needed, only the primary constructor's named parameters. The source
-/// is a RAW string so the `$`-free fixture text lands verbatim.
 const String kCodecReadSource = r'''
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 import 'package:a2uigen_annotation/a2uigen_annotation.dart' as shipped;
@@ -332,8 +216,6 @@ abstract class NoCodecProps({
 }) {}
 ''';
 
-/// The props classes the D13 ERROR fixtures ride, one class per error so each
-/// read throws exactly one message.
 const String kCodecErrorSource = r'''
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 import 'package:my_app/host_codecs.dart';
@@ -383,17 +265,9 @@ abstract class CodecsBadElementProps({
 }) {}
 ''';
 
-// -----------------------------------------------------------------------------
-// Helpers
-// -----------------------------------------------------------------------------
-
-/// Reads [propsClass] as a props model (the nested route: no
-/// `@A2uiGenComponent`, so the component-side checks are skipped and the class's
-/// own `@A2uiGenProps(codecs:)` list is read).
 PropsModel readPropsModel(InterfaceElement propsClass) =>
     PropsReader().readProps(propsClass);
 
-/// The props class named [className] in [library], failing the test when absent.
 InterfaceElement propsClassNamed(LibraryElement library, String className) {
   final InterfaceElement? klass = library.getClass(className);
   expect(
@@ -404,7 +278,6 @@ InterfaceElement propsClassNamed(LibraryElement library, String className) {
   return klass!;
 }
 
-/// The field named [name] of [model], failing the test when absent.
 PropFieldEntry fieldNamed(PropsModel model, String name) {
   final PropFieldEntry? entry = model.fields
       .where((PropFieldEntry f) => f.name == name)
@@ -413,9 +286,6 @@ PropFieldEntry fieldNamed(PropsModel model, String name) {
   return entry!;
 }
 
-/// [library] and every library reachable from it through imports and exports,
-/// breadth-first (the same walk `AnnotationReader.visibleLibraries` performs,
-/// inlined so this file does not import `annotation_reader.dart`).
 Iterable<LibraryElement> _visibleLibraries(LibraryElement library) {
   final Set<LibraryElement> seen = <LibraryElement>{library};
   final List<LibraryElement> queue = <LibraryElement>[library];
@@ -437,8 +307,6 @@ Iterable<LibraryElement> _visibleLibraries(LibraryElement library) {
   return result;
 }
 
-/// The class named [name] in ANY library visible from [library] — the route to
-/// the REAL `package:a2uigen_annotation` declarations the checkers must match.
 InterfaceElement? declaredInAnyVisibleLibrary(
   LibraryElement library,
   String name,
@@ -450,9 +318,6 @@ InterfaceElement? declaredInAnyVisibleLibrary(
   return null;
 }
 
-/// Asserts [body] throws an [InvalidGenerationSourceError] whose message names
-/// the props class, the field/location, and every fragment in [fragments] —
-/// D13's required message shape (class, field, remedy).
 void expectCodecError(
   void Function() body, {
   required String className,
@@ -516,10 +381,6 @@ void main() {
     );
   });
 
-  // =========================================================================
-  // 0. The checkers the classifier keys on match the real declarations.
-  // =========================================================================
-
   group('the codec class checkers hit the real package declarations', () {
     test('A2uiCodec matches the shipped base class', () async {
       final InterfaceElement? codec = declaredInAnyVisibleLibrary(
@@ -543,11 +404,6 @@ void main() {
     test(
       'the wrapper checkers name the file the real package declares them in',
       () {
-        // A2uiExactCodec / A2uiConstrainedCodec / A2uiRawCodec live in
-        // `package:a2uigen_annotation/src/codecs.dart` (plural); only A2uiCodec
-        // lives in `src/codec.dart`. A checker pinned to the wrong file matches
-        // nothing, so no wrapper can ever classify as exactWrapper or
-        // constrainedWrapper.
         final InterfaceElement? exact = declaredInAnyVisibleLibrary(
           readLib,
           'A2uiExactCodec',
@@ -590,10 +446,6 @@ void main() {
     );
   });
 
-  // =========================================================================
-  // 1. Shipped codecs.
-  // =========================================================================
-
   group('reading a shipped constant codec', () {
     test('the kind, T, runtime reference and class name of plainString', () {
       final PropsModel model = readPropsModel(
@@ -602,8 +454,7 @@ void main() {
       final CodecRef? codec = fieldNamed(model, 'title').codec;
       expect(codec, isNotNull, reason: 'codec: plainString must read');
       expect(codec!.kind, CodecRefKind.shippedConstant);
-      // The constant's RUNTIME type is the concrete implementation class, which
-      // is private to the package; the diagnostics name that class.
+
       expect(codec.codecClassName, '_PlainStringCodec');
       expect(codec.typeArgument, 'String');
       expect(
@@ -627,41 +478,42 @@ void main() {
       );
     });
 
-    test('a shipped const named through a prefixed import keeps its source text', () {
-      // `codec: shipped.string` — the expression text must be repeated verbatim
-      // (it is what lands in the part file), and T comes from A2uiCodec<String>.
-      final PropsModel model = readPropsModel(
-        propsClassNamed(readLib, 'PrefixedShippedProps'),
-      );
-      final CodecRef? codec = fieldNamed(model, 'title').codec;
-      expect(codec, isNotNull);
-      expect(codec!.kind, CodecRefKind.shippedConstant);
-      expect(codec.codecClassName, '_StringCodec');
-      expect(codec.runtimeExpression, 'shipped.string');
-      expect(codec.typeArgument, 'String');
-      expect(codec.schema, <String, Object?>{
-        'oneOf': <Object?>[
-          <String, Object?>{'type': 'string'},
-          <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              '@path': <String, Object?>{'type': 'string'},
+    test(
+      'a shipped const named through a prefixed import keeps its source text',
+      () {
+        final PropsModel model = readPropsModel(
+          propsClassNamed(readLib, 'PrefixedShippedProps'),
+        );
+        final CodecRef? codec = fieldNamed(model, 'title').codec;
+        expect(codec, isNotNull);
+        expect(codec!.kind, CodecRefKind.shippedConstant);
+        expect(codec.codecClassName, '_StringCodec');
+        expect(codec.runtimeExpression, 'shipped.string');
+        expect(codec.typeArgument, 'String');
+        expect(codec.schema, <String, Object?>{
+          'oneOf': <Object?>[
+            <String, Object?>{'type': 'string'},
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                '@path': <String, Object?>{'type': 'string'},
+              },
+              'required': <Object?>['@path'],
+              'commonTypesRef': '${kDefs}DataBinding',
             },
-            'required': <Object?>['@path'],
-            'commonTypesRef': '${kDefs}DataBinding',
-          },
-          <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              '@call': <String, Object?>{'type': 'string'},
+            <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                '@call': <String, Object?>{'type': 'string'},
+              },
+              'required': <Object?>['@call'],
+              'commonTypesRef': '${kDefs}FunctionCall',
             },
-            'required': <Object?>['@call'],
-            'commonTypesRef': '${kDefs}FunctionCall',
-          },
-        ],
-        'commonTypesRef': '${kDefs}DynamicString',
-      }, reason: 'the complete static schema of the shipped `string` codec');
-    });
+          ],
+          'commonTypesRef': '${kDefs}DynamicString',
+        }, reason: 'the complete static schema of the shipped `string` codec');
+      },
+    );
 
     test('a shipped wrapper created inline reads its own const schema', () {
       final PropsModel model = readPropsModel(
@@ -680,10 +532,6 @@ void main() {
       expect(codec.schema, <String, Object?>{'type': 'object'});
     });
   });
-
-  // =========================================================================
-  // 2. User leaf codecs.
-  // =========================================================================
 
   group('reading a user leaf codec', () {
     test('a top-level const leaf with a final schema field', () {
@@ -724,10 +572,6 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 3. Generated constants.
-  // =========================================================================
-
   group('reading a generated codec constant', () {
     test('a const declared in a .a2ui.g.dart library is generatedConstant', () {
       final PropsModel model = readPropsModel(
@@ -754,10 +598,6 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 4. Wrappers.
-  // =========================================================================
-
   group('reading the A2uiExactCodec wrapper', () {
     test(
       'its schema is used verbatim and its runtime reference is verbatim',
@@ -782,11 +622,6 @@ void main() {
     );
 
     test('the constant\'s own A2uiCodec<T> supertype supplies T', () {
-      // D13: "`T` comes from the supertype `A2uiCodec<T>` of that constant."
-      // `A2uiExactCodec<T>`'s `T` is NOT inferred from `inner` at a const
-      // creation, so the bare spelling's constant is `A2uiExactCodec<Object?>`
-      // and the explicit spelling's is `A2uiExactCodec<String>`: the reader
-      // reports the supertype argument of each, verbatim.
       final CodecRef bare = fieldNamed(
         readPropsModel(propsClassNamed(readLib, 'ExactWrapperProps')),
         'title',
@@ -847,11 +682,7 @@ void main() {
       );
       final CodecRef? codec = fieldNamed(model, 'title').codec;
       expect(codec, isNotNull);
-      // D12/D13: the constrained wrapper owns
-      // `<...inner.schema, ...traits>` (shallow at the top level). Neither half
-      // is instance-field state: `plainString`'s `_PlainStringCodec` exposes
-      // `schema` as a getter and so does the wrapper, so a `getField`-only read
-      // finds nothing (see gap 2 in the library doc comment).
+
       expect(codec!.schema, <String, Object?>{
         'type': 'string',
         'description': 'Constrained',
@@ -873,17 +704,13 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 5. Threading: fields, the props-class list, absence.
-  // =========================================================================
-
   group('codecs are threaded onto the model', () {
     test('every wrapper/leaf shape lands on its own field entry', () {
       final PropsModel model = readPropsModel(
         propsClassNamed(readLib, 'CodecOnListFieldProps'),
       );
       final PropFieldEntry items = fieldNamed(model, 'items');
-      // The array field still classifies by Dart type; the codec rides the entry.
+
       expect(items.kind, PropFieldKind.stringList);
       expect(items.codec, isNotNull);
       expect(items.codec?.kind, CodecRefKind.userLeaf);
@@ -907,7 +734,7 @@ void main() {
         "A2uiRawCodec(<String, Object?>{'type': 'integer'})",
       );
       expect(model.codecs[1].schema, <String, Object?>{'type': 'integer'});
-      // A class-level registration is not a field-level codec.
+
       expect(fieldNamed(model, 'title').codec, isNull);
     });
 
@@ -919,10 +746,6 @@ void main() {
       expect(model.codecs, isEmpty);
     });
   });
-
-  // =========================================================================
-  // 6. D13 build errors.
-  // =========================================================================
 
   group('D13 errors name the class, the field, and the remedy', () {
     test('a codec argument that is not const-evaluable (a call)', () {
@@ -967,11 +790,6 @@ void main() {
     });
 
     test('a codec expression that is not a top-level reference', () {
-      // `codecList[0]` cannot be repeated verbatim in the part file as a
-      // top-level codec reference — that is what D13's top-level rule is for.
-      // The constant DOES fold (it is a const list), so the shape check must
-      // fire on the expression and report the top-level message, not "not a
-      // const value" (see gap 4 in the library doc comment).
       expectCodecError(
         () => readPropsModel(propsClassNamed(errorLib, 'IndexExpressionProps')),
         className: 'IndexExpressionProps',

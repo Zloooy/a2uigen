@@ -1,25 +1,3 @@
-/// Golden gate — the catalog JSON document the example catalog exports
-/// (S0.2 baseline).
-///
-/// `generateCatalogJson` over the example package (the real `example/` project,
-/// resolved through its own `.dart_tool/package_config.json`) is run for the
-/// example's one `@A2uiGenCatalog` definition — `TableCatalogDefinition` in
-/// `example/lib/table_catalog.dart` — into a temp directory, and the document
-/// it writes is compared byte-for-byte with
-/// `test/goldens/catalogs/table_catalog.json`.
-///
-/// The golden pins the WHOLE exported document: the catalog id, the assembled
-/// agent instructions, every component and function schema, the `$defs`
-/// (`Weight` and the call-whitelist defs), and the exact pretty-printed
-/// encoding (`JsonEncoder.withIndent('  ')` plus a trailing newline). No key is
-/// sorted or otherwise normalised before the comparison, so a change in
-/// emission ORDER is as visible as a change in content — which is the point of
-/// a baseline golden.
-///
-/// ## Rewriting
-///
-/// `A2UIGEN_UPDATE_GOLDENS=1 dart test test/catalog_json_golden_test.dart`
-/// re-captures the document from the current exporter.
 library;
 
 import 'dart:convert';
@@ -32,25 +10,17 @@ import 'package:path/path.dart' as p;
 
 import 'support/golden_files.dart';
 
-/// The example package directory, relative to the a2uigen package root (the
-/// `dart test` cwd).
 const String kExampleProject = 'example';
 
-/// The golden (relative to `test/goldens/`) holding the exported document.
 const String kCatalogGolden = 'catalogs/table_catalog.json';
 
-/// The example catalog's `@A2uiGenCatalog(id:)` value.
 const String kTableCatalogId =
     'https://example.com/catalogs/table/v1/catalog.json';
 
-/// The example catalog's definition class.
 const String kTableCatalogDefinition = 'TableCatalogDefinition';
 
-/// The document names the exporter gives it: the definition class name in
-/// snake_case.
 const String kTableCatalogFileName = 'table_catalog_definition.json';
 
-/// The component names the example catalog registers, in registration order.
 const List<String> kTableCatalogComponents = <String>[
   'Table',
   'Button',
@@ -63,7 +33,6 @@ const List<String> kTableCatalogComponents = <String>[
   'DurationPicker',
 ];
 
-/// The function names the example catalog registers, in registration order.
 const List<String> kTableCatalogFunctions = <String>[
   'alert',
   'setData',
@@ -121,9 +90,6 @@ void main() {
     });
 
     test('the exported document is a canonical a2ui_core catalog', () {
-      // The golden's content gate: the SDK itself must accept the pinned
-      // document as the v1.0 catalog it claims to be, and the registries must
-      // hold the example's components and functions.
       final Map<String, Object?> document =
           jsonDecode(produced)! as Map<String, Object?>;
       final core.CatalogApi parsed = core.CatalogApi.fromJson(
@@ -154,12 +120,8 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 10)));
 
     test('the golden holds the exporter\'s own pretty-printed encoding', () {
-      // Pins the golden's SHAPE, not just its content: it must be the exact
-      // two-space pretty-print of the decoded document plus one trailing
-      // newline — the encoding `generateCatalogJson` writes with `pretty:
-      // true`. A golden that was re-saved by another tool fails here.
       final String? golden = readGolden(kCatalogGolden);
-      if (golden == null) return; // the check above names the capture command.
+      if (golden == null) return;
       final Object? decoded = jsonDecode(golden);
       final String reEncoded =
           '${const JsonEncoder.withIndent('  ').convert(decoded)}\n';

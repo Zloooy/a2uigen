@@ -1,62 +1,3 @@
-/// Contract tests for the annotation surface and `PropsReader`.
-///
-/// The reader anchors on the `@A2uiGenComponent`-annotated class: it locates the
-/// static `build` method, validates the signature and the `$<Pascal>Component`
-/// superclass convention, and reads the props class off the parameter type
-/// (no `Props`-suffix arithmetic). A nested `@A2uiGenProps()` class read alone
-/// skips the component-side checks. Validation failures throw
-/// `InvalidGenerationSourceError` naming the offending class/field/type.
-///
-/// ## Section 2 — ONE annotation, nested const carriers (hard switch)
-///
-/// A property's ROLE is a nested const carrier on its `@A2uiGenProp`, not a
-/// second annotation: `action: A2uiAction(...)`, `call: A2uiCall(...)`,
-/// `writable: A2uiWritable()`, `child: A2uiChild()`,
-/// `children: A2uiChildList(minItems:)`. The carriers are **not** annotations
-/// and carry no `A2uiGen` prefix. What stays flat on `@A2uiGenProp` after D20 is
-/// `required` and the Dart-only `validate` switch. The scalar metadata keys D20
-/// removed (`description`, `defaultValue`, `minimum`, `minItems`, `format`,
-/// `type`) have new homes per D18: the property's `description` is its **doc
-/// comment** and its folded default is the constructor parameter's **Dart default
-/// clause** — neither is an annotation argument any more, and the reader ignores
-/// the removed keys it can still see on an older stand-in.
-/// `oneOf`/`anyOf` are rejected on a prop — `oneOf` belongs inside the carrier
-/// whose branch it constrains; `anyOf` is gone outright (D20 also removed
-/// `A2uiGenProps.anyOf`, so no class-level route replaces it). The old
-/// markers (`@A2uiGenAction` / `@A2uiGenWritable` / `@A2uiGenChild` /
-/// `@A2uiGenChildList`) and the old flat `calls:`/`contract:`/`bindable:` keys
-/// are not supported in parallel: each fails the build with a message that
-/// spells the new form. [kCarrierAnnotationStandIns] is the canonical-URI
-/// mirror of that published surface; the fixture hosts below all ride it.
-///
-/// Field kinds map from Dart type + carrier: scalars, `List<String>`,
-/// structurally recognized enum classes (no `@A2uiEnum` any more),
-/// child/childList/action refs recognized by name, and nested
-/// `@A2uiGenProps()` classes; anything else fails the build.
-///
-/// ## Section 3 — an omitted `allowedChildren` is a leaf
-///
-/// `allowedChildren` no longer means "any child" by silence. With no `child` /
-/// `children` prop: an **omitted** argument reads as a LEAF (`build` arity 3),
-/// `allowedChildren: []` reads as a leaf as before, and a **non-empty** list
-/// names the allowed components while the builder still takes `buildChild` (the
-/// slot exists on the renderer side only). With a child prop: an omitted
-/// argument leaves *which* components may be nested unconstrained (the prop
-/// decides the slot count), a list intersects with the slot, and `[]` is an
-/// error — a slot and "no children" contradict. Omission and an explicit `null`
-/// are indistinguishable on the annotation, so "any child without a child prop"
-/// needs the explicit `@A2uiGenComponent(allowAnyChild: true)` opt-in, which
-/// conflicts with a spelled `allowedChildren:` and with a child prop alike.
-/// `PropValidator.validateBuilderSignature`'s leaf message distinguishes the
-/// omitted argument from a declared empty list. The pins live in the
-/// "section 3 — omitted allowedChildren is a leaf" group; the fixtures are
-/// [_kAllowedChildrenMatrix] and the `allowAnyChild`-aware annotation surface is
-/// [kAllowAnyChildComponentStandIn], resolved through
-/// [resolveAllowAnyChildPropsHost] / [resolveAllowAnyChildAstFoldPropsHost].
-///
-/// The SDK stand-ins and annotation classes are declared inside the synthetic
-/// source strings — the reader matches them by name — except the refs and
-/// `$`-bases, which must ride the trusted `package:a2ui_core` URI.
 library;
 
 import 'package:a2uigen/src/props_model.dart';
@@ -71,8 +12,6 @@ import 'package:source_gen/source_gen.dart';
 
 import 'synthetic_library.dart';
 
-/// The `a2ui_core` enums the function fixtures spell on the annotation,
-/// declared in the synthetic library with the published member order.
 const String _kCoreEnums = '''
 /// The `a2ui_core` return-type enum stand-in (`catalog.dart:78`), declared in
 /// the synthetic library with the *published member order* — the reader reads
@@ -102,14 +41,10 @@ enum AllowedCallers {
 }
 ''';
 
-/// The SDK stand-ins the `build`/`call` signatures mention, declared in the
-/// test source string. The refs and `$`-bases ride the trusted
-/// `package:a2ui_core` URI instead: under the canonical-URI harness a
-/// host-declared same-named ref is a resolved impostor the classifier
-/// rejects (`prop_classifier.dart`'s `_libraryIsTrusted`).
 const String _kSdkStandIns =
     '''
 import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 class BuildContext {}
 
@@ -131,8 +66,6 @@ class DataContext {}
 $a2uiBaseStandIns
 ''';
 
-/// The trusted-URI companion to [_kSdkStandIns]: the refs and the
-/// `NodeAction` typedef the `_libraryIsTrusted` gate requires.
 const String kA2uiCoreNodeActionStandIn =
     '''
 $kA2uiCoreRefStandIns
@@ -142,27 +75,6 @@ $kA2uiCoreRefStandIns
 typedef NodeAction = void Function([Object? options]);
 ''';
 
-// ---------------------------------------------------------------------------
-// THE SECTION 2 SURFACE (hard switch): the canonical-URI mirror these fixtures
-// ride.
-//
-// One `@A2uiGenProp` per property; its ROLE is a nested const carrier. The old
-// role MARKERS and the old flat keys are kept in the stand-in file only so the
-// migration diagnostics are reachable at all — a key the host cannot spell
-// produces an analyzer error the reader never sees, not a generator message.
-// Every fixture in this file is written against [kCarrierAnnotationStandIns].
-// ---------------------------------------------------------------------------
-
-/// The five role carriers — `const` classes, **not** annotations, and therefore
-/// named without the `A2uiGen` prefix the annotations keep. At most one per
-/// `@A2uiGenProp`.
-///
-/// * `A2uiAction` carries the action axis: `contract:` (`ActionContract`) and
-///   `oneOf:` (the branch list the Action schema may use).
-/// * `A2uiCall` carries the `@call` whitelist: `calls:`, `contract:`
-///   (`CallContract`), and its own `oneOf:`.
-/// * `A2uiWritable` / `A2uiChild` carry no data; `A2uiChildList` carries
-///   `minItems:`.
 const String kCarrierStandIn = '''
 /// The action-role carrier: `@A2uiGenProp(action: A2uiAction(...))`.
 class A2uiAction {
@@ -206,11 +118,6 @@ class A2uiChildList {
 }
 ''';
 
-/// The four REMOVED role markers. They are no longer recognized markers; their
-/// only job here is to stay *visible* to the reader so the build can name the
-/// equivalent `@A2uiGenProp(...)` carrier form instead of an unhelpful "does not
-/// resolve". [resolveMarkersGonePropsHost] pins the other layout, where the
-/// classes are deleted outright.
 const String kRemovedMarkerTombstoneStandIn = '''
 class A2uiGenWritable {
   const A2uiGenWritable();
@@ -230,27 +137,6 @@ class A2uiGenAction {
 }
 ''';
 
-// == SECTION 2 CARRIER HARNESS (insertion anchor) =================================
-
-/// The canonical-URI mirror of the published 0.4.0 surface: the flat keys that
-/// stay on `@A2uiGenProp` (`required`, `validate`), the five carrier keys, the
-/// args-class marker with no data of its own, and the keys that are still
-/// *spellable* on `@A2uiGenProp` only so the reader can reject them
-/// (`oneOf`/`anyOf` on a field, `bindable`, the old flat `calls:`/`contract:`),
-/// plus the removed markers as tombstones.
-///
-/// D20 removed the flat scalar metadata (`description`, `defaultValue`,
-/// `minimum`, `minItems`, `format`, `type`) — no fixture spells them any more:
-/// a description is the parameter's doc comment and a default its Dart default
-/// clause (D18), and `minItems` survives only on the `A2uiChildList` carrier.
-/// `anyOf` is gone from BOTH positions (the field key and the `@A2uiGenProps`
-/// class marker), so it stays listed here only as the field-level rejection the
-/// migration message pins.
-///
-/// Shapes mirror `package:a2uigen_annotation/lib/src/annotations.dart` (the
-/// `A2uiGenRef` carrier type), and like [kCanonicalAnnotationStandIns] this file
-/// declares the two `a2ui_core` enums, so a host that re-declares them in
-/// [_kCoreEnums] shadows the import exactly as the current fixtures do.
 const String kCarrierAnnotationStandIns =
     '''
 $a2uiActionContractStandIn
@@ -473,15 +359,6 @@ enum AllowedCallers {
 }
 ''';
 
-/// The barrel for [kCarrierAnnotationStandIns]: the surviving annotations, the
-/// five carriers, both contracts, the spec carriers — and the four removed
-/// markers, whose presence is what makes the migration diagnostic
-/// reachable. Same re-export convention as [kCanonicalAnnotationBarrel]: the two
-/// `a2ui_core` enums are declared by the canonical file and listed here, and a
-/// host that re-declares them in [_kCoreEnums] shadows the import (which is what
-/// every existing fixture does). `A2uiGenScalar`/`A2uiGenFormat` are gone (D20):
-/// a barrel that exports a name the canonical file no longer declares is an
-/// analyzer error every host would inherit.
 const String kCarrierAnnotationBarrel = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
@@ -517,9 +394,6 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-/// The barrel for [resolveMarkersGonePropsHost]: [kCarrierAnnotationBarrel] with
-/// the four removed markers unexported, mirroring the published package after it
-/// stops declaring them.
 const String kCarrierAnnotationBarrelWithoutMarkers = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
@@ -551,35 +425,13 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-/// [kCarrierAnnotationStandIns] with the `A2uiGenProp` constructor made
-/// **non-`const`** — the trigger for `annotation_reader.dart`'s declaration-AST
-/// fallback (the same trick `kCanonicalAnnotationStandInsUnresolvablePropConst`
-/// plays on the old surface). It is the harder carrier route too: the fallback
-/// has to fold a **nested const object** off the AST, not a flat key.
-///
-/// The replacement is pinned to `A2uiGenProp`'s own constructor (the removed
-/// marker tombstones above declare `const A2uiGen...` constructors too).
-/// `A2uiGenComponent` and
-/// `A2uiGenProps` stay const-foldable, exactly as the shared AST route leaves
-/// them: the reader still has to LOCATE the annotated class, and only the
-/// `@A2uiGenProp` arguments are supposed to be unreachable by constant
-/// evaluation.
 final String kCarrierAnnotationStandInsAstFold = kCarrierAnnotationStandIns
     .replaceFirst('  const A2uiGenProp({', '  A2uiGenProp({')
     .replaceAll('const A2uiGenProp.', 'A2uiGenProp.');
 
-/// [kCarrierAnnotationStandIns] with the removed-marker block stripped — the
-/// canonical file for [resolveMarkersGonePropsHost].
 final String kCarrierAnnotationStandInsMarkersGone = kCarrierAnnotationStandIns
     .replaceAll(kRemovedMarkerTombstoneStandIn, '');
 
-/// Resolves a **carrier-route** host: the section-2 canonical stand-ins
-/// ([kCarrierAnnotationStandIns]) plus the trusted core refs, the `NodeAction`
-/// typedef, and the `$`-bases.
-///
-/// [annotationSrc] swaps the canonical annotation file — the AST-fallback route
-/// passes [kCarrierAnnotationStandInsAstFold]; every other caller takes the
-/// default.
 Future<LibraryElement> resolveCarrierPropsHost(
   String hostSource, {
   required String hostUri,
@@ -612,10 +464,6 @@ Future<LibraryElement> resolveCarrierPropsHost(
   );
 }
 
-/// The carrier-route variant of [resolvePropsHostWithCoreMetadataSrc]: the SDK
-/// ref shells are declared in `package:a2ui_core/src/core/metadata.dart` and
-/// re-exported through the barrel (the honest SDK layout) while the annotation
-/// surface is the section-2 one.
 Future<LibraryElement> resolveCarrierPropsHostWithCoreMetadataSrc(
   String hostSource, {
   required String hostUri,
@@ -648,11 +496,6 @@ Future<LibraryElement> resolveCarrierPropsHostWithCoreMetadataSrc(
   );
 }
 
-/// Resolves an **AST-route carrier** host: [kCarrierAnnotationStandInsAstFold]
-/// makes every `@A2uiGenProp(...)` application unfoldable, so the reader has to
-/// reach the carriers through the declaration-AST fallback. The file set is
-/// [resolveCarrierPropsHost]'s with only the canonical annotation file swapped —
-/// the same trick the shared `resolveAstFoldPropsHost` plays on the old surface.
 Future<LibraryElement> resolveCarrierAstFoldPropsHost(
   String hostSource, {
   required String hostUri,
@@ -664,14 +507,6 @@ Future<LibraryElement> resolveCarrierAstFoldPropsHost(
   );
 }
 
-/// The section-3 `A2uiGenComponent` stand-in: [kCarrierAnnotationStandIns]'s
-/// `A2uiGenComponent` **plus** the `allowAnyChild` key.
-///
-/// The shared stand-ins deliberately do NOT declare the key — a fixture that
-/// spells it against them is an analyzer error the reader never sees, not a read
-/// it can act on — so the section-3 pins resolve through a file set that swaps
-/// this block in (see [resolveAllowAnyChildPropsHost]). One extra `final bool`
-/// and one extra constructor parameter, everything else identical.
 const String kAllowAnyChildComponentStandIn = '''
 class A2uiGenComponent {
   final String name;
@@ -691,10 +526,6 @@ class A2uiGenComponent {
 }
 ''';
 
-/// [kAllowAnyChildComponentStandIn] with the constructor made **non-`const`** —
-/// the AST-fold trigger `kCanonicalAnnotationStandInsUnresolvableConsts` uses, so
-/// `computeConstantValue()` yields null while the annotation element still
-/// resolves and the URL checker still matches.
 const String kAllowAnyChildComponentStandInNonConst = '''
 class A2uiGenComponent {
   final String name;
@@ -716,10 +547,6 @@ class A2uiGenComponent {
 }
 ''';
 
-/// [kCarrierAnnotationStandIns] with its `A2uiGenComponent` block replaced by
-/// [replacement] — the block boundary is the `class A2uiGenComponent {` line
-/// through the `class A2uiGenFunction {` line, so the swap cannot silently miss
-/// and leave two declarations of the class behind.
 String carrierStandInsWithComponent(String replacement) {
   final int start = kCarrierAnnotationStandIns.indexOf(
     'class A2uiGenComponent {',
@@ -736,8 +563,6 @@ String carrierStandInsWithComponent(String replacement) {
       '${kCarrierAnnotationStandIns.substring(end)}';
 }
 
-/// Resolves a host whose canonical file declares the section-3 annotation shape:
-/// [kCarrierAnnotationStandIns] with `allowAnyChild` on `A2uiGenComponent`.
 Future<LibraryElement> resolveAllowAnyChildPropsHost(
   String hostSource, {
   required String hostUri,
@@ -749,9 +574,6 @@ Future<LibraryElement> resolveAllowAnyChildPropsHost(
   );
 }
 
-/// The AST-route twin of [resolveAllowAnyChildPropsHost]: `allowAnyChild` is
-/// readable only through the declaration-AST fallback, which is what
-/// `annotation_reader.dart`'s `componentAnnotationArguments` route must thread.
 Future<LibraryElement> resolveAllowAnyChildAstFoldPropsHost(
   String hostSource, {
   required String hostUri,
@@ -765,11 +587,6 @@ Future<LibraryElement> resolveAllowAnyChildAstFoldPropsHost(
   );
 }
 
-/// Resolves a host whose canonical file declares **no** marker classes at all:
-/// the layout after the published package deletes them. A fixture that still
-/// spells `@A2uiGenWritable()` reaches the reader as an *unresolved* annotation —
-/// and the build must still fail with the same migration guidance, not the
-/// generic "does not resolve" text.
 Future<LibraryElement> resolveMarkersGonePropsHost(
   String hostSource, {
   required String hostUri,
@@ -799,8 +616,6 @@ Future<LibraryElement> resolveMarkersGonePropsHost(
   );
 }
 
-/// Resolves a props-reader host beside the section-2 canonical-URI stand-ins, the
-/// trusted core file, and the barrel import.
 Future<LibraryElement> resolvePropsHost(
   String hostSource, {
   required String hostUri,
@@ -813,10 +628,6 @@ Future<LibraryElement> resolvePropsHost(
   );
 }
 
-/// Resolves a **contract-route** host: the section-2 stand-ins, whose carriers
-/// hold the `@call` whitelist (`A2uiCall(calls:, contract:, oneOf:)`) and the
-/// action axis (`A2uiAction(contract:, oneOf:)`) — plus the trusted core refs,
-/// the `NodeAction` typedef, and the `$`-bases.
 Future<LibraryElement> resolveContractPropsHost(
   String hostSource, {
   required String hostUri,
@@ -829,8 +640,6 @@ Future<LibraryElement> resolveContractPropsHost(
   );
 }
 
-/// The generated `$`-base stand-ins the contract fixtures' annotated classes
-/// `extend` (the `$<Pascal>Component` / `$<Pascal>Function` convention).
 const String _kContractBases = '''
 abstract class \$WhitelistOkComponent extends ComponentImplementation {}
 abstract class \$WhitelistNoContractComponent extends ComponentImplementation {}
@@ -848,44 +657,6 @@ abstract class \$ActionOnScalarComponent extends ComponentImplementation {}
 abstract class \$WhitelistCallOneOfComponent extends ComponentImplementation {}
 ''';
 
-/// The `@call` whitelist / action-contract validation fixtures.
-///
-/// Each props class breaks exactly ONE rule, so a build error names the class
-/// whose fixture broke it. Every one of them is read through its annotated
-/// COMPONENT (the `readContract` helper below): a props class read alone skips
-/// the component-side checks, and these fixtures are about the whole prop route.
-///
-/// * `WhitelistOkProps.command` — `call: A2uiCall(calls:, contract: callOnly)`:
-///   the valid baseline (`returnsNormally`).
-/// * `WhitelistNoContractProps.command` — a non-empty `A2uiCall(calls:)` with NO
-///   `contract:`.
-/// * `WhitelistCallForbiddenProps.command` — a non-empty `calls:` with
-///   `contract: CallContract.literalOnly` (`allowCall: false`).
-/// * `WhitelistEmptyCallsProps.command` — `calls: <FunctionSpec>[]`.
-/// * `WhitelistDuplicateCallProps.command` — two specs that carry the SAME
-///   `name` (`ping`), so one `@call` const would match two whitelist entries.
-/// * `WhitelistLiteralOrCallProps.command` / `WhitelistDynamicProps.command` —
-///   the other call-allowing contracts: no diagnostic.
-/// * `WhitelistRendererOnlyProps.command` / `WhitelistRendererOnlyMixedProps.command`
-///   — a `calls:` entry whose `FunctionSpec.allowedCallers` is
-///   `AllowedCallers.rendererOnly`: a model-authored call prop must not whitelist
-///   a renderer-only function.
-/// * `WhitelistAgentOnlyProps.command` / `WhitelistRendererOrAgentProps.command`
-///   — `calls:` entries whose `allowedCallers` is `agentOnly` /
-///   `rendererOrAgent`: model-callable, so accepted (control).
-/// * `ActionEventOkProps.onTap` — `action: A2uiAction(contract: eventOnly)` on an
-///   action ref: valid, classifies as `action`.
-/// * `ActionOnScalarProps.value` — the same carrier on a `String?`: the action
-///   kind still requires the action ref type. (`contract` living on `A2uiAction`
-///   is what makes an eventOnly **value** prop unspellable.)
-/// * `WhitelistCallOneOfProps.command` — `call: A2uiCall(calls:, contract:,
-///   oneOf:)`: the branch list rides the carrier that constrains it, so the
-///   whitelist and its `oneOf` fold together.
-///
-/// The specs ride a plain const carrier: `functionSpecFromObject` folds only the
-/// `FunctionSpec` const's own `name` / `argumentSchemaMap` fields, never the
-/// declaring class, so a `static const FunctionSpec` field is the honest stand-in
-/// for the generated `<Function>.spec` carrier.
 const String _kContractFixtures =
     '''
 $_kSdkStandIns
@@ -1161,10 +932,6 @@ class WhitelistCallOneOfComponent extends \$WhitelistCallOneOfComponent {
 }
 ''';
 
-/// The generated `$`-base stand-ins the unified annotated implementation
-/// classes `extend` (validated against the `$<Pascal>Component` /
-/// `$<Pascal>Function` convention). Each fixture declares an empty shell with
-/// the convention's exact name beside its annotated class.
 const String _kComponentBases = '''
 abstract class \$TableComponent extends ComponentImplementation {}
 abstract class \$WideComponent extends ComponentImplementation {}
@@ -1198,7 +965,6 @@ abstract class \$WrongSuperComponent extends ComponentImplementation {}
 abstract class \$PlainPropsComponent extends ComponentImplementation {}
 ''';
 
-/// The function-side `$`-base stand-ins (the `$<Pascal>Function` convention).
 const String _kFunctionBases = '''
 abstract class \$FormatPriceFunction extends FunctionImplementation {}
 abstract class \$KitchenFunction extends FunctionImplementation {}
@@ -1221,8 +987,6 @@ abstract class \$InstanceCallFunction extends FunctionImplementation {}
 abstract class \$WrongSuperFunction extends FunctionImplementation {}
 ''';
 
-/// The happy-path Table fixture: the scalar/list/writable/enum/nested kinds
-/// with `allowedChildren: []`, plus the child-bearing fixtures below.
 const String _kHappyPath =
     '''
 $_kCoreEnums
@@ -1629,8 +1393,6 @@ class NoPropsParamComponent extends \$NoPropsParamComponent {
       throw UnimplementedError();
 }
 
-
-
 @A2uiGenComponent('NullableRequired', allowedChildren: [])
 class NullableRequiredComponent extends \$NullableRequiredComponent {
   const NullableRequiredComponent();
@@ -1743,8 +1505,8 @@ class NotAPropsClass {
 
 /// The headline example: the `formatPrice` function with a required
 /// `num value` and an optional `String? currency`, its `call` method returning
-/// `String` with `returnType: A2uiReturnType.string`.
-@A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string,
+/// `String` with `returnType: A2uiFunctionReturn.string()`.
+@A2uiGenFunction('formatPrice', returnType: A2uiFunctionReturn.string(),
     description: 'Formats an amount as currency.')
 class FormatPriceFunction extends \$FormatPriceFunction {
   const FormatPriceFunction();
@@ -1764,7 +1526,6 @@ class FormatPriceFunction extends \$FormatPriceFunction {
 /// so `readFunction` proves it reuses the component `_readField` classifier
 /// unchanged (no forked classifier).
 
-
 /// The nested `@A2uiGenProps()` class for [KitchenArgs].
 @A2uiGenProps()
 abstract class KitchenTab({
@@ -1777,12 +1538,12 @@ mixin _\$KitchenTab {
   int? get span;
 }
 
-@A2uiGenFunction('kitchen', returnType: A2uiReturnType.object,
+@A2uiGenFunction('kitchen', returnType: A2uiFunctionReturn.object(),
     description: 'Kitchen-sink function over every field kind.')
 class KitchenFunction extends \$KitchenFunction {
   const KitchenFunction();
 
-  static Object? call({
+  static Map<String, Object?> call({
     required String title,
     /// A count
     @A2uiGenProp() int? count,
@@ -1805,7 +1566,7 @@ class KitchenFunction extends \$KitchenFunction {
 /// Declares both caller options: `allowedCallers: AllowedCallers.agentOnly`
 /// and `requiresUserActivation: true` — the model must carry them verbatim
 /// (the omit-by-default decision is an emitter concern).
-@A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
+@A2uiGenFunction('openUrl', returnType: A2uiFunctionReturn.void_(),
     description: 'Opens a URL, only callable by the agent.',
     allowedCallers: AllowedCallers.agentOnly, requiresUserActivation: true)
 class OpenUrlFunction extends \$OpenUrlFunction {
@@ -1832,7 +1593,7 @@ class BareFunction extends \$BareFunction {
 
 /// A `call` with a positional parameter — the named-parameter API rejects any
 /// positional parameter.
-@A2uiGenFunction('short', returnType: A2uiReturnType.string)
+@A2uiGenFunction('short', returnType: A2uiFunctionReturn.string())
 class ShortFunction extends \$ShortFunction {
   const ShortFunction();
 
@@ -1840,7 +1601,7 @@ class ShortFunction extends \$ShortFunction {
 }
 
 /// A `call` with THREE positional parameters — rejected like [ShortFunction].
-@A2uiGenFunction('long', returnType: A2uiReturnType.string)
+@A2uiGenFunction('long', returnType: A2uiFunctionReturn.string())
 class LongFunction extends \$LongFunction {
   const LongFunction();
 
@@ -1856,7 +1617,7 @@ class LegacyArgs {
   final String? text;
 }
 
-@A2uiGenFunction('legacy', returnType: A2uiReturnType.string)
+@A2uiGenFunction('legacy', returnType: A2uiFunctionReturn.string())
 class LegacyFunction extends \$LegacyFunction {
   const LegacyFunction();
 
@@ -1871,7 +1632,7 @@ class LegacyFunction extends \$LegacyFunction {
 /// `DataContext` — rejected by the structural name check.
 class FooContext {}
 
-@A2uiGenFunction('wrongContext', returnType: A2uiReturnType.string)
+@A2uiGenFunction('wrongContext', returnType: A2uiFunctionReturn.string())
 class WrongContextFunction extends \$WrongContextFunction {
   const WrongContextFunction();
 
@@ -1881,7 +1642,7 @@ class WrongContextFunction extends \$WrongContextFunction {
 
 /// A `call` whose second parameter is `BuildContext` — a different type than
 /// `DataContext`, so the structural name check rejects it.
-@A2uiGenFunction('buildContext', returnType: A2uiReturnType.string)
+@A2uiGenFunction('buildContext', returnType: A2uiFunctionReturn.string())
 class BuildContextFunction extends \$BuildContextFunction {
   const BuildContextFunction();
 
@@ -1890,9 +1651,9 @@ class BuildContextFunction extends \$BuildContextFunction {
 }
 
 /// A `call` returning `int` while the annotation declares
-/// `returnType: A2uiReturnType.string` — the lenient assignability check must
+/// `returnType: A2uiFunctionReturn.string()` — the lenient assignability check must
 /// fail the build naming BOTH the `call` return type and the declared one.
-@A2uiGenFunction('badReturn', returnType: A2uiReturnType.string)
+@A2uiGenFunction('badReturn', returnType: A2uiFunctionReturn.string())
 class BadReturnFunction extends \$BadReturnFunction {
   const BadReturnFunction();
 
@@ -1900,8 +1661,8 @@ class BadReturnFunction extends \$BadReturnFunction {
 }
 
 /// A `call` returning `String` while the annotation declares
-/// `returnType: A2uiReturnType.number` — same mismatch in the other direction.
-@A2uiGenFunction('badReturn2', returnType: A2uiReturnType.number)
+/// `returnType: A2uiFunctionReturn.number()` — same mismatch in the other direction.
+@A2uiGenFunction('badReturn2', returnType: A2uiFunctionReturn.number())
 class BadReturn2Function extends \$BadReturn2Function {
   const BadReturn2Function();
 
@@ -1920,7 +1681,7 @@ class AnyReturnFunction extends \$AnyReturnFunction {
 /// An enum-typed argument recognized via the existing four-part contract
 /// (const ctor, one String field, `String toJson()`, `static T?
 /// fromJson(String?)`) — reuses the `TextAlign` enum declared above.
-@A2uiGenFunction('alignText', returnType: A2uiReturnType.string)
+@A2uiGenFunction('alignText', returnType: A2uiFunctionReturn.string())
 class AlignTextFunction extends \$AlignTextFunction {
   const AlignTextFunction();
 
@@ -1934,7 +1695,7 @@ class AlignTextFunction extends \$AlignTextFunction {
 /// An enum-typed argument whose enum violates the four-part contract (no
 /// `fromJson`) — the build must fail naming the enum, the field, and the
 /// args class (same contract message as the component path).
-@A2uiGenFunction('badEnum', returnType: A2uiReturnType.string)
+@A2uiGenFunction('badEnum', returnType: A2uiFunctionReturn.string())
 class BadEnumFunction extends \$BadEnumFunction {
   const BadEnumFunction();
 
@@ -1946,7 +1707,7 @@ class BadEnumFunction extends \$BadEnumFunction {
 
 /// An arg field of an unsupported Dart type (`Map<String, Object?>?`) —
 /// mirrors the component `BadTypeProps` failure through the function path.
-@A2uiGenFunction('badArgType', returnType: A2uiReturnType.string)
+@A2uiGenFunction('badArgType', returnType: A2uiFunctionReturn.string())
 class BadArgTypeFunction extends \$BadArgTypeFunction {
   const BadArgTypeFunction();
 
@@ -1963,7 +1724,7 @@ class BadArgTypeFunction extends \$BadArgTypeFunction {
 // ---------------------------------------------------------------------------
 
 /// No `call` method at all — the build fails naming the class.
-@A2uiGenFunction('noCall', returnType: A2uiReturnType.string)
+@A2uiGenFunction('noCall', returnType: A2uiFunctionReturn.string())
 class NoCallFunction extends \$NoCallFunction {
   const NoCallFunction();
 }
@@ -1971,7 +1732,7 @@ class NoCallFunction extends \$NoCallFunction {
 /// `call` is an INSTANCE method — the generated base forwards
 /// `<Class>.call(...)` statically, so a non-static `call` fails the build
 /// naming the class.
-@A2uiGenFunction('instanceCall', returnType: A2uiReturnType.string)
+@A2uiGenFunction('instanceCall', returnType: A2uiFunctionReturn.string())
 class InstanceCallFunction extends \$InstanceCallFunction {
   const InstanceCallFunction();
 
@@ -1980,7 +1741,7 @@ class InstanceCallFunction extends \$InstanceCallFunction {
 
 /// The wrong superclass name: extends a plain class instead of the
 /// `\$<Pascal>Function` convention.
-@A2uiGenFunction('wrongSuper', returnType: A2uiReturnType.string)
+@A2uiGenFunction('wrongSuper', returnType: A2uiFunctionReturn.string())
 class WrongSuperFunction extends PlainFunctionBase {
   const WrongSuperFunction();
 
@@ -1992,22 +1753,8 @@ class WrongSuperFunction extends PlainFunctionBase {
 class PlainFunctionBase {}
 ''';
 
-// ---------------------------------------------------------------------------
-// Ref-annotation fixtures (the folding group)
-// ---------------------------------------------------------------------------
-
-/// The `'$ref'` key as it appears in the folded plain maps the tests assert.
 const String _kRefKey = r'$ref';
 
-/// The `A2uiGenProp` stand-in the ref fixtures ride: the published 0.4.0 shape —
-/// `required`, the Dart-only `validate`, and the five role carriers.
-///
-/// D20's removed flat keys (`description`, `defaultValue`, `minimum`, `minItems`,
-/// `format`, `type`) are NOT declared here, and neither are `oneOf`, `anyOf`,
-/// `bindable`, `calls`, or `contract`: this is the clean-surface route, where a
-/// fixture that spells one of them is an analyzer error rather than a silently
-/// accepted key. The reader-side rejection messages for those keys are pinned
-/// against [kCarrierAnnotationStandIns], where they ARE spellable.
 const String _kTypedPropAnnotationStandIn = '''
 sealed class A2uiSchema {
   const A2uiSchema();
@@ -2104,15 +1851,6 @@ class A2uiGenProp {
 }
 ''';
 
-/// The canonical-URI file for the ref fixtures: the 0.4.0 surface with the
-/// flat-key-free `A2uiGenProp` ([_kTypedPropAnnotationStandIn]) swapped in, the two
-/// `a2ui_core` enums dropped (the host's [_kCoreEnums] declarations are the only
-/// ones in scope), and the five carriers. `A2uiGenProps` carries no data: D20 took
-/// its `anyOf:` with it.
-/// `A2uiGenRef` lives here: the ref fold is checker-gated
-/// (`const_eval.dart`'s `a2uiRefChecker`), so a host-declared `A2uiGenRef` never
-/// folds. Its constants' `$` is escaped so the fixture's interpolation does not
-/// re-interpret it.
 const String _kTypedCanonicalStandIns =
     '''
 $a2uiActionContractStandIn
@@ -2222,13 +1960,6 @@ class FunctionSpec {
 }
 ''';
 
-/// The barrel for the ref-annotation canonical file: the published re-export list
-/// plus the five carriers and both contracts, minus the two `a2ui_core` enums.
-/// `A2uiGenScalar`/`A2uiGenFormat` are gone (D20): an export of a name the
-/// canonical file no longer declares is an analyzer error every host inherits.
-/// The four removed markers are NOT exported: the ref fixtures are the clean
-/// new-surface route, where a marker spelling cannot even
-/// resolve.
 const String _kTypedCanonicalBarrel = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
@@ -2258,8 +1989,6 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-/// Resolves a ref-annotation fixture host: the canonical file carries the 0.4.0
-/// stand-ins and the host imports through the plain barrel.
 Future<LibraryElement> resolveTypedPropsHost(
   String hostSource, {
   required String hostUri,
@@ -2286,11 +2015,6 @@ Future<LibraryElement> resolveTypedPropsHost(
   );
 }
 
-/// The ref-fold fixtures: the `A2uiGenRef` fold INSIDE a carrier (the two named
-/// constants plus a catalog-local `A2uiGenRef.def(...)`), the malformed
-/// `A2uiGenRef.def('')` that must fail the build naming the field, and the D18
-/// value sources on the clean 0.4.0 prop surface (doc comment and Dart default
-/// clause — the keys D20 removed have no annotation spelling any more).
 const String _kTypedFixtures =
     '''
 $_kSdkStandIns
@@ -2341,15 +2065,6 @@ class TypedRefsComponent extends \$TypedRefsComponent {
 }
 ''';
 
-// ---------------------------------------------------------------------------
-// Validate-tri-state fixtures
-// ---------------------------------------------------------------------------
-
-/// The tri-state fixtures: one component per resolve route — both flags
-/// absent (→ enabled), component `false` (→ every field false), field `false`
-/// under a validating component, field `true` under an opted-out component
-/// (→ stays false: "either false suppresses"), and explicit field `true`
-/// under a validating component (→ true).
 const String _kValidateFixtures =
     '''
 $_kSdkStandIns
@@ -2438,17 +2153,6 @@ class NonConstComponent extends \$NonConstComponent {
 }
 ''';
 
-// ---------------------------------------------------------------------------
-// Primary-constructor fixtures — the reader's route. The fixtures declare the
-// generated mixin inline (the synthetic harness has no part file).
-// ---------------------------------------------------------------------------
-
-/// The happy-path library: the Table in the primary-constructor shape, the
-/// nested `TableTab`, the D18 value-source pins (doc comment as description, Dart
-/// default clause as the folded default), the carrier `oneOf` fold on the new
-/// route, and the non-nullable optional parameter with no default. Resolved
-/// through [resolveTypedPropsHost] so the `A2uiGenRef` shape on
-/// `TypedPrimaryProps` folds.
 const String _kPrimaryFixtures =
     '''
 $_kSdkStandIns
@@ -2457,8 +2161,6 @@ abstract class \$TableComponent extends ComponentImplementation {}
 abstract class \$TypedPrimaryComponent extends ComponentImplementation {}
 abstract class \$DartDefaultComponent extends ComponentImplementation {}
 abstract class \$NoDefaultComponent extends ComponentImplementation {}
-
-
 
 /// The `Table` header alignment vocabulary — the same structural enum class
 /// the factory-shape fixtures declare.
@@ -2558,10 +2260,6 @@ class NoDefaultComponent extends \$NoDefaultComponent {
 }
 ''';
 
-/// The rejected-spelling library (Non-goals): each props class carries one
-/// rejected parameter shape — `this.field`, `super.field`, `var`, a positional
-/// parameter, a private constructor — plus the deleted redirecting-factory
-/// route.
 const String _kRejectedFixtures =
     '''
 $_kCoreEnums
@@ -2719,18 +2417,6 @@ class MissingFinalComponent extends \$MissingFinalComponent {
 }
 ''';
 
-// ---------------------------------------------------------------------------
-// SECTION 2 FIXTURES — the carrier shape, and every spelling the hard switch
-// rejects.
-//
-// These are read as PROPS CLASSES (`readProps(classNamed(lib, 'XProps'))`): a
-// props class alone skips the component-side checks (build-method signature,
-// the `allowedChildren` consistency gate), so a failure can only come from the
-// annotation itself — which is exactly what these pins are about. The single
-// exception is `CarrierFlatComponent`: `validate` is a component-level flag, so
-// the flat-key control needs the component route to reach `validate: true`.
-// ---------------------------------------------------------------------------
-
 const String _kSpecs = '''
 class CarrierSpecs {
   static const FunctionSpec ping = FunctionSpec(
@@ -2740,8 +2426,6 @@ class CarrierSpecs {
 }
 ''';
 
-/// The ONE-annotation surface: each class carries exactly one role, spelled as a
-/// nested const carrier.
 const String _kCarrierFixtures =
     '''
 $_kCoreEnums
@@ -2934,20 +2618,6 @@ class CarrierFlatComponent extends \$CarrierFlat {
 
 ''';
 
-/// The spellings section 2 REMOVES. Each class breaks exactly one of them, so a
-/// build error names the fixture that broke it.
-///
-/// Note the shape of the marker fixtures: a bare `A2uiGenNodeRef` /
-/// `A2uiGenActionRef` / `List<A2uiGenNodeRef>` classifies by TYPE NAME alone (see
-/// the `BareList` fixture), and `final` is the correct spelling for every field
-/// here — so nothing else about these props is illegal. A reader that drops the
-/// markers WITHOUT a migration check reads them happily; the only way these tests
-/// fail is a check that fires and explains the carrier form.
-///
-/// The writable fixtures are the exception: a two-way parameter is a PLAIN named
-/// parameter (no `final` — the generated mixin supplies the getter/setter/
-/// canWrite trio), so those two keep the keyword-free spelling and the migration
-/// message is the only possible failure.
 const String _kRemovedSpellingFixtures =
     '''
 $_kCoreEnums
@@ -3082,9 +2752,6 @@ mixin _\$BindableFalseProps {
 }
 ''';
 
-/// The same `@A2uiGenWritable()` spelling as `MarkerWritableProps`, read against
-/// [resolveMarkersGonePropsHost] — the layout where the marker class does not
-/// exist at all, so the annotation reaches the reader unresolved.
 const String _kMarkerGoneFixture =
     '''
 $_kSdkStandIns
@@ -3101,45 +2768,6 @@ mixin _\$MarkerGoneProps {
 }
 ''';
 
-// ---------------------------------------------------------------------------
-// SECTION 3 FIXTURES — the omitted-`allowedChildren` matrix and the
-// `allowAnyChild` opt-in.
-//
-// Resolved through [resolveAllowAnyChildPropsHost] (the constant route) and
-// [resolveAllowAnyChildAstFoldPropsHost] (the declaration-AST route). Every
-// component declares a `build` arity consistent with what IT intends — the rule
-// it breaks is the one under test, never an incidental one. The three
-// `AnyChildWith*` fixtures are the exception the dispatch names: their four
-// parameters were legal before section 3, so until the conflict is checked the
-// flag is the only thing that can reject them.
-//
-// * `OmittedLeaf` / `AllowAnyChildOff` — no child prop, argument omitted (or the
-//   default spelled out): a leaf, `build` takes three parameters.
-// * `DeclaredEmptyLeaf` — the pre-section-3 leaf spelling, kept as the control.
-//   Both leaves break the arity gate only once the omitted argument reads as a
-//   leaf, which is the point.
-// * `OmittedLeafBuildChild` / `DeclaredEmptyLeafBuildChild` — the same two leaves
-//   with a four-parameter `build`: both must fail, and the two MESSAGES must
-//   distinguish an omitted argument from a declared empty list.
-// * `NamedChildren` — a non-empty list with no child prop: the names constrain
-//   which components may nest, the builder still takes `buildChild`.
-// * `NamedChildrenNoBuildChild` — the same, with a three-parameter `build`.
-// * `AnyChild` — `allowAnyChild: true` is the only way to get "any child" with no
-//   child prop.
-// * `AllowAnyChildOffConflict` — the flag spelled `false` beside an explicit
-//   empty list: must STAY READABLE, which is what separates a conflict check on
-//   the flag's VALUE from one on the key's PRESENCE.
-// * `AnyChildWithEmpty` / `AnyChildWithList` — the flag conflicts with a spelled
-//   `allowedChildren:`.
-// * `SlotOmitted` / `SlotListOmitted` / `SlotNamedChildren` — a child prop decides
-//   the slot, so an omitted argument stays unconstrained and a list intersects.
-// * `SlotEmpty` — a child prop beside `allowedChildren: []`: unchanged rejection.
-// * `AnyChildWithSlot` — the flag beside a child prop.
-// * `AstAnyChild` / `AstLeafOmitted` / `AstAnyChildConflict` — the same three
-//   intents read through the declaration-AST fallback.
-// ---------------------------------------------------------------------------
-
-/// The section-3 fixture set (see the block comment above for the inventory).
 const String _kAllowedChildrenMatrix =
     '''
 $_kCoreEnums
@@ -3422,20 +3050,12 @@ void main() {
     reader = PropsReader();
   });
 
-  /// Reads the component whose annotated implementation class is
-  /// [componentClass] (the reader's anchor is the annotated class).
   PropsModel read(String componentClass) =>
       reader.readProps(classNamed(library, componentClass));
 
-  /// Reads the [FunctionModel] of the `@A2uiGenFunction`-annotated implementation
-  /// class [functionClass] via `PropsReader.readFunction` (mirrors [read]:
-  /// validates the static `call` signature and the `$<Pascal>Function` base,
-  /// and reads the args class through the same classifier as the component
-  /// path).
   FunctionModel readFn(String functionClass) =>
       reader.readFunction(classNamed(library, functionClass));
 
-  /// The [PropFieldEntry] named [name] on the function's [model].
   PropFieldEntry fnField(FunctionModel model, String name) {
     final PropFieldEntry? entry = model.fields
         .where((PropFieldEntry f) => f.name == name)
@@ -3450,8 +3070,6 @@ void main() {
     return entry!;
   }
 
-  /// The [PropFieldEntry] named [name] on [model], failing the test when the
-  /// reader did not report it.
   PropFieldEntry field(PropsModel model, String name) {
     final PropFieldEntry? entry = model.fields
         .where((PropFieldEntry f) => f.name == name)
@@ -3484,8 +3102,7 @@ void main() {
     test('carries the component name and class name', () {
       final PropsModel model = read('TableComponent');
       expect(model.componentName, 'Table');
-      // No top-level props class any more: the model is read off the named
-      // `build` parameters, so `propsClassName` is the component class itself.
+
       expect(model.propsClassName, 'TableComponent');
       expect(model.componentClassName, 'TableComponent');
       expect(model.componentBaseName, r'$TableComponent');
@@ -3494,8 +3111,6 @@ void main() {
 
     test('reads requiredness off the annotation, the description off the doc '
         'comment, and the default off the Dart default clause', () {
-      // D20 left `required` as the only value key on @A2uiGenProp; D18 moved the
-      // description to the doc comment and the default to the Dart default clause.
       final PropsModel model = read('TableComponent');
       expect(field(model, 'columns').required, isTrue);
       expect(field(model, 'columns').nullable, isFalse);
@@ -3508,7 +3123,7 @@ void main() {
         false,
         reason: 'the Dart default clause is the default source (D18)',
       );
-      // No doc comment, so no description: the reader invents none.
+
       expect(field(model, 'striped').description, isNull);
     });
 
@@ -3517,7 +3132,7 @@ void main() {
       expect(field(model, 'align').enumTypeName, 'TextAlign');
       expect(field(model, 'align').enumWireValues, <String>['left', 'right']);
       expect(field(model, 'align').enumMemberNames, <String>['left', 'right']);
-      // A non-enum field reports no enum type and no allowed values.
+
       expect(field(model, 'striped').enumTypeName, isNull);
       expect(field(model, 'striped').enumWireValues, isEmpty);
       expect(field(model, 'striped').enumMemberNames, isEmpty);
@@ -3559,8 +3174,6 @@ void main() {
     });
 
     test('a leaf Table is ChildMode.none and takes no buildChild', () {
-      // A leaf Table declares allowedChildren: [] and no child property, so
-      // the leaf `build` takes three positional parameters.
       final PropsModel model = read('TableComponent');
       expect(model.childMode, ChildMode.none);
       expect(model.takesBuildChild, isFalse);
@@ -3585,8 +3198,6 @@ void main() {
     test(
       'a seven-value enum class reads all seven wire values — no arity limit',
       () {
-        // The old @A2uiEnum(a, b, [c, d, e]) capped at five; the enum class has
-        // no such limit.
         final PropsModel model = read('WideComponent');
         final PropFieldEntry justify = field(model, 'justify');
         expect(justify.kind, PropFieldKind.enumerated);
@@ -3663,9 +3274,6 @@ void main() {
     test(
       'an enum with a non-const constructor fails with the contract message',
       () {
-        // Discriminating: the *missing-member clause* must name the const
-        // constructor, not the fold step (the negation proves the fold message
-        // did not fire).
         expect(
           () => read('NonConstComponent'),
           throwsA(
@@ -3686,7 +3294,6 @@ void main() {
     );
 
     test('a plain (non-enum) class used as a field type is rejected', () {
-      // The _unknownType path: the build fails naming the field and the type.
       expect(
         () => read('PlainClassComponent'),
         throwsA(
@@ -3700,9 +3307,6 @@ void main() {
     });
 
     test('an enum whose String field is not constructor-initialized fails the build', () {
-      // Foldability risk: the field exists but no constant initializes it,
-      // so the build must fail with the contract message, NOT report an empty
-      // enumWireValues list.
       expect(
         () => read('UnfoldableFieldComponent'),
         throwsA(
@@ -3722,7 +3326,6 @@ void main() {
 
   group('requiredness comes from the constructor param', () {
     test('required String? is required and nullable', () {
-      // Nullability alone does not decide requiredness.
       final PropsModel model = read('NullableRequiredComponent');
       expect(field(model, 'label').required, isTrue);
       expect(field(model, 'label').nullable, isTrue);
@@ -3782,8 +3385,6 @@ void main() {
     );
 
     test('classifies a writable enum field (A2UIGEN_ISSUE #4)', () {
-      // A two-way semantic control: the control writes the enum's wire value
-      // back through the bound path while decoding it through fromJson.
       final PropsModel model = read('RangePickerComponent');
       final PropFieldEntry range = field(model, 'range');
       expect(range.kind, PropFieldKind.writable);
@@ -3797,7 +3398,7 @@ void main() {
 
     test('a component without writable fields reports hasWritable false', () {
       final PropsModel model = read('TableComponent');
-      // TableProps *has* one writable (query); a component without one:
+
       final PropsModel plain = read('LeafComponent');
       expect(plain.hasWritable, isFalse);
       expect(model.hasWritable, isTrue);
@@ -3806,9 +3407,6 @@ void main() {
     test(
       'a required writable parameter reads with requiredness and nullability',
       () async {
-        // The canonical spelling: a `required A2uiWritable<bool>? value`
-        // parameter — the wrapper type declares writable intent, and the Dart
-        // `required` keyword reaches the model as requiredness.
         final LibraryElement host = await resolvePropsHost('''
 $_kCoreEnums
 $_kSdkStandIns
@@ -3860,8 +3458,6 @@ class ToggleComponent extends \$ToggleComponent {
     test(
       'classifies an unannotated List<A2uiGenNodeRef> as childList by name',
       () {
-        // The ref type is recognized by name, so the marker annotation is not
-        // required for the childList classification.
         final PropsModel model = read('BareListComponent');
         expect(field(model, 'items').kind, PropFieldKind.childList);
         expect(field(model, 'items').nullable, isTrue);
@@ -3872,10 +3468,6 @@ class ToggleComponent extends \$ToggleComponent {
 
     test('an `@A2uiGenProp.action()` field typed with the NodeAction typedef '
         'classifies as action', () async {
-      // The SDK spells an action field's type as the `NodeAction` typedef;
-      // the classifier must recognize it by the typedef's declared name even
-      // though its `FunctionType.element` is null (recover it through
-      // `type.alias`).
       final LibraryElement nodeAction = await resolvePropsHost('''
 $_kCoreEnums
 $_kSdkStandIns
@@ -3904,15 +3496,6 @@ class TypedButtonComponent extends \$TypedButtonComponent {
   });
 
   group('SDK ref shells declared in the SDK src/ library and re-exported', () {
-    // The real `package:a2ui_core` declares `ComponentNode`, `NodeAction`,
-    // `A2uiGenNodeRef` and `A2uiGenActionRef` in `src/core/metadata.dart` and only
-    // re-exports them through the barrel, so the element model reports the
-    // `src/` URI as the declaring library — `_libraryIsTrusted` has to trust
-    // any library under the `package:a2ui_core/` prefix. Every other fixture
-    // registers the shells directly under the barrel URI, so none of them
-    // could see this. [resolveCarrierPropsHostWithCoreMetadataSrc] lays the
-    // shells out the honest way: declared in `src/core/metadata.dart`,
-    // re-exported by the barrel.
     const String kMetadataSrcHost =
         '''
 $_kCoreEnums
@@ -3955,16 +3538,11 @@ class MetadataButtonComponent extends \$MetadataButtonComponent {
       expect(field(model, 'label').kind, PropFieldKind.string);
       expect(field(model, 'label').required, isTrue);
 
-      // Discriminating: prove the shells really are declared under the SDK's
-      // `src/` URI and only RE-EXPORTED by the barrel — the classification
-      // above would pass either way, so pin the declaring library here.
       final InterfaceElement propsClass = classNamed(
         metadataSrc,
         'MetadataButtonComponent',
       );
       DartType typeOf(String fieldName) {
-        // The field's declared type, read off the component's `build`
-        // parameters (the same parameters the classifier keys on).
         final FormalParameterElement param = propsClass
             .getMethod('build')!
             .formalParameters
@@ -3972,8 +3550,7 @@ class MetadataButtonComponent extends \$MetadataButtonComponent {
         return param.type;
       }
 
-      final InterfaceType childList =
-          typeOf('children') as InterfaceType; // List<ComponentNode<...>>
+      final InterfaceType childList = typeOf('children') as InterfaceType;
       final InterfaceElement componentNode =
           (childList.typeArguments.single as InterfaceType).element;
       expect(componentNode.name, 'ComponentNode');
@@ -3997,13 +3574,6 @@ class MetadataButtonComponent extends \$MetadataButtonComponent {
 
     test('the same component with the ref shells declared in the host '
         'package fails with the unknownType error', () async {
-      // The negative: same host and field spellings, but `NodeAction` and
-      // `ComponentNode` are declared in the HOST's own package (outside
-      // `package:a2ui_core/`), so `_libraryIsTrusted` rejects them and each
-      // annotated field routes to `unknownType`. The barrel is deliberately
-      // absent here: its `ComponentApi` / `ComponentImplementation` would
-      // collide with the host's own declarations and become `InvalidType` —
-      // the wrong rejection path.
       final LibraryElement impostor = await resolveSyntheticLibraryWith(
         <SyntheticFile>[
           SyntheticFile(
@@ -4049,14 +3619,10 @@ $a2uiBaseStandIns
             'message',
             allOf(
               contains('has unsupported type'),
-              // The first rejected field is named: `onPress`'s `NodeAction`
-              // resolved to the host package. The type renders as the
-              // typedef's *expanded* `FunctionType` (the classifier keys on
-              // `type.alias`, so the alias name never reaches the message).
+
               contains('onPress'),
               contains('void Function([Object?])?'),
-              // The message names the component class the offending field
-              // lives on.
+
               contains('MetadataButtonComponent'),
             ),
           ),
@@ -4078,9 +3644,6 @@ $a2uiBaseStandIns
     );
 
     test('a component with a child field and no allowedChildren is props', () {
-      // The child property decides the slot, so an omitted `allowedChildren`
-      // leaves WHICH components may nest unconstrained — it does not make the
-      // component a leaf.
       final PropsModel panel = read('PanelComponent');
       expect(panel.allowedChildren, isNull);
       expect(panel.childMode, ChildMode.props);
@@ -4129,8 +3692,6 @@ $a2uiBaseStandIns
     );
 
     test('a child-list field beside allowedChildren: [] also fails', () {
-      // The strict consistency check runs inside readProps, naming the
-      // offending field and allowedChildren.
       expect(
         () => read('GroupComponent'),
         throwsA(
@@ -4169,8 +3730,6 @@ $a2uiBaseStandIns
     test(
       'reading a nested props class without a component skips validation',
       () {
-        // The nested-model path reads a props class with no annotated component
-        // of its own; the reader must not demand a build method.
         expect(
           () => reader.readProps(classNamed(library, 'TableTab')),
           returnsNormally,
@@ -4178,14 +3737,6 @@ $a2uiBaseStandIns
       },
     );
   });
-
-  // ===========================================================================
-  // Signature + superclass validation: the reader locates the business-logic
-  // method (`build` / `call`) on the annotated class, validates that it exists,
-  // is `static`, and carries the contract signature, and validates the
-  // declared superclass name against the `$`-base convention. Each case
-  // breaks exactly one rule and must fail the build naming the class.
-  // ===========================================================================
 
   group('component build-method validation failures', () {
     test('a class with no build method fails naming the class', () {
@@ -4202,7 +3753,6 @@ $a2uiBaseStandIns
     });
 
     test('an instance build method fails naming the class', () {
-      // The generated base forwards `<Class>.build(...)` statically.
       expect(
         () => read('InstanceBuildComponent'),
         throwsA(
@@ -4233,8 +3783,6 @@ $a2uiBaseStandIns
     );
 
     test('a build method whose props parameter is not an @A2uiGenProps class fails', () {
-      // The props class cannot resolve, so the build fails naming the class
-      // and the parameter type.
       expect(
         () => read('PlainPropsComponent'),
         throwsA(
@@ -4248,8 +3796,6 @@ $a2uiBaseStandIns
     });
 
     test(r'a class that does not extend the $-base fails naming the class', () {
-      // The declared superclass name does not match the convention, so the
-      // reader cannot know which base to emit against.
       expect(
         () => read('WrongSuperComponent'),
         throwsA(
@@ -4281,7 +3827,6 @@ $a2uiBaseStandIns
     });
 
     test('an instance call method fails naming the class', () {
-      // The generated base forwards `<Class>.call(...)` statically.
       expect(
         () => readFn('InstanceCallFunction'),
         throwsA(
@@ -4295,7 +3840,6 @@ $a2uiBaseStandIns
     });
 
     test('a call method with the wrong arity fails naming the class', () {
-      // Both the one- and three-positional-parameter sides.
       expect(
         () => readFn('ShortFunction'),
         throwsA(
@@ -4321,7 +3865,6 @@ $a2uiBaseStandIns
     test(
       'a call method whose param 1 is not DataContext fails naming the class',
       () {
-        // The BuildContext spelling (the FooContext spelling is pinned below).
         expect(
           () => readFn('BuildContextFunction'),
           throwsA(
@@ -4356,14 +3899,11 @@ $a2uiBaseStandIns
     test(
       'a component beside an @A2uiGenCatalog definition still reads cleanly',
       () {
-        // The reader ignores the catalog annotation and reads the component
-        // normally.
         final PropsModel model = read('CatalogComponentComponent');
         expect(model.componentName, 'CatalogComponent');
         expect(model.propsClassName, 'CatalogComponentComponent');
         expect(field(model, 'text').kind, PropFieldKind.string);
-        // The catalog-entry carrier: a `static const` spec field the generated
-        // `$`-base declares in the real app (the fixture declares it directly).
+
         final FieldElement? carrier = classNamed(
           library,
           'CatalogComponentComponent',
@@ -4407,14 +3947,12 @@ $a2uiBaseStandIns
       expect(model.functionClassName, 'FormatPriceFunction');
       expect(model.functionBaseName, r'$FormatPriceFunction');
       expect(model.bodyName, 'call');
-      // The Dart spelling of the `call` method's declared return type — read
-      // off the method, not from the annotation's `returnType:`.
+
       expect(model.bodyReturnType, 'String');
       expect(model.bodyReturnsVoid, isFalse);
       expect(model.returnType, A2uiReturnType.string);
       expect(model.description, 'Formats an amount as currency.');
-      // Callers omit-by-default: absent on the annotation → null on the
-      // model (the emitter decides the omission on the FunctionApi literal).
+
       expect(model.allowedCallers, isNull);
       expect(model.requiresUserActivation, isNull);
     });
@@ -4438,8 +3976,7 @@ $a2uiBaseStandIns
     test('omitting returnType infers it from the call signature', () {
       final FunctionModel model = readFn('BareFunction');
       expect(model.functionName, 'bare');
-      // `bare` returns `Object?` — no family match, so inference lands on
-      // `object` (the old `any` default is gone).
+
       expect(model.returnType, A2uiReturnType.object);
       expect(model.returnTypeDeclared, isTrue);
       expect(model.description, isNull);
@@ -4451,8 +3988,7 @@ $a2uiBaseStandIns
       final FunctionModel model = readFn('OpenUrlFunction');
       expect(model.functionName, 'openUrl');
       expect(model.returnType, A2uiReturnType.void_);
-      // The void/value split the emitter branches on, read off the `call`
-      // method's declared return type.
+
       expect(model.bodyReturnsVoid, isTrue);
       expect(model.bodyReturnType, 'void');
       expect(fnField(model, 'url').kind, PropFieldKind.string);
@@ -4481,8 +4017,7 @@ $a2uiBaseStandIns
           'items',
           'onSubmit',
         ]);
-        // Scalars — same kinds and scalars the component reader reports for
-        // MixedProps/FormProps.
+
         expect(fnField(model, 'title').kind, PropFieldKind.string);
         expect(fnField(model, 'title').required, isTrue);
         expect(fnField(model, 'count').kind, PropFieldKind.number);
@@ -4491,15 +4026,14 @@ $a2uiBaseStandIns
         expect(fnField(model, 'ratio').kind, PropFieldKind.number);
         expect(fnField(model, 'ratio').nullable, isTrue);
         expect(fnField(model, 'offset').kind, PropFieldKind.number);
-        // List<String>.
+
         expect(fnField(model, 'tags').kind, PropFieldKind.stringList);
         expect(fnField(model, 'tags').required, isTrue);
-        // Writable, with the underlying scalar.
+
         expect(fnField(model, 'query').kind, PropFieldKind.writable);
         expect(fnField(model, 'query').scalar, ScalarType.string);
         expect(model.hasWritable, isTrue);
-        // Enum — the same four-part contract, folded from the shared
-        // TextAlign enum the component fixtures use.
+
         expect(fnField(model, 'align').kind, PropFieldKind.enumerated);
         expect(fnField(model, 'align').enumTypeName, 'TextAlign');
         expect(fnField(model, 'align').enumWireValues, <String>[
@@ -4510,8 +4044,7 @@ $a2uiBaseStandIns
           'left',
           'right',
         ]);
-        // Nested @A2uiGenProps class and List<ThatClass> — the nested model is
-        // the same shape the component reader produces (no builder).
+
         expect(fnField(model, 'tab').kind, PropFieldKind.nestedProps);
         final PropsModel? tab = fnField(model, 'tab').nested;
         expect(tab, isNotNull);
@@ -4528,9 +4061,7 @@ $a2uiBaseStandIns
         expect(fnField(model, 'tabs').kind, PropFieldKind.arrayOfNestedProps);
         expect(fnField(model, 'tabs').nested, isNotNull);
         expect(fnField(model, 'tabs').nested!.propsClassName, 'KitchenTab');
-        // Writable/child/action kinds decode as raw map entries — same
-        // classification the component reader gives PanelProps/SectionProps/
-        // ButtonProps.
+
         expect(fnField(model, 'header').kind, PropFieldKind.child);
         expect(fnField(model, 'items').kind, PropFieldKind.childList);
         expect(fnField(model, 'onSubmit').kind, PropFieldKind.action);
@@ -4540,7 +4071,6 @@ $a2uiBaseStandIns
     test(
       'a child field in an args class does NOT trip the component child check',
       () {
-        // readFunction skips the child-vs-allowedChildren consistency check.
         expect(() => readFn('KitchenFunction'), returnsNormally);
       },
     );
@@ -4574,8 +4104,6 @@ $a2uiBaseStandIns
     });
 
     test('a call whose param is a non-@A2uiGenProps class is accepted as opaque custom type', () {
-      // Nested object types no longer require @A2uiGenProps; deserialization is
-      // handled by a handwritten codec.
       final FunctionModel model = reader.readFunction(
         classNamed(library, 'LegacyFunction'),
       );
@@ -4585,15 +4113,12 @@ $a2uiBaseStandIns
     });
 
     test('a call whose param is not a recognized service type is accepted as opaque custom prop', () {
-      // Unknown parameter types are treated as opaque codec-backed props (not
-      // rejected). DataContext is the only recognized function service type.
       final FunctionModel model = readFn('WrongContextFunction');
       final PropFieldEntry context = fnField(model, 'context');
       expect(context.customDartTypeName, 'FooContext');
     });
 
     test('a call whose param 1 is BuildContext fails', () {
-      // Recognition is by declared *name*.
       expect(
         () => readFn('BuildContextFunction'),
         throwsA(
@@ -4648,14 +4173,15 @@ $a2uiBaseStandIns
   });
 
   group('readFunction: old-mode invisibility', () {
-    test('a non-@A2uiGenProps param is accepted as opaque custom type (no crash)', () {
-      // The old-mode shape is no longer rejected: non-annotated class types are
-      // accepted as opaque codec-backed props.
-      final FunctionModel model = reader.readFunction(
-        classNamed(library, 'LegacyFunction'),
-      );
-      expect(fnField(model, 'args').customDartTypeName, 'LegacyArgs');
-    });
+    test(
+      'a non-@A2uiGenProps param is accepted as opaque custom type (no crash)',
+      () {
+        final FunctionModel model = reader.readFunction(
+          classNamed(library, 'LegacyFunction'),
+        );
+        expect(fnField(model, 'args').customDartTypeName, 'LegacyArgs');
+      },
+    );
   });
 
   group('readFunction: callers fields', () {
@@ -4711,23 +4237,12 @@ $a2uiBaseStandIns
 
   group('readFunction: unsupported arg type', () {
     test('an arg field of an unsupported Dart type is accepted as opaque custom type', () {
-      // Custom/generic types are no longer rejected: deserialization is
-      // handled by a handwritten codec, so the generator keeps the declared
-      // type and treats it as codec-backed.
       final FunctionModel model = readFn('BadArgTypeFunction');
       final PropFieldEntry meta = fnField(model, 'meta');
       expect(meta.customDartTypeName, 'Map<String, Object?>');
       expect(meta.nullable, isTrue);
     });
   });
-
-  // ===========================================================================
-  // The 0.4.0 annotation values: `A2uiGenScalar`/`A2uiGenFormat` are GONE (D20), so
-  // the scalar metadata has no annotation spelling at all — the description is the
-  // doc comment and the default the Dart default clause (D18). What still folds from
-  // the canonical-URI annotation file beside the flat-key-free `A2uiGenProp`
-  // stand-in (resolveTypedPropsHost) is the `A2uiGenRef` carrier list.
-  // ===========================================================================
 
   group('the D18 value sources fold on the 0.4.0 prop surface', () {
     late final LibraryElement typed;
@@ -4739,8 +4254,6 @@ $a2uiBaseStandIns
       );
     });
 
-    /// Reads the component whose annotated class is [componentClass] from the
-    /// ref-annotation library.
     PropsModel readTyped(String componentClass) =>
         reader.readProps(classNamed(typed, componentClass));
 
@@ -4754,21 +4267,17 @@ $a2uiBaseStandIns
         2,
         reason: 'the Dart default clause is the default source (D18)',
       );
-      // `required:` is the one value key D20 left on @A2uiGenProp: it overrides the
-      // Dart spelling of an OPTIONAL parameter.
+
       expect(field(model, 'label').required, isTrue);
       expect(field(model, 'label').nullable, isTrue);
       expect(field(model, 'label').description, 'Plain text');
-      // A field with neither a doc comment nor a default reports neither.
+
       expect(field(model, 'bare').description, isNull);
       expect(field(model, 'bare').defaultValue, isNull);
       expect(field(model, 'bare').dartDefault, isNull);
     });
 
     test('the removed scalar keys leave no value on the entry', () {
-      // D20 deleted `minimum`, `minItems`, `format` and `type`: an entry read off a
-      // 0.4.0 annotation carries none of them — the reader invents nothing from the
-      // Dart type.
       final PropsModel model = readTyped('TypedValueComponent');
       expect(field(model, 'count').minimum, isNull);
       expect(field(model, 'count').minItems, isNull);
@@ -4792,15 +4301,13 @@ $a2uiBaseStandIns
       );
     });
 
-    /// Reads the component whose annotated class is [componentClass] from the
-    /// ref-annotation library.
     PropsModel readTyped(String componentClass) =>
         reader.readProps(classNamed(typed, componentClass));
 
     test('the named constants fold to the published DataBinding and '
         'FunctionCall ref maps', () {
       final PropsModel model = readTyped('TypedRefsComponent');
-      // Byte-identical to the hand-authored maps the goldens pin.
+
       expect(field(model, 'url').oneOf, <Object?>[
         <String, Object?>{_kRefKey: r'common_types.json#/$defs/DataBinding'},
         <String, Object?>{_kRefKey: r'common_types.json#/$defs/FunctionCall'},
@@ -4813,20 +4320,7 @@ $a2uiBaseStandIns
         <String, Object?>{_kRefKey: 'Weight'},
       ]);
     });
-
-    // The CLASS-level anyOf pin that used to sit here is gone with D20:
-    // `A2uiGenProps.anyOf` no longer exists, so no `FunctionModel.topAnyOf` can be
-    // read off an annotation. The field-level rejection the migration message pins
-    // lives in "the removed markers fail the build and show the carrier form".
   });
-
-  // ===========================================================================
-  // The `validate` tri-state on the reader: field wins over component, either
-  // `false` suppresses that field's checks. `PropFieldEntry.validate` is the
-  // RESOLVED tri-state (field → component → enabled); `PropsModel.validate` is
-  // the raw component-level flag (null when omitted). A non-constant
-  // `validate` expression fails the build naming the field.
-  // ===========================================================================
 
   group('the validate tri-state resolves field → component → enabled', () {
     late final LibraryElement validated;
@@ -4844,8 +4338,6 @@ $a2uiBaseStandIns
       );
     });
 
-    /// Reads the component whose annotated class is [componentClass] from the
-    /// validate-fixtures library.
     PropsModel readValidated(String componentClass) =>
         reader.readProps(classNamed(validated, componentClass));
 
@@ -4886,8 +4378,6 @@ $a2uiBaseStandIns
     );
 
     test('field-level true under a component that opted out stays false', () {
-      // "Either false suppresses": component false + field true stays
-      // SUPPRESSED.
       final PropsModel model = readValidated(
         'FieldTrueComponentFalseComponent',
       );
@@ -4904,8 +4394,6 @@ $a2uiBaseStandIns
     test(
       'a non-constant validate expression fails the build naming the field',
       () {
-        // `validate: _off` with a non-const top-level `bool` — neither fold
-        // route can handle it, so the build must fail loudly.
         expect(
           () => readValidated('NonConstComponent'),
           throwsA(
@@ -4920,16 +4408,6 @@ $a2uiBaseStandIns
     );
   });
 
-  // ===========================================================================
-  // The primary-constructor route: the reader collects properties from plain
-  // `final` named parameters (field-formals and positional parameters are
-  // rejected — Non-goals) and enforces the D18 value rules: the folded default is
-  // the parameter's Dart default clause (D20 removed the annotation's `defaultValue:`,
-  // so there is no second source to agree with) and the description is the
-  // parameter's doc comment; a non-nullable optional parameter with no default
-  // fails the build. The `const factory` route is deleted.
-  // ===========================================================================
-
   group('the primary-constructor route', () {
     late final LibraryElement primary;
 
@@ -4940,15 +4418,12 @@ $a2uiBaseStandIns
       );
     });
 
-    /// Reads the component whose annotated class is [componentClass] from the
-    /// primary-constructor fixture library.
     PropsModel readPrimary(String componentClass) =>
         reader.readProps(classNamed(primary, componentClass));
 
     test(
       'a primary-constructor class reads identically to the factory shape',
       () {
-        // The classifier is unchanged, only the constructor route differs.
         final PropsModel model = readPrimary('TableComponent');
         expect(model.componentName, 'Table');
         expect(model.propsClassName, 'TableComponent');
@@ -4964,8 +4439,7 @@ $a2uiBaseStandIns
         expect(field(model, 'columns').nullable, isFalse);
         expect(field(model, 'columns').description, 'Column headers');
         expect(field(model, 'striped').kind, PropFieldKind.boolean);
-        // D18 sources: the doc comment is the description, the Dart default clause
-        // the folded default.
+
         expect(field(model, 'striped').description, 'Zebra striping');
         expect(field(model, 'striped').defaultValue, false);
         expect(field(model, 'striped').dartDefault, false);
@@ -4973,7 +4447,7 @@ $a2uiBaseStandIns
         expect(field(model, 'align').kind, PropFieldKind.enumerated);
         expect(field(model, 'align').enumTypeName, 'TextAlign');
         expect(field(model, 'tabs').kind, PropFieldKind.arrayOfNestedProps);
-        // The nested class is read through the same route.
+
         final PropsModel? nested = field(model, 'tabs').nested;
         expect(nested, isNotNull);
         expect(nested!.propsClassName, 'TableTab');
@@ -4984,12 +4458,11 @@ $a2uiBaseStandIns
 
     test('the carrier oneOf folds on the primary-constructor route', () {
       final PropsModel model = readPrimary('TypedPrimaryComponent');
-      // The ref list rides the action carrier exactly as on the factory route.
+
       expect(field(model, 'url').oneOf, <Object?>[
         <String, Object?>{_kRefKey: r'common_types.json#/$defs/DataBinding'},
       ]);
-      // D20: the scalar props carry no type/format key, so nothing lands on the
-      // entry beyond what the Dart type drives.
+
       expect(field(model, 'plainString').kind, PropFieldKind.string);
       expect(field(model, 'plainString').plainType, isNull);
       expect(field(model, 'link').kind, PropFieldKind.string);
@@ -4997,9 +4470,6 @@ $a2uiBaseStandIns
     });
 
     test('the Dart default clause is the only default source', () {
-      // D18/D20: `defaultValue` and `dartDefault` both fold off the parameter's
-      // default clause; the annotation declares nothing (and after D20 it cannot),
-      // and the doc comment is the description source.
       final PropsModel model = readPrimary('DartDefaultComponent');
       expect(field(model, 'count').defaultValue, 2);
       expect(field(model, 'count').dartDefault, 2);
@@ -5011,7 +4481,6 @@ $a2uiBaseStandIns
     test(
       'a non-nullable optional parameter with no default fails the build',
       () {
-        // The same rule freezed enforces in parseAll.
         expect(
           () => readPrimary('NoDefaultComponent'),
           throwsA(
@@ -5036,8 +4505,6 @@ $a2uiBaseStandIns
       );
     });
 
-    /// Reads the component whose annotated class is [componentClass] from the
-    /// rejected-spelling fixture library.
     PropsModel readRejected(String componentClass) =>
         reader.readProps(classNamed(rejected, componentClass));
 
@@ -5094,7 +4561,6 @@ $a2uiBaseStandIns
     });
 
     test('a private constructor on a props class fails the build', () {
-      // Non-goals: only the implements route is supported.
       expect(
         () => readRejected('PrivateCtorComponent'),
         throwsA(
@@ -5109,38 +4575,35 @@ $a2uiBaseStandIns
 
     test('the const factory route is deleted outright — a factory-only props '
         'class no longer reads', () {
-      // Migration policy: hard switch, no deprecation.
       expect(
         () => readRejected('LegacyFactoryComponent'),
         throwsA(isA<InvalidGenerationSourceError>()),
       );
     });
 
-    test('a non-writable parameter declared without `final` fails the build', () {
-      // Only a `writable: A2uiWritable()` parameter may omit the keyword; a
-      // plain prop must be `final`. The message must name the required keyword.
-      expect(
-        () => readRejected('MissingFinalComponent'),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(
-              contains('MissingFinalProps'),
-              contains('text'),
-              contains('final'),
+    test(
+      'a non-writable parameter declared without `final` fails the build',
+      () {
+        expect(
+          () => readRejected('MissingFinalComponent'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('MissingFinalProps'),
+                contains('text'),
+                contains('final'),
+              ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   });
 
   group('cross-file enum', () {
     test('an enum declared in a part file resolves and is read', () async {
-      // The props class sits in the main library and the enum in its part:
-      // the reader must resolve the enum through the library's fragments and
-      // read its wire values.
       final CrossFileLibrary cross = await resolveCrossFileLibrary(
         main:
             '''
@@ -5196,30 +4659,6 @@ enum PartAlign {
     });
   });
 
-  // ===========================================================================
-  // The `@call` whitelist prop contract + the ActionContract axis — section 2
-  // spelling: both axes ride a CARRIER (`call: A2uiCall(...)`,
-  // `action: A2uiAction(...)`), never a second annotation or a flat key.
-  //
-  // The diagnostics this route adds to the reader. Each fixture breaks exactly one
-  // rule and must fail the build NAMING the offending prop; a rule that fires late
-  // (in the emitter) would let a half-declared whitelist reach the generated code.
-  //
-  // ## The API contract these tests assume
-  //
-  // * `A2uiGenProp` carries `call:` (`A2uiCall?`, whose own keys are `calls:` —
-  //   `List<FunctionSpec>` — `contract:` (`CallContract`), and `oneOf:`) and
-  //   `action:` (`A2uiAction?`, whose `contract:` is an `ActionContract`). The
-  //   contract TYPES are the ones Step 1/2 landed; only their home moved.
-  // * `PropsReader.readProps` (via the classifier / `prop_validator`) rejects a
-  //   whitelist that cannot mean anything: `calls:` with no contract, a contract
-  //   with `allowCall: false`, an empty list, or two specs sharing one agent-
-  //   facing name.
-  // * The action contract sits ONLY on `A2uiAction`, so an eventOnly value prop is
-  //   unspellable; the check these tests can run is that the action carrier still
-  //   demands the action ref type when it carries a contract.
-  // ===========================================================================
-
   group('the @call whitelist contract diagnostics', () {
     late final LibraryElement contractLibrary;
 
@@ -5230,13 +4669,10 @@ enum PartAlign {
       );
     });
 
-    /// Reads the contract fixture whose annotated class is [componentClass].
     PropsModel readContract(String componentClass) =>
         reader.readProps(classNamed(contractLibrary, componentClass));
 
     test('the valid whitelist baseline reads without a diagnostic', () {
-      // Discriminating: every rejection below must be about the contract, not
-      // about `calls:` existing at all.
       expect(() => readContract('WhitelistOkComponent'), returnsNormally);
     });
 
@@ -5258,8 +4694,6 @@ enum PartAlign {
     });
 
     test('calls: with a contract that forbids calls fails naming the prop', () {
-      // literalOnly is allowCall: false: the whitelist can never be used, so
-      // the annotation is a contradiction rather than a narrower schema.
       expect(
         () => readContract('WhitelistCallForbiddenComponent'),
         throwsA(
@@ -5277,9 +4711,6 @@ enum PartAlign {
     });
 
     test('an empty calls: list fails the build naming the prop', () {
-      // An empty whitelist means "no call may ever appear" — the prop has no
-      // reason to carry the key, and emitting an empty oneOf is invalid JSON
-      // Schema. The build must reject it, not silently fall back to the kind.
       expect(
         () => readContract('WhitelistEmptyCallsComponent'),
         throwsA(
@@ -5295,34 +4726,25 @@ enum PartAlign {
       );
     });
 
-    test('duplicate call names in calls: fail naming the prop and the name', () {
-      // Two entries whose `name` is `ping` would emit two identical `@call`
-      // const branches: the whitelist stops being a set and the decoder's
-      // name-keyed lookup becomes ambiguous. The error must name the duplicate.
-      expect(
-        () => readContract('WhitelistDuplicateCallComponent'),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(
-              contains('command'),
-              contains('ping'),
-              anyOf(contains('duplicate'), contains('twice')),
+    test(
+      'duplicate call names in calls: fail naming the prop and the name',
+      () {
+        expect(
+          () => readContract('WhitelistDuplicateCallComponent'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('command'),
+                contains('ping'),
+                anyOf(contains('duplicate'), contains('twice')),
+              ),
             ),
           ),
-        ),
-      );
-    });
-
-    // --- Step 4 (П10): AllowedCallers enforcement on the `calls:` whitelist ---
-    //
-    // A model-authored call prop whitelists the functions the model may emit as
-    // a `@call`. A `FunctionSpec` whose `allowedCallers` is `rendererOnly`
-    // designates a function the renderer alone may invoke; letting it into a
-    // prop's `calls:` would hand the model a call it is not allowed to make.
-    // The reader must reject it at build time, naming the prop, the props class,
-    // and the offending function, and stating the rendererOnly reason.
+        );
+      },
+    );
 
     test('a rendererOnly function in calls: fails the build naming the prop, '
         'the props class, and the function', () {
@@ -5345,8 +4767,6 @@ enum PartAlign {
 
     test('a rendererOnly function mixed with a valid one still fails naming '
         'the offending function', () {
-      // The valid `ping` entry must not mask the violation: the fold rejects
-      // the whole whitelist and names the rendererOnly entry specifically.
       expect(
         () => readContract('WhitelistRendererOnlyMixedComponent'),
         throwsA(
@@ -5365,9 +4785,6 @@ enum PartAlign {
     });
 
     test('an agentOnly function in calls: reads without a diagnostic', () {
-      // Control: `allowedCallers: agentOnly` is model-callable, so the
-      // rendererOnly rejection is about the caller class, not about
-      // `allowedCallers` being declared at all.
       expect(
         () => readContract('WhitelistAgentOnlyComponent'),
         returnsNormally,
@@ -5375,8 +4792,6 @@ enum PartAlign {
     });
 
     test('a rendererOrAgent function in calls: reads without a diagnostic', () {
-      // Control: `allowedCallers: rendererOrAgent` includes the model, so it
-      // is a legitimate whitelist entry.
       expect(
         () => readContract('WhitelistRendererOrAgentComponent'),
         returnsNormally,
@@ -5384,10 +4799,6 @@ enum PartAlign {
     });
 
     test('a contract that allows calls accepts a multi-call whitelist', () {
-      // The other two call-allowing contracts: literalOrCall (allowLiteral +
-      // allowCall) and dynamicValue (all three). Neither may trip the
-      // diagnostics above — they differ from callOnly only in what ELSE the
-      // value may be.
       expect(
         () => readContract('WhitelistLiteralOrCallComponent'),
         returnsNormally,
@@ -5420,16 +4831,10 @@ enum PartAlign {
     });
 
     test('a non-null contract without calls: reports as configured', () {
-      // Not on the rejection list: `contract:` alone narrows the value form and
-      // is meaningful, so it must not fail. Pinned so the new diagnostics
-      // cannot be written as "calls XOR contract".
       expect(() => readContract('ActionEventOkComponent'), returnsNormally);
     });
 
     test('the call variants fold onto the entry (calls + oneOf)', () {
-      // The whitelist and its branch list are one `variants:` list now: the
-      // function-call branch extracts to `calls`, and every variant lands in
-      // the wire-form maps the goldens pin (not a host-local spelling).
       final PropsModel model = readContract('WhitelistCallOneOfComponent');
       final PropFieldEntry entry = field(model, 'command');
       expect(
@@ -5466,22 +4871,19 @@ enum PartAlign {
       );
     });
 
-    test('an eventOnly contract on an action ref classifies the field as action', () {
-      // The contract rides the carrier without changing the kind: the field is
-      // still an action prop, restricted in what its Action schema carries.
-      final PropsModel model = reader.readProps(
-        classNamed(actionContractLibrary, 'ActionEventOkComponent'),
-      );
-      expect(field(model, 'onTap').kind, PropFieldKind.action);
-    });
+    test(
+      'an eventOnly contract on an action ref classifies the field as action',
+      () {
+        final PropsModel model = reader.readProps(
+          classNamed(actionContractLibrary, 'ActionEventOkComponent'),
+        );
+        expect(field(model, 'onTap').kind, PropFieldKind.action);
+      },
+    );
 
     test(
       'an action carrier with a contract on a scalar still fails the build',
       () {
-        // The axis is scoped to the action kind: `contract` lives on
-        // A2uiAction, so the misuse these tests CAN express is the carrier on
-        // a non-action type — and the action-ref requirement still rejects it,
-        // naming the field.
         final InterfaceElement scalar = classNamed(
           actionContractLibrary,
           'ActionOnScalarComponent',
@@ -5500,16 +4902,6 @@ enum PartAlign {
     );
   });
 
-  // ===========================================================================
-  // SECTION 2 — ONE `@A2uiGenProp` whose ROLE is a nested const carrier.
-  //
-  // These are the pins for the hard switch. The positive group runs the reader
-  // directly and asserts the MODEL (kind + the folded carrier contents); the
-  // migration group asserts the MESSAGE, and every message pin requires the
-  // guidance to name both the field and the equivalent carrier spelling — a
-  // rejection that only says "unknown key" leaves the author to guess.
-  // ===========================================================================
-
   group('the role carriers on @A2uiGenProp', () {
     late final LibraryElement carriers;
 
@@ -5520,23 +4912,15 @@ enum PartAlign {
       );
     });
 
-    /// Reads the carrier fixture whose class is [propsClass]. `readProps` takes
-    /// either shape: a class carrying `@A2uiGenComponent` rides the component
-    /// route (its props class is read off the `build` parameter), a bare props
-    /// class rides the nested route.
     PropsModel readCarrier(String propsClass) =>
         reader.readProps(classNamed(carriers, propsClass));
 
     test('@A2uiGenProp.action() classifies the field as an action prop', () {
-      // The role came from the carrier alone: a plain (non-ref) action field type
-      // would not classify, so this pins the carrier as the trigger.
       final PropsModel model = readCarrier('CarrierActionComponent');
       expect(field(model, 'onTap').kind, PropFieldKind.action);
     });
 
     test('@A2uiGenProp.action(contract:) folds the ActionContract', () {
-      // Same contract the old `@A2uiGenAction(contract:)` marker carried, now off
-      // the carrier — the CONTRACT type is unchanged, only its home moved.
       final PropsModel model = readCarrier('CarrierActionContractComponent');
       final PropFieldEntry entry = field(model, 'onTap');
       expect(entry.kind, PropFieldKind.action);
@@ -5557,30 +4941,29 @@ enum PartAlign {
       );
     });
 
-    test('@A2uiGenProp.call(contract:, variants:) folds both onto the entry', () {
-      // The two keys that used to sit flat on @A2uiGenProp now live INSIDE the
-      // carrier; the model fields they land on are unchanged.
-      final PropsModel model = readCarrier('CarrierCallComponent');
-      final PropFieldEntry entry = field(model, 'command');
-      expect(entry.kind, PropFieldKind.string);
-      expect(entry.calls, isNotNull);
-      expect(
-        // Read dynamically: the test file does not import the spec type, and the
-        // carrier's contents are the annotation package's own classes.
-        entry.calls!.map((Object? spec) => (spec as dynamic).name).toList(),
-        equals(<Object?>['ping']),
-      );
-      expect(entry.contract, isNotNull);
-      expect(
-        <Object?>[
-          (entry.contract as dynamic).allowLiteral,
-          (entry.contract as dynamic).allowBinding,
-          (entry.contract as dynamic).allowCall,
-        ],
-        equals(<Object?>[false, false, true]),
-        reason: 'the folded call contract is callOnly',
-      );
-    });
+    test(
+      '@A2uiGenProp.call(contract:, variants:) folds both onto the entry',
+      () {
+        final PropsModel model = readCarrier('CarrierCallComponent');
+        final PropFieldEntry entry = field(model, 'command');
+        expect(entry.kind, PropFieldKind.string);
+        expect(entry.calls, isNotNull);
+        expect(
+          entry.calls!.map((Object? spec) => (spec as dynamic).name).toList(),
+          equals(<Object?>['ping']),
+        );
+        expect(entry.contract, isNotNull);
+        expect(
+          <Object?>[
+            (entry.contract as dynamic).allowLiteral,
+            (entry.contract as dynamic).allowBinding,
+            (entry.contract as dynamic).allowCall,
+          ],
+          equals(<Object?>[false, false, true]),
+          reason: 'the folded call contract is callOnly',
+        );
+      },
+    );
 
     test('an A2uiWritable<T> parameter classifies the field as two-way', () {
       final PropsModel model = readCarrier('CarrierWritableComponent');
@@ -5594,36 +4977,25 @@ enum PartAlign {
       expect(field(model, 'body').kind, PropFieldKind.child);
     });
 
-    test('@A2uiGenProp.children(minItems:) classifies and carries minItems', () {
-      // After D20 the child-list carrier is the ONLY home for a child list's
-      // `minItems` (the flat `@A2uiGenProp(minItems:)` key is gone), and the
-      // published carrier still declares it — so the folded value has to reach
-      // `PropFieldEntry.minItems`, where `schema_assembler.dart` emits it.
-      final PropsModel model = readCarrier('CarrierChildListComponent');
-      final PropFieldEntry entry = field(model, 'items');
-      expect(entry.kind, PropFieldKind.childList);
-      expect(
-        entry.minItems,
-        2,
-        reason:
-            'A2uiChildList(minItems: 2) must fold onto PropFieldEntry.minItems: '
-            'annotation_reader.dart reads the carrier value (childListMinItems) '
-            'and computes effectiveMinItems but never threads it into the entry, '
-            'so the published carrier key silently drops out of the schema.',
-      );
-    });
+    test(
+      '@A2uiGenProp.children(minItems:) classifies and carries minItems',
+      () {
+        final PropsModel model = readCarrier('CarrierChildListComponent');
+        final PropFieldEntry entry = field(model, 'items');
+        expect(entry.kind, PropFieldKind.childList);
+        expect(
+          entry.minItems,
+          2,
+          reason:
+              'A2uiChildList(minItems: 2) must fold onto PropFieldEntry.minItems: '
+              'annotation_reader.dart reads the carrier value (childListMinItems) '
+              'and computes effectiveMinItems but never threads it into the entry, '
+              'so the published carrier key silently drops out of the schema.',
+        );
+      },
+    );
 
     test('the surviving flat keys work with no carrier at all', () {
-      // After D20 the flat surface is `required` and `validate` only: the
-      // description is the doc comment, the default the Dart default clause, and a
-      // prop with no carrier is a plain scalar. Nothing is fabricated for the keys
-      // the annotation no longer declares.
-      //
-      // Rides the COMPONENT route (`CarrierFlatComponent`): `validate` is a
-      // component-level flag, so the bare props class would take the nested
-      // route, where the reader hands validation to whatever nests the class and
-      // hard-codes `false` — an explicit `validate: true` could never resolve to
-      // true there (pinned by the last assertion below).
       final PropsModel model = readCarrier('CarrierFlatComponent');
       final PropFieldEntry entry = field(model, 'label');
       expect(entry.kind, PropFieldKind.string);
@@ -5631,24 +5003,20 @@ enum PartAlign {
       expect(entry.defaultValue, 'hi');
       expect(entry.dartDefault, 'hi');
       expect(entry.validate, isTrue);
-      // The other surviving flat key, and the fields whose removed keys must
-      // leave no trace.
+
       expect(field(model, 'asked').required, isTrue);
       expect(field(model, 'count').minimum, isNull);
       expect(field(model, 'link').format, isNull);
       expect(field(model, 'count').plainType, isNull);
-      // A scalar array with no carrier: still an array of strings, no minItems.
+
       expect(field(model, 'tags').kind, PropFieldKind.stringList);
       expect(field(model, 'tags').minItems, isNull);
-      // The nested route: the same props class read as a bare props class
-      // resolves every field's `validate` to false whatever the prop declares.
+
       final PropsModel nested = readCarrier('CarrierFlatProps');
       expect(field(nested, 'label').validate, isFalse);
     });
 
     test('ref variants still fold to the wire-form ref maps', () {
-      // The branch list moved with its carrier, not with the flat key: the
-      // folded maps must stay byte-identical to what the goldens pin.
       final PropsModel model = readCarrier('CarrierOneOfComponent');
       expect(field(model, 'url').oneOf, <Object?>[
         <String, Object?>{_kRefKey: r'common_types.json#/$defs/DataBinding'},
@@ -5659,9 +5027,6 @@ enum PartAlign {
     test(
       'a nested @A2uiGenProps() class keeps the arrayOfNestedProps route',
       () {
-        // Discriminating control: dropping the markers did not touch the
-        // type-driven classifications — a nested @A2uiGenProps() class still reads
-        // as arrayOfNestedProps without any carrier.
         final PropsModel model = readCarrier('CarrierNestedComponent');
         expect(field(model, 'tabs').kind, PropFieldKind.arrayOfNestedProps);
         expect(field(model, 'tabs').nested, isNotNull);
@@ -5680,7 +5045,6 @@ enum PartAlign {
       );
     });
 
-    /// Reads the removed-spelling fixture whose props class is [propsClass].
     PropsModel readRemoved(String propsClass) =>
         reader.readProps(classNamed(removed, propsClass));
 
@@ -5756,49 +5120,50 @@ enum PartAlign {
       );
     });
 
-    test('the marker with a contract shows the carrier carrying that contract', () {
-      // The whole point of the hard switch: the contract still exists, it just
-      // moves. A message that says only "unsupported annotation" is a failure.
-      expect(
-        () => readRemoved('MarkerActionContractProps'),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(
-              contains('MarkerActionContractProps'),
-              contains('onPress'),
-              contains('@A2uiGenAction'),
-              contains('action: A2uiAction(contract:'),
+    test(
+      'the marker with a contract shows the carrier carrying that contract',
+      () {
+        expect(
+          () => readRemoved('MarkerActionContractProps'),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('MarkerActionContractProps'),
+                contains('onPress'),
+                contains('@A2uiGenAction'),
+                contains('action: A2uiAction(contract:'),
+              ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
-    test('a host where the marker classes are GONE shows the same guidance', () async {
-      // The other published layout: the tombstones are deleted, so the marker
-      // reaches the reader as an UNRESOLVED annotation. The message must still
-      // name the equivalent carrier, not the generic "does not resolve" text.
-      final LibraryElement gone = await resolveMarkersGonePropsHost(
-        _kMarkerGoneFixture,
-        hostUri: 'package:my_app/lib/marker_gone_synthetic.dart',
-      );
-      expect(
-        () => reader.readProps(classNamed(gone, 'MarkerGoneProps')),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(
-              contains('MarkerGoneProps'),
-              contains('query'),
-              contains('writable: A2uiWritable()'),
+    test(
+      'a host where the marker classes are GONE shows the same guidance',
+      () async {
+        final LibraryElement gone = await resolveMarkersGonePropsHost(
+          _kMarkerGoneFixture,
+          hostUri: 'package:my_app/lib/marker_gone_synthetic.dart',
+        );
+        expect(
+          () => reader.readProps(classNamed(gone, 'MarkerGoneProps')),
+          throwsA(
+            isA<InvalidGenerationSourceError>().having(
+              (InvalidGenerationSourceError e) => e.message,
+              'message',
+              allOf(
+                contains('MarkerGoneProps'),
+                contains('query'),
+                contains('writable: A2uiWritable()'),
+              ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
     test(
       'the old flat calls:/contract: pair points at call: A2uiCall(...)',
@@ -5840,9 +5205,6 @@ enum PartAlign {
     test(
       'the CLASS-level anyOf route is gone: a plain args class reports none',
       () {
-        // Discriminating: the field-level rejection above must not be written as a
-        // blanket "any anyOf fails the build" — a clean args class still reads. D20
-        // removed `A2uiGenProps.anyOf`, so the model carries no top-level branches.
         final FunctionModel model = reader.readFunction(
           classNamed(removed, 'PlainAnyOfFunction'),
         );
@@ -5882,8 +5244,6 @@ enum PartAlign {
     });
 
     test('bindable: false fails too — the key is gone, not defaulted', () {
-      // A reader that only rejects `true` leaves the key legal, and the emitter
-      // keeps a dead field to service it.
       expect(
         () => reader.readProps(classNamed(removed, 'BindableFalseProps')),
         throwsA(
@@ -5901,37 +5261,6 @@ enum PartAlign {
     });
   });
 
-  // ===========================================================================
-  // SECTION 3 — an omitted `allowedChildren` is a LEAF.
-  //
-  // `ChildMode` is derived from TWO facts: whether the props record carries a
-  // `child`/`children` property (the slot the builder renders through), and what
-  // `@A2uiGenComponent(allowedChildren:)` says about which components may nest.
-  // Before this section, an omitted argument meant "any child" by silence — a
-  // component with no slot and no argument still got a four-parameter `build`,
-  // and the author who wanted a leaf had to remember `allowedChildren: []`.
-  //
-  // The matrix the reader must implement (fixtures in [_kAllowedChildrenMatrix]):
-  //
-  // | child prop | allowedChildren  | read as                        |
-  // |------------|------------------|--------------------------------|
-  // | none       | omitted          | LEAF — `build` arity 3         |
-  // | none       | `[]`             | LEAF — `build` arity 3         |
-  // | none       | non-empty        | those names, `build` arity 4   |
-  // | yes        | omitted          | unconstrained slot, arity 4    |
-  // | yes        | non-empty        | slot ∩ names, `build` arity 4  |
-  // | yes        | `[]`             | error (unchanged rejection)    |
-  //
-  // "Any child with no child prop" is no longer reachable by omission: omission
-  // and an explicit `null` are indistinguishable on an annotation, so it needs
-  // the explicit `@A2uiGenComponent(allowAnyChild: true)` opt-in — which conflicts
-  // with a spelled `allowedChildren:` and with a child prop alike.
-  //
-  // `PropValidator.validateBuilderSignature`'s leaf message distinguishes the two
-  // leaf spellings, so an author with the wrong `build` arity is told WHICH
-  // argument to look at.
-  // ===========================================================================
-
   group('section 3 — omitted allowedChildren is a leaf', () {
     late final LibraryElement matrix;
     late final LibraryElement astFoldMatrix;
@@ -5947,7 +5276,6 @@ enum PartAlign {
       );
     });
 
-    /// Reads the section-3 component [componentClass] through the constant route.
     PropsModel readMatrix(String componentClass) =>
         reader.readProps(classNamed(matrix, componentClass));
 
@@ -5962,8 +5290,6 @@ enum PartAlign {
       return (thrown! as InvalidGenerationSourceError).message;
     }
 
-    /// The message the reader throws for the section-3 component
-    /// [componentClass], failing the test when it does not throw.
     String matrixFailure(String componentClass) {
       Object? thrown;
       try {
@@ -5974,7 +5300,6 @@ enum PartAlign {
       return matrixFailureMessage(thrown, componentClass);
     }
 
-    /// [matrixFailure] on the declaration-AST file set.
     String astMatrixFailure(String componentClass) {
       Object? thrown;
       try {
@@ -5985,8 +5310,6 @@ enum PartAlign {
       return matrixFailureMessage(thrown, componentClass);
     }
 
-    /// The computed constant of the `@A2uiGenComponent` on the section-3 component
-    /// [componentClass] — the premise the constant-route pins are checked against.
     DartObject? annotationConstant(String componentClass) {
       final InterfaceElement component = classNamed(matrix, componentClass);
       for (final ElementAnnotation meta in component.metadata.annotations) {
@@ -5996,8 +5319,6 @@ enum PartAlign {
       return null;
     }
 
-    // --- no child property -------------------------------------------------
-
     test('the argument omitted reads as a leaf', () {
       final PropsModel model = readMatrix('OmittedLeafComponent');
       expect(model.allowedChildren, isNull);
@@ -6006,9 +5327,6 @@ enum PartAlign {
     });
 
     test('allowAnyChild: false — the default spelled out — is inert', () {
-      // The flag must not be read as "any child" merely because the author
-      // spelled the key; only `true` opts in. Spelling it off must derive exactly
-      // like spelling nothing, or the published default is a behaviour change.
       final PropsModel model = readMatrix('AllowAnyChildOffComponent');
       expect(model.allowedChildren, isNull);
       expect(model.childMode, ChildMode.none);
@@ -6020,35 +5338,31 @@ enum PartAlign {
       );
     });
 
-    test('the allowAnyChild key reaches the reader through the constant route', () {
-      // The premise the conflict checks below need. `allowAnyChild: true` and
-      // `allowAnyChild: false` must NOT fold to the same thing: a reader that
-      // reads only name/description/allowedParents/allowedChildren/validate sees
-      // both as the default, silently reads the opt-in as a leaf, and can never
-      // see the conflict either.
-      final DartObject? flagOn = annotationConstant('AnyChildComponent');
-      final DartObject? flagOff = annotationConstant(
-        'AllowAnyChildOffComponent',
-      );
-      expect(flagOn, isNotNull, reason: 'the fixture annotation must fold');
-      expect(flagOff, isNotNull, reason: 'the fixture annotation must fold');
-      expect(
-        flagOn!.getField('allowAnyChild')?.toBoolValue(),
-        isTrue,
-        reason:
-            'the stand-in must declare the key, or the analyzer rejects the '
-            'fixture before the reader ever sees it',
-      );
-      expect(
-        flagOff!.getField('allowAnyChild')?.toBoolValue(),
-        isFalse,
-        reason: 'the published default is off',
-      );
-    });
+    test(
+      'the allowAnyChild key reaches the reader through the constant route',
+      () {
+        final DartObject? flagOn = annotationConstant('AnyChildComponent');
+        final DartObject? flagOff = annotationConstant(
+          'AllowAnyChildOffComponent',
+        );
+        expect(flagOn, isNotNull, reason: 'the fixture annotation must fold');
+        expect(flagOff, isNotNull, reason: 'the fixture annotation must fold');
+        expect(
+          flagOn!.getField('allowAnyChild')?.toBoolValue(),
+          isTrue,
+          reason:
+              'the stand-in must declare the key, or the analyzer rejects the '
+              'fixture before the reader ever sees it',
+        );
+        expect(
+          flagOff!.getField('allowAnyChild')?.toBoolValue(),
+          isFalse,
+          reason: 'the published default is off',
+        );
+      },
+    );
 
     test('an explicit empty allowedChildren still reads as a leaf', () {
-      // The pre-section-3 spelling, kept working: the example components drop
-      // `allowedChildren: []` because omission now says the same thing.
       final PropsModel model = readMatrix('DeclaredEmptyLeafComponent');
       expect(model.allowedChildren, isEmpty);
       expect(model.childMode, ChildMode.none);
@@ -6069,16 +5383,12 @@ enum PartAlign {
     test(
       'a non-empty list with no child prop names them and takes buildChild',
       () {
-        // The names constrain WHICH components may nest; the slot the builder
-        // renders children through exists on the renderer side regardless.
         final PropsModel model = readMatrix('NamedChildrenComponent');
         expect(model.allowedChildren, <String>['Button', 'Card']);
         expect(model.childMode, ChildMode.buildChild);
         expect(model.takesBuildChild, isTrue);
       },
     );
-
-    // --- the allowAnyChild opt-in -----------------------------------------
 
     test(
       'allowAnyChild: true is the only way to have any child with no slot',
@@ -6090,22 +5400,22 @@ enum PartAlign {
       },
     );
 
-    test('allowAnyChild: false beside a declared empty list is not a conflict', () {
-      // The conflict keys on the flag being ON. A reader that rejects the KEY
-      // whenever `allowedChildren:` is also spelled makes the published default
-      // (`allowAnyChild: false`) unusable on every leaf that spells the list.
-      expect(
-        () => readMatrix('AllowAnyChildOffConflictComponent'),
-        returnsNormally,
-      );
-      final PropsModel model = readMatrix('AllowAnyChildOffConflictComponent');
-      expect(model.childMode, ChildMode.none);
-      expect(model.takesBuildChild, isFalse);
-    });
+    test(
+      'allowAnyChild: false beside a declared empty list is not a conflict',
+      () {
+        expect(
+          () => readMatrix('AllowAnyChildOffConflictComponent'),
+          returnsNormally,
+        );
+        final PropsModel model = readMatrix(
+          'AllowAnyChildOffConflictComponent',
+        );
+        expect(model.childMode, ChildMode.none);
+        expect(model.takesBuildChild, isFalse);
+      },
+    );
 
     test('allowAnyChild: true conflicts with an empty allowedChildren', () {
-      // The premise the conflict check needs: the key must be visible to the
-      // reader even when the constant folds, so the AST route has to carry it too.
       expect(
         annotationConstant('AnyChildWithEmptyComponent')
             ?.getField('allowAnyChild')
@@ -6138,8 +5448,6 @@ enum PartAlign {
     });
 
     test('allowAnyChild: true conflicts with a child property', () {
-      // The slot already decides how children arrive; the flag would say
-      // something the props record cannot express.
       final String message = matrixFailure('AnyChildWithSlotComponent');
       expect(
         message,
@@ -6150,8 +5458,6 @@ enum PartAlign {
         ),
       );
     });
-
-    // --- with a child property --------------------------------------------
 
     test(
       'a child prop with the argument omitted keeps an unconstrained slot',
@@ -6182,17 +5488,11 @@ enum PartAlign {
     );
 
     test('a child prop beside an empty list is still an error', () {
-      // Unchanged rejection: a slot and "no children" contradict, and the
-      // message names the offending field.
       final String message = matrixFailure('SlotEmptyComponent');
       expect(message, allOf(contains('items'), contains('allowedChildren')));
     });
 
-    // --- the AST fallback route -------------------------------------------
-
     test('the AST fallback reads allowAnyChild too', () {
-      // The premise: the non-const `A2uiGenComponent` constructor must leave the
-      // application unfoldable, or this group pins the constant route twice.
       final InterfaceElement component = classNamed(
         astFoldMatrix,
         'AstAnyChildComponent',
@@ -6224,8 +5524,6 @@ enum PartAlign {
     });
 
     test('the AST fallback turns an omitted argument into a leaf', () {
-      // The other half of the route: with nothing spelled, the fallback must
-      // reach the same leaf the constant route reaches, not the old "any child".
       final PropsModel model = reader.readProps(
         classNamed(astFoldMatrix, 'AstLeafOmittedComponent'),
       );
@@ -6235,9 +5533,6 @@ enum PartAlign {
     });
 
     test('the AST fallback sees the allowAnyChild conflict too', () {
-      // A fallback that folds `allowedChildren` but drops `allowAnyChild` reads
-      // this as a plain named list and the build passes — so the conflict is what
-      // proves the key reached the reader on this route.
       final InterfaceElement component = classNamed(
         astFoldMatrix,
         'AstAnyChildConflictComponent',
@@ -6265,40 +5560,6 @@ enum PartAlign {
     });
   });
 
-  // ===========================================================================
-  // STEP 3 REGRESSION (item 2), re-spelled for section 2 — the AST-fallback
-  // `PropAnnotation` must fold a NESTED CARRIER, not just flat keys.
-  //
-  // `annotation_reader.dart` builds the `@A2uiGenProp` data on two routes. The
-  // constant route (`propValue != null`) sets `calls:` and `contract:`. The
-  // declaration-AST fallback (`else if (propArgsFor() case ...)`) builds a
-  // `PropAnnotation` that sets NEITHER — so a prop whose annotation only folds
-  // off the AST loses its whitelist entirely, exactly as the const-alias case
-  // does on the constant route.
-  //
-  // Under the carrier shape the fallback has to do strictly more work: the
-  // whitelist is no longer a flat key, it is the `calls:`/`contract:` of a
-  // **nested const object** (`call: A2uiCall(...)`), and the action axis is
-  // another one (`action: A2uiAction(...)`). Both props below ride the carrier
-  // form, so this group is the section-2 gate on the AST route.
-  //
-  // No existing test reaches that fallback: under the fully-resolved
-  // canonical-URI harness every `@A2uiGenProp` constant computes. The fixture
-  // below forces it by making the `A2uiGenProp` **constructor non-`const`**
-  // (see [kCarrierAnnotationStandInsAstFold]), the same trigger
-  // `kCanonicalAnnotationStandInsUnresolvableConsts` uses for
-  // `A2uiGenComponent`/`A2uiGenFunction`.
-  //
-  // The prop also rides the const ALIAS spec shape, so this is the real
-  // generated-code combination: an aliased `FunctionSpec` folded off the AST.
-  //
-  // ## What the fix must satisfy
-  //
-  // The fallback `PropAnnotation` must fold the carriers' contents too — through
-  // the same `const_eval` folders the constant route uses, extended to resolve a
-  // const alias to another class's const field.
-  // ===========================================================================
-
   group(
     'the AST fallback folds the call: and action: carriers (Step 3 regression)',
     () {
@@ -6312,10 +5573,6 @@ enum PartAlign {
       });
 
       test('the fixture really does reach the AST fallback', () {
-        // The premise for the test below: if the annotation constant computed,
-        // the reader would take the constant route and the assertion would pin
-        // nothing. The non-const `A2uiGenProp` constructor must leave the
-        // application unfoldable.
         final InterfaceElement propsClass = classNamed(
           astFoldLibrary,
           'AstWhitelistProps',
@@ -6336,35 +5593,10 @@ enum PartAlign {
               'whole point is the declaration-AST fallback)',
         );
       });
-
-      // BLOCKER (production, annotation_reader.dart): the declaration-AST
-      // fallback cannot read named-constructor `@A2uiGenProp` annotations at
-      // all. `annotationArguments`/`_declaresNamed` match `meta.name.name`
-      // against 'A2uiGenProp', but for `@A2uiGenProp.action(...)` the V1 AST
-      // name is the dotted 'A2uiGenProp.action', so `propArgsFor()` returns
-      // null and the whole annotation is dropped on the AST route (verified
-      // empirically: `readFieldAnnotations` yields action=false, prop=null
-      // for both params below). The constant route is unaffected. The two
-      // threading assertions that used to live here (calls/contract and
-      // actionContract surviving the AST fold, incl. the aliased
-      // `AstGreetFunction.spec`) must be restored once annotation name
-      // matching splits the qualified name; they cannot pass from tests alone.
     },
   );
 }
 
-/// The AST-route whitelist fixture: the **const alias** spec shape (the real
-/// generated code: `spec` re-declared from another class's const field) on a prop
-/// whose `@A2uiGenProp` only the AST fallback can read.
-///
-/// * `AstGreetFunction.spec` — the alias to `$AstGreetFunction.spec`; the base
-///   carries the direct `FunctionSpec` construction.
-/// * `AstWhitelistProps.command` — `call: A2uiCall(calls:, contract:)`. Both
-///   carrier keys must survive the AST fold: the whitelist is the prop's
-///   contract, and an annotation the fallback reads must not silently lose it.
-/// * `AstWhitelistProps.onTap` — `action: A2uiAction(contract:)`: a SECOND nested
-///   carrier on the same unresolvable annotation, so the fallback has to fold
-///   more than the one shape it may special-case.
 const String _kAstFoldWhitelistSource =
     '''
 $_kCoreEnums
@@ -6408,24 +5640,14 @@ mixin _\$AstWhitelistProps {
 }
 ''';
 
-/// The AST-route whitelist fixture (Step 3, item 2): the `@A2uiGenProp`
-/// arguments are reachable ONLY through `annotation_reader.dart`'s declaration
-/// AST fallback, so this is the fixture that pins that route.
 const String kAstFoldWhitelistSource = _kAstFoldWhitelistSource;
 
-/// A main library plus its `part` files, resolved together.
 class CrossFileLibrary {
   CrossFileLibrary(this.library);
 
-  /// The resolved main library (parts included).
   final LibraryElement library;
 }
 
-/// Resolves a `part`/`part of` pair beside the canonical-URI annotation
-/// stand-ins and the trusted core file: [main] is the host library's source
-/// and each entry of [parts] rides along under `lib/` beside it. The part
-/// files are not resolved as standalone libraries: the host's own full
-/// resolution pulls their fragments through with it.
 Future<CrossFileLibrary> resolveCrossFileLibrary({
   required String main,
   required Map<String, String> parts,

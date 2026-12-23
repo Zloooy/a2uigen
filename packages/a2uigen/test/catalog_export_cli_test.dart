@@ -1,27 +1,3 @@
-/// Thin CLI contract tests for `bin/generate_catalog_json.dart` (Step 1:
-/// tests first — the bin entry point does not exist yet, so every test here
-/// fails until the implementation lands).
-///
-/// The CLI is a thin `main()` over the library run function (the
-/// `bin/props_from_schema.dart` pattern): positional args
-/// `<project-directory> <output-directory>`, optional repeatable
-/// `--catalog <name>`, `--pretty` / `--no-pretty`, `--stdout`, `--help`, and
-/// the metadata overrides `--title` / `--description` / `--protocol-version`.
-/// Exit 0 on success; non-zero on any error with the diagnostic on stderr.
-/// It is also runnable as `dart run a2uigen:generate_catalog_json ...`.
-///
-/// ## The `--stdout` contract (per PLAN.md)
-///
-/// `--stdout` is a DIAGNOSTIC switch, default ON: the CLI prints the
-/// generated JSON paths / a summary to stdout. It is NOT a "dump the document
-/// to stdout instead of writing files" mode — files are always written to the
-/// output directory on a successful run. These tests pin: (a) a successful
-/// run prints the emitted paths/summary on stdout by default, (b) `--stdout`
-/// is accepted explicitly and keeps that behavior, and (c) files are written
-/// regardless.
-///
-/// These tests only pin argument handling, exit codes, and the stderr/stdout
-/// contract — the document shape is pinned by `catalog_json_export_test.dart`.
 library;
 
 import 'dart:convert';
@@ -31,24 +7,16 @@ import 'package:test/test.dart';
 
 import 'catalog_export_fixture.dart';
 
-/// The a2uigen package root, resolved relative to the test cwd
-/// (`dart test` runs from `packages/a2uigen/`).
 final String _packageRoot = io.Directory.current.absolute.path;
 
-/// The CLI's executable, invoked directly from the package. The `dart` binary
-/// is located by the shared harness's [dartExecutable].
 final List<String> _cliInvocation = <String>[
   dartExecutable(),
   'run',
   '$_packageRoot/bin/generate_catalog_json.dart',
 ];
 
-/// Every CLI invocation spawns an analyzer-backed process; the default 30s
-/// test timeout is too tight.
 const Timeout _cliTimeout = Timeout(Duration(minutes: 3));
 
-/// Result of a CLI invocation: exit code plus captured stdout/stderr.
-/// [toString] is the diagnostic shown in test failure reasons.
 class CliRun {
   CliRun(this.exitCode, this.stdout, this.stderr);
 
@@ -90,7 +58,7 @@ void main() {
       expect(run.stderr, contains('<project-directory>'));
       expect(run.stderr, contains('<output-directory>'));
       expect(run.stderr, contains('--catalog'));
-      // The usage documents the stdout diagnostic as default-on (PLAN.md).
+
       expect(
         run.stderr.toLowerCase(),
         contains('stdout'),
@@ -175,7 +143,7 @@ void main() {
         contains('table_catalog_definition.json'),
         reason:
             'the stdout diagnostic (generated JSON paths / summary, '
-            'default on per PLAN.md) names the emitted file',
+            'default on) names the emitted file',
       );
     }, timeout: _cliTimeout);
 
@@ -200,8 +168,7 @@ void main() {
               .toList(),
           <String>['card_catalog_definition.json'],
         );
-        // The stdout diagnostic names the one emitted file and does not list
-        // the unselected catalog.
+
         expect(good.stdout, contains('card_catalog_definition.json'));
         expect(
           good.stdout,
@@ -223,10 +190,6 @@ void main() {
 
     test('--stdout is accepted and keeps the default diagnostic behavior '
         '(paths/summary on stdout, files still written)', () async {
-      // Per PLAN.md `--stdout` is the default-on diagnostic switch, NOT a
-      // "print the document instead of writing files" mode. Passing it
-      // explicitly must be accepted and must not change the file-writing
-      // contract.
       final io.Directory project = writeProjectFixture(<String, String>{
         'lib/table_catalog.dart': kExportFixtureSource,
       });
@@ -285,8 +248,7 @@ void main() {
               .readAsStringSync(),
           contains('"protocolVersion": "1.0"'),
         );
-        // The override applies ONLY to the explicitly selected catalog: the
-        // unselected catalog is untouched by the same flag on a later run.
+
         final CliRun other = await runCli(<String>[
           project.path,
           '${project.path}/out2',
@@ -355,9 +317,6 @@ class BrokenCatalogDefinition {}
     }, timeout: _cliTimeout);
 
     test('runs as `dart run a2uigen:generate_catalog_json`', () async {
-      // The package's own resolved config (cwd = packages/a2uigen)
-      // already maps `a2uigen` to this package root, so running from
-      // here resolves the executable without a pub get.
       final io.Directory project = writeProjectFixture(<String, String>{
         'lib/table_catalog.dart': kExportFixtureSource,
       });

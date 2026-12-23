@@ -1,14 +1,3 @@
-/// Contract tests for the golden-file plumbing in `support/golden_files.dart`
-/// (S0.2 baseline).
-///
-/// The two golden gates (`part_golden_test.dart`, `catalog_json_golden_test.dart`)
-/// are only as trustworthy as this plumbing, so its own behaviour is pinned
-/// here — including the acceptance requirement that a mismatch FAILS WITH A
-/// DIFF rather than a bare "not equal".
-///
-/// These tests never touch the real `test/goldens/` tree: [expectGolden] is
-/// exercised against a temp package root, reached by running the calls in an
-/// [io.Directory] whose cwd is a scratch directory (see [inDirectory]).
 library;
 
 import 'dart:io' as io;
@@ -240,7 +229,7 @@ void main() {
           'body\n',
           reason: 'the captured text is the artifact plus one trailing newline',
         );
-        // …and from then on the gate passes on the same artifact.
+
         expectGolden(
           golden: 'nested/deep/captured.part',
           generated: 'body',
@@ -252,8 +241,6 @@ void main() {
   });
 }
 
-/// Runs [body] with the process cwd set to [directory] — the way `flutter
-/// test` sets the cwd to the package root, which is what [goldenPath] reads.
 T inDirectory<T>(String directory, T Function() body) {
   final String previous = io.Directory.current.path;
   io.Directory.current = directory;

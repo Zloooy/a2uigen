@@ -1,6 +1,3 @@
-/// [PropsModel] / [FunctionModel] class/base/method name pins, plus the
-/// `childMode` / `takesBuildChild` derivation the whole pipeline keys on (section
-/// 3: an omitted `allowedChildren` is a leaf).
 library;
 
 import 'package:a2uigen/src/props_model.dart';
@@ -40,7 +37,7 @@ FunctionModel alertFunctionModel() {
       ),
     ],
     returnType: A2uiReturnType.string,
-    // The void body: the emitter's execute-forwarding branches on this.
+
     bodyReturnsVoid: true,
     functionClassName: 'AlertFunction',
     functionBaseName: r'$AlertFunction',
@@ -84,7 +81,6 @@ void main() {
     );
 
     test('builderName carries the build method name', () {
-      // build METHOD name, not the old `buildTable` helper spelling.
       expect(tablePropsModel().builderName, 'build');
     });
 
@@ -98,12 +94,7 @@ void main() {
     test('the derived getters are unchanged by the new fields', () {
       final PropsModel model = tablePropsModel();
       expect(model.hasWritable, isFalse);
-      // Section 3 re-spells the DEFAULT: this model declares no child/children
-      // prop and carries no `allowedChildren`, and an omitted `allowedChildren`
-      // is a leaf, not "any child". The old pin read `ChildMode.buildChild` /
-      // `takesBuildChild isTrue` here — the pin moved with the semantics, and the
-      // full matrix is pinned in the "ChildMode derives from allowedChildren and
-      // the child props" group below.
+
       expect(model.childMode, ChildMode.none);
       expect(model.takesBuildChild, isFalse);
       expect(model.nestedFields, isEmpty);
@@ -111,9 +102,6 @@ void main() {
   });
 
   group('ChildMode derives from allowedChildren and the child props', () {
-    /// The same shape as [tablePropsModel] — one scalar field, no child prop —
-    /// with the component-side `allowedChildren` argument spelled as [children]
-    /// (null meaning the argument is omitted).
     PropsModel slotFreeModel(List<String>? children) => PropsModel(
       propsClassName: 'NoteProps',
       componentName: 'Note',
@@ -132,8 +120,6 @@ void main() {
       ],
     );
 
-    /// A model carrying one child property of [kind] (`child` or `childList`)
-    /// beside a scalar, with `allowedChildren` spelled as [children].
     PropsModel slotModel(PropFieldKind kind, List<String>? children) =>
         PropsModel(
           propsClassName: 'PanelProps',
@@ -166,8 +152,6 @@ void main() {
     });
 
     test('omitted and an explicit empty list derive identically', () {
-      // The whole point of section 3: silence no longer means "any child", so the
-      // two spellings must not diverge into different builder arities.
       expect(
         slotFreeModel(null).childMode,
         slotFreeModel(const <String>[]).childMode,
@@ -179,8 +163,6 @@ void main() {
     });
 
     test('a non-empty allowedChildren with no child prop takes buildChild', () {
-      // The names constrain WHICH components may nest; the slot the builder
-      // renders children through exists on the renderer side regardless.
       final PropsModel model = slotFreeModel(const <String>['Button', 'Card']);
       expect(model.allowedChildren, <String>['Button', 'Card']);
       expect(model.childMode, ChildMode.buildChild);
@@ -216,12 +198,6 @@ void main() {
     );
 
     test('only a child or child-list property is a slot', () {
-      // The derivation must not mistake any other structured property for a child
-      // slot: on an omitted `allowedChildren` every one of these still reads as a
-      // leaf. (A child property beside an EMPTY list is not modeled here — the
-      // reader rejects that contradiction, see props_reader_test.dart; it is not
-      // the getter's rule.) FAILS before section 3: the omitted argument still
-      // derives `buildChild` for every kind in the list.
       for (final PropFieldKind kind in <PropFieldKind>[
         PropFieldKind.nestedProps,
         PropFieldKind.arrayOfNestedProps,
@@ -277,20 +253,17 @@ void main() {
     test(
       'bodyReturnType carries the Dart spelling of the call return type',
       () {
-        // void function spells `void`.
         expect(alertFunctionModel().bodyReturnType, 'void');
       },
     );
 
     test('bodyReturnType carries the Dart spelling for a value return too', () {
-      // value-returning side spells 'String'.
       expect(formatPriceFunctionModel().bodyReturnType, 'String');
     });
 
     test(
       'bodyReturnType rides beside bodyReturnsVoid without replacing it',
       () {
-        // coexists with bodyReturnsVoid.
         final FunctionModel model = alertFunctionModel();
         expect(model.bodyReturnsVoid, isTrue);
         expect(model.bodyReturnType, 'void');
@@ -323,7 +296,6 @@ void main() {
   group('the class names are independent of the contract names', () {
     test('a contract name that is not a prefix of the class names still '
         'round-trips', () {
-      // class names come from the AST, not the contract `name`.
       final PropsModel model = PropsModel(
         propsClassName: 'MetricCardProps',
         componentName: 'KPI',

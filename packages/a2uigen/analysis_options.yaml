@@ -8,3 +8,4 @@ linter:
   rules:
     - no_dynamic_casts
     - avoid_dynamic_calls
+    - avoid_annotating_with_dynamic

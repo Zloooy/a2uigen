@@ -9,7 +9,7 @@ class $SetDataFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
     'setData',
     <String, Object?>{'type': 'object', 'properties': <String, Object?>{'path': <String, Object?>{'oneOf': <Object?>[<String, Object?>{'type': 'string'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@path': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@path'], 'commonTypesRef': 'common_types.json#/\$defs/DataBinding'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@call': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@call'], 'commonTypesRef': 'common_types.json#/\$defs/FunctionCall'}], 'commonTypesRef': 'common_types.json#/\$defs/DynamicString', 'description': 'The data path to write, e.g. "/form/name"'}, 'value': <String, Object?>{'description': 'The value to store at the path'}}, 'required': <Object?>['path', 'value'], 'unevaluatedProperties': false},
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Writes a value to a path in the surface data model. Every component bound to that path updates. Use it from a component action such as a Button\'s onPress to change what the surface shows. This function has no return value.',
   );
 

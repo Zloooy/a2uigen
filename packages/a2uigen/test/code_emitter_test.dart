@@ -1,110 +1,3 @@
-/// Contract tests for code emission (`CodeEmitter` + `PropsGenerator`).
-///
-/// From an `@A2uiGenProps()` class + the `@A2uiGenComponent`-annotated
-/// implementation class + `@A2uiGenCatalog` definition class, the generator emits
-/// into the part file (no imports: a `part` file resolves through the host's
-/// own imports):
-///
-/// 1. `final ComponentApi <camel>ComponentApi = ...` — `name` from the
-///    annotation, `schema` = `Schema.fromMap(<SchemaAssembler marker map>)`
-///    inlined verbatim, plus `allowedParents`/`allowedChildren`;
-/// 2. `<propsClass> <camel>PropsFrom(ComponentProps raw, ComponentNode<`
-///    `ComponentImplementation> node)` — the decoder (S2.4: it gains the node so
-///    a writable write-back can surface an error, D15), one codec decode per
-///    value field [PropFieldKind] (the `action`/`child`/`childList`/`call` role
-///    carriers keep their raw reads);
-/// 3. `class $<Pascal>Component extends ComponentImplementation` — the
-///    `$`-base whose `super(builder: ...)` closure forwards to the annotated
-///    class's static `build` (leaf: 3 positional args, the 4th dropped as
-///    `Object? _`; child-bearing: 4 with `buildChild`), and which declares the
-///    `static const ComponentSpec spec` carrier the catalog lists;
-/// 4. The per-catalog registry: the
-///    `final List<ComponentImplementation> <catalog>Components = ...` list plus
-///    the `CatalogImplementation <catalog>CatalogFrom(...)` composition carrying
-///    the Weight def so the schema markers resolve.
-///
-/// ## The API contract these tests assume
-///
-/// * `CodeEmitter` (no-arg constructor) with `String emitComponent(PropsModel
-///   model)` (one component's full chunk; S2.4 decodes every value field through
-///   a codec, so no `_a2uiWriterFor` helper is emitted), `String
-///   emitCatalog(CatalogModel catalog)`, and an optional `emitted` dedup set
-///   (key `'list'` for the raw-map list helper).
-/// * `CatalogModel` with named parameters `catalogId`, `instructions`,
-///   `definitionClassName`, `components`.
-/// * `PropsGenerator` with `String generateLibrary(LibraryElement library)` —
-///   reads every component, emits every chunk, and appends the
-///   `@A2uiGenCatalog` registry chunk. Throws for a catalog naming a component
-///   the library has no props model for.
-///
-/// ## Identifier naming
-///
-/// All identifiers derive from the model: `<camel>ComponentApi`,
-/// `<camel>PropsFrom` (returning the hand-written props class), the
-/// `$<Pascal>Component` `$`-base, and the registry `a2ui` + PascalCase(base) +
-/// `Components` / `<lowerFirst(base)>CatalogFrom` (from the definition class
-/// name with the `CatalogDefinition` suffix stripped). No generated enum
-/// types: an `enumerated` field's type is the hand-written enum class,
-/// referenced bare in the decoder.
-///
-/// ## The decoder recipes (per PropFieldKind) — S2.4 codec decoding
-///
-/// Since S2.4 every VALUE field (everything except the `action`/`child`/
-/// `childList`/`call` role carriers) is decoded through a codec constant
-/// (D8/D11), not through a hand-written `ComponentProps` accessor recipe. The
-/// component decoder's signature is
-/// `<propsClass> <camel>PropsFrom(ComponentProps raw, ComponentNode`
-/// `<ComponentImplementation> node)` and the function-args decoder's is
-/// `<argsClass> <camel>ArgsFrom(Map<String, Object?> raw, DataContext context)`.
-///
-/// For one value field named `k` the emitter hoists a decode local and applies
-/// the D14 fallback chain to its result:
-///
-/// * the decode local: `final <T>? kDecoded = <codec>.decode(`
-///   `A2uiCodec.unwrapDeep(raw['k']), <ctx>);` where `<ctx>` is
-///   `A2uiComponentCodecContext(key: 'k', props: raw)` on the component route
-///   and `A2uiFunctionCodecContext(key: 'k', args: raw, dataContext: context)`
-///   on the args route;
-/// * `<codec>` is a shipped leaf constant (`string`/`boolean`/`integer`/
-///   `number`/`stringList`/`booleanList`/`numberList`/`any`/`dynamicValue`) for
-///   a scalar/list kind, or a generated `<lowerCamelTypeName>Codec` constant
-///   for a structural enum / nested props class (D11);
-/// * the constructor argument is `k: kDecoded` for a nullable/optional field,
-///   or `k: kDecoded ?? <dartDefault> ?? <shipped>` for a required
-///   non-nullable one (D14). The shipped per-kind fallback is the zero value
-///   (`''` / `0` / `false` / `<String>[]` / …); for an enum it is
-///   `<EnumType>.<firstMember>`; an annotated default is spelled
-///   `<EnumType>.fromJson('<wire>')`. Only a USER field-level codec
-///   (D9 level 4) contributes a `?? <codec>.fallback` rung: a generated
-///   enum/nested codec and the shipped constants declare no fallback, so
-///   counting theirs would mask the missing-fallback build error — a required
-///   non-nullable field with NO rung at all (a single nested object, a
-///   `dynamicValue`) fails the build naming the field and its owner.
-///
-/// The `arrayOfNestedProps` field is assembled per element (D10): the decode
-/// local maps each unwrapped element through the element's generated codec.
-///
-/// The role carriers keep their pre-S2.4 recipes — `raw.child/children/action`
-/// on the component route, the raw-map cast on the args route — because they
-/// are not `A2uiCodec` instances (D11).
-///
-/// A two-way (`writable`) field's write-back guards a null — `value == null ?
-/// null :` and only then encodes, since the codec's `encode` takes a non-null
-/// value; a non-nullable writable encodes directly. The write catches
-/// `A2uiDataError` and dispatches an `A2uiRendererError` on the surface (D15);
-/// see the `D15 — writable write-back dispatches A2uiRendererError` group.
-///
-/// ## Catalog composition
-///
-/// The generated composition copies the definition's getters, takes REQUIRED
-/// `components`/`functions` parameters (DECIDED: the registries are `final`
-/// and cannot be parameter defaults), and inlines the SchemaAssembler's
-/// `lastCatalogDefinitions` (`{'Weight': {...}}`) as `definitions:`.
-///
-/// ## String-matching convention
-///
-/// Assertions are `contains(...)` over the emitted chunk; multi-line
-/// assertions pin the exact line breaks `dart format width=80` preserves.
 library;
 
 import 'dart:io' as io;
@@ -126,13 +19,6 @@ import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'synthetic_library.dart';
 
-// -----------------------------------------------------------------------------
-// Synthetic sources
-// -----------------------------------------------------------------------------
-
-/// The `a2ui_core` enums the function fixtures spell on the annotation. They
-/// live in the HOST, not in the canonical annotation file, so these
-/// declarations are the only ones in scope.
 const String _kCoreEnums = '''
 /// The `a2ui_core` return-type enum stand-in (`catalog.dart:78`) with the
 /// published member order — the reader maps the annotation value by name.
@@ -160,30 +46,6 @@ enum AllowedCallers {
 }
 ''';
 
-/// The canonical `package:a2uigen_annotation/src/annotations.dart` stand-in in
-/// the **Step 2 carrier shape** every fixture below spells:
-///
-/// * one `@A2uiGenProp` per property; its ROLE rides a nested const carrier
-///   (`action:` / `call:` / `writable:` / `child:` / `children:`), never a second
-///   marker — the four role markers are gone from the recognized set;
-/// * `@A2uiGenProps(anyOf: ...)` — the class-level branch list sits on the props
-///   marker, not on a field `@A2uiGenProp`;
-/// * the flat `oneOf` / `anyOf` / `bindable` / `calls` / `contract` keys stay
-///   *declared* on `A2uiGenProp` only so the reader's migration rejections are
-///   reachable (a key the host cannot spell is an analyzer error the reader
-///   never sees). Nothing in the fixtures below uses them.
-///
-/// It lives here because the harness-owned stand-ins in `synthetic_library.dart`
-/// (`kCanonicalAnnotationStandInsWithoutCoreEnums`, which [_resolveHost] used)
-/// still declare the pre-Step 2 flat shape — an arg-less `A2uiGenProps`, no
-/// carriers, and the four role markers — so the spellings this step requires
-/// would not compile against them. Widening those shared stand-ins is
-/// `synthetic_library.dart`'s own migration; until then this file carries the
-/// shape it tests, exactly as `const_eval_test.dart` and `schema_emitter_test.dart`
-/// fork their own.
-///
-/// Like the stand-in it replaces, this file omits the two `a2ui_core` enums: the
-/// fixtures declare them in the host through [_kCoreEnums].
 const String _kStep2Annotations =
     '''
 $a2uiActionContractStandIn
@@ -336,14 +198,6 @@ class FunctionSpec {
 }
 ''';
 
-/// The barrel for [_kStep2Annotations]: the surviving annotations, the five
-/// carriers, both contracts, the spec carriers and the refs. The shared
-/// `kCanonicalAnnotationBarrelWithoutCoreEnums` cannot be reused: its `show` list
-/// predates the carriers and names none of `A2uiAction` / `A2uiCall` /
-/// `A2uiWritable` / `A2uiChild` / `A2uiChildList`, so a fixture could not spell a
-/// carrier. The four removed markers are deliberately ABSENT — this step's
-/// fixtures never spell them, and their migration diagnostic is pinned in
-/// `props_reader_test.dart`.
 const String _kStep2Barrel = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
@@ -365,19 +219,6 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-/// Resolves a fixture host beside the Step 2 canonical-URI stand-ins with the
-/// `a2ui_core` enums declared in the host (see [_kCoreEnums]). The ref
-/// shells, the untyped `Object` carrier, and the `$`-base shells are registered
-/// under the trusted `package:a2ui_core` URI: a host-declared same-named ref
-/// is a resolved impostor the classifier rejects, and the host must NOT
-/// re-declare them (an import collision makes the name unresolvable). The
-/// `Object` carrier is the ALIASED shape so the classifier's typedef route
-/// recognizes the args classes' `Object?` fields while the `call` methods'
-/// `Object?` return type stays `dart:core`'s. The function fixtures keep their
-/// own `Object`-named shells in the host — see [_resolveFunctionHost].
-///
-/// The layout is the one `resolveHostWithCanonicalAnnotationsWithoutCoreEnumsAndCoreRefs`
-/// builds — only the annotations file and its barrel differ.
 Future<LibraryElement> _resolveHost(String hostSource, String hostUri) {
   return resolveSyntheticLibraryWith(
     <SyntheticFile>[
@@ -401,12 +242,6 @@ Future<LibraryElement> _resolveHost(String hostSource, String hostUri) {
   );
 }
 
-/// The `emitFunction` fixture route: the Step 2 canonical-URI annotation stand-ins
-/// with the `a2ui_core` enums declared in the host, and the trusted core file
-/// beside them. The refs and the `Object` carrier come from the trusted URI
-/// (the classifier's `_libraryIsTrusted` rejects a resolved same-named
-/// impostor); the carrier is hidden from the import so the `call` methods'
-/// `Object?` return type keeps resolving to `dart:core`'s `Object`.
 Future<LibraryElement> _resolveFunctionHost(String hostSource, String hostUri) {
   return resolveSyntheticLibraryWith(
     <SyntheticFile>[
@@ -423,28 +258,13 @@ Future<LibraryElement> _resolveFunctionHost(String hostSource, String hostUri) {
         kA2uiCoreUri,
         '$kA2uiCoreRefStandIns\n$kA2uiCoreObjectCarrierStandIn\n$a2uiBaseStandIns\n$kA2uiGenFunctionCanonicalStandIn',
       ),
-      SyntheticFile(
-        hostUri,
-        // The refs come from the trusted URI; the trusted `Object` carrier is
-        // hidden from the import (see the doc comment).
-        hostSource,
-        importsCanonicalAnnotations: true,
-      ),
+      SyntheticFile(hostUri, hostSource, importsCanonicalAnnotations: true),
     ],
     entryUri: hostUri,
     fullyResolveAllFiles: true,
   );
 }
 
-/// The `validate:`-fixture route: the canonical file carries the
-/// `validate`-carrying `A2uiGenComponent` / `A2uiGenProp` and the host declares the
-/// `a2ui_core` enums itself.
-///
-/// Step 2: [_kStep2Annotations] already declares `validate` on BOTH classes (the
-/// same keys the shared
-/// `kValidateCarryingAnnotationStandInsWithoutCoreEnums` exists to add), so this
-/// route takes the ordinary Step 2 canonical file — only the trusted-core layout
-/// differs (no `Object` carrier, no `$`-bases).
 Future<LibraryElement> _resolveValidateHost(String hostSource, String hostUri) {
   return resolveSyntheticLibraryWith(
     <SyntheticFile>[
@@ -465,19 +285,9 @@ Future<LibraryElement> _resolveValidateHost(String hostSource, String hostUri) {
   );
 }
 
-/// The message expression one enum field's unknown-wire check carries: the raw
-/// wire local is concatenated into the message, never the decoded enum.
-///
-/// Step 5 (П11) changes HOW the check fails, not what it says — the helper
-/// spells the message once so the hard-fail pins and the assert pins use the
-/// identical string.
 String _enumWireMessage(String label, String wireLocal, String enumType) =>
     "'$label: ' + $wireLocal + ' is not a $enumType value'";
 
-/// The release-safe hard fail Step 5 (П11) pins for the enum unknown-wire check:
-/// a `throw FormatException(<message>)` (FormatException is this package's bad
-/// data exception). Whitespace-tolerant around the parentheses, the trailing
-/// comma, and the `+` operands, so dart format may wrap the statement either way.
 RegExp _enumHardFail(String label, String wireLocal, String enumType) => RegExp(
   'throw\\s+FormatException\\(\\s*'
   "'${RegExp.escape('$label: ')}'\\s*\\+\\s*"
@@ -486,20 +296,9 @@ RegExp _enumHardFail(String label, String wireLocal, String enumType) => RegExp(
   '\\s*,?\\s*\\)\\s*;',
 );
 
-/// The shape Step 5 (П11) REMOVES: an `assert(...)` statement carrying the enum
-/// unknown-wire message. `[^;]*` cannot cross a statement boundary, so this
-/// never matches a `throw` — an assert is stripped in a release build, which is
-/// the defect П11 fixes. The minItems and missing-required asserts carry other
-/// messages and are not matched.
 RegExp _enumAssertCheck(String enumType) =>
     RegExp("assert\\([^;]*is not a ${RegExp.escape(enumType)} value'");
 
-/// The SDK stand-ins the `build`/`call` signatures mention (the generator only
-/// needs the names, so these stay empty shells), plus the `$`-base shells the
-/// annotated classes `extend`. The ref shells are NOT declared here:
-/// [_resolveHost] registers them under the trusted `package:a2ui_core` URI —
-/// a host-declared same-named ref that resolves is an impostor the classifier
-/// rejects. The `emitFunction` fixture declares them in the host instead.
 const String _kSdkStandIns =
     '''
 import 'package:a2ui_core/a2ui_core.dart';
@@ -540,19 +339,10 @@ abstract class \$FormatPriceFunction extends FunctionImplementation {}
 abstract class \$RunQueryFunction extends FunctionImplementation {}
 ''';
 
-/// [_kSdkStandIns] is used verbatim by the function and validate fixtures (they
-/// declare their own shells and must not collide with the trusted
-/// declarations). The component fixtures ride [_kSdkStandInsComponentRoute]:
-/// the trusted core file imported with the host's own shells hidden from the
-/// import. The refs are NOT hidden (the props classes must resolve the written
-/// `A2uiGenNodeRef` lexeme to the TRUSTED element); the `Object` carrier is NOT
-/// hidden either (the args classes' `Object?` fields must resolve to the
-/// trusted carrier, and the `call` methods' `Object?` return type still
-/// satisfies the return-type check because the typedef's base is `dart:core`'s
-/// `Object`).
 const String _kSdkStandInsComponentRoute =
     '''
 import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 class BuildContext {}
 
@@ -584,8 +374,6 @@ abstract class \$FormatPriceFunction extends FunctionImplementation {}
 abstract class \$RunQueryFunction extends FunctionImplementation {}
 ''';
 
-/// The `Table` header alignment vocabulary — a hand-written enum class
-/// recognized structurally.
 const String _kTextAlignEnum = '''
 enum TextAlign {
   left('left'),
@@ -606,8 +394,6 @@ enum TextAlign {
 }
 ''';
 
-/// The `StrictProps.tone` vocabulary: first member `info`, second `warn`, so
-/// the two required-enum fallback spellings are distinguishable.
 const String _kBadgeToneEnum = '''
 enum BadgeTone {
   info('info'),
@@ -627,8 +413,6 @@ enum BadgeTone {
 }
 ''';
 
-/// The happy-path fixture: the leaf Table, a child-bearing Card, and the
-/// `@A2uiGenCatalog` definition class.
 const String _kHappyPath =
     '''
 $_kCoreEnums
@@ -685,8 +469,6 @@ class CardComponent extends \$CardComponent {
 class TableCatalogDefinition {}
 ''';
 
-/// The per-kind fixture: one props class carrying every [PropFieldKind] that
-/// can coexist on a child-bearing component, plus the nested-object case.
 const String _kFieldKinds =
     '''
 $_kCoreEnums
@@ -803,10 +585,6 @@ class LedgerComponent extends \$LedgerComponent {
 }
 ''';
 
-/// The `emitFunction` fixtures: args classes read through
-/// `PropsReader.readFunction` whose decoders read a **raw
-/// `Map<String, Object?>`**, NOT a `ComponentProps` — so the per-kind recipes
-/// differ from the component decoder's (see the pinned recipes in the tests).
 const String _kFunctionKinds =
     '''
 $_kCoreEnums
@@ -959,25 +737,18 @@ void main() {
     emitter = CodeEmitter();
   });
 
-  /// Reads the component whose annotated implementation class is
-  /// [componentClass] from [library].
   PropsModel read(LibraryElement library, String componentClass) =>
       reader.readProps(classNamed(library, componentClass));
 
-  /// Reads the [FunctionModel] of the `@A2uiGenFunction`-annotated implementation
-  /// class [functionClass] from [library].
   FunctionModel readFn(LibraryElement library, String functionClass) =>
       reader.readFunction(classNamed(library, functionClass));
 
-  /// The generated chunk for the `@A2uiGenFunction`-annotated implementation
-  /// class [functionClass] in [library] — `CodeEmitter.emitFunction`.
   String emitFn(
     LibraryElement library,
     String functionClass, {
     Set<String>? emitted,
   }) => emitter.emitFunction(readFn(library, functionClass), emitted: emitted);
 
-  /// The generated chunk for the component [componentClass] in [library].
   String emit(
     LibraryElement library,
     String componentClass, {
@@ -1000,7 +771,6 @@ void main() {
     });
 
     test('inlines the SchemaAssembler marker map into Schema.fromMap', () {
-      // The schema is SchemaAssembler().emit(model) verbatim.
       expect(tableSource, contains('schema: Schema.fromMap('));
       expect(
         tableSource,
@@ -1025,10 +795,9 @@ void main() {
     });
 
     test('copies allowedChildren/allowedParents from the annotation', () {
-      // Table: allowedChildren: [], no allowedParents.
       expect(tableSource, contains('allowedChildren: <String>[],'));
       expect(tableSource, isNot(contains('allowedParents:')));
-      // Card: allowedParents: ['Row'], allowedChildren omitted.
+
       final String card = emit(happyLibrary, 'CardComponent');
       expect(card, contains("allowedParents: <String>['Row'],"));
       expect(card, isNot(contains('allowedChildren:')));
@@ -1044,12 +813,6 @@ void main() {
 
     test('the decoder is <camel>PropsFrom over raw + node returning the props '
         'class', () {
-      // S2.4: the decoder gains the ComponentNode parameter (D15 needs the
-      // node's surface to dispatch a write error); a value field is read
-      // through a codec, so no BuildContext parameter.
-      // NOTE: For direct-params components, decoding happens inline in the
-      // $Component builder, not via a separate top-level decoder function.
-      // This test now verifies the inline decode pattern instead.
       expect(
         allKinds,
         contains('final String? textDecoded = string.decode('),
@@ -1063,9 +826,6 @@ void main() {
     });
 
     test('string / number / boolean decode through their shipped codec', () {
-      // All three are required *nullable*: the decoded local is passed
-      // straight (no D14 fallback).
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(allKinds, contains('final String? textDecoded = string.decode('));
       expect(allKinds, contains('text: textDecoded,'));
       expect(allKinds, contains('final double? ratioDecoded = number.decode('));
@@ -1078,9 +838,6 @@ void main() {
     });
 
     test('stringList decodes through the shipped stringList codec', () {
-      // Required and non-nullable: the decoded local still flows through the
-      // D14 chain (the shipped `<String>[]` fallback is appended).
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         allKinds,
         contains('final List<String>? tagsDecoded = stringList.decode('),
@@ -1088,40 +845,35 @@ void main() {
       expect(allKinds, contains('tags: tagsDecoded ?? <String>[],'));
     });
 
-    test('writable decodes its bound value through the shipped scalar codec', () {
-      // The query field is a nullable String writable: the decoded local is
-      // passed straight (nullable → no D14 fallback).
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
-      expect(allKinds, contains('final String? queryDecoded = string.decode('));
-      // And it wires the writer through the SDK's `ComponentProps.writable(k)`
-      // accessor: null when the payload gave the key no data path, else a
-      // closure that encodes the new value through the codec and writes it
-      // back (D15 — see the D15 group for the A2uiDataError dispatch).
-      // NOTE: For direct-params components, writable fields are wrapped in
-      // A2uiWritable<T>(value: ..., canWrite: ..., onWrite: ...).
-      expect(
-        allKinds,
-        contains("query: A2uiWritable<String>("),
-        reason: 'writable field gets A2uiWritable wrapper',
-      );
-      expect(
-        allKinds,
-        contains("canWrite: raw.writable('query') != null,"),
-        reason: 'canWrite capability checked from raw props',
-      );
-      expect(
-        allKinds,
-        contains("onWrite: raw.writable('query') == null ? null :"),
-        reason: 'onWrite closure wired to raw.writable',
-      );
-      // No writer helper is emitted: the builder reaches the writer through
-      // ComponentProps.writable on the node's resolved props.
-      expect(allKinds, isNot(contains('_a2uiWriterFor(')));
-    });
+    test(
+      'writable decodes its bound value through the shipped scalar codec',
+      () {
+        expect(
+          allKinds,
+          contains('final String? queryDecoded = string.decode('),
+        );
+
+        expect(
+          allKinds,
+          contains("query: A2uiWritable<String>("),
+          reason: 'writable field gets A2uiWritable wrapper',
+        );
+        expect(
+          allKinds,
+          contains("canWrite: raw.writable('query') != null,"),
+          reason: 'canWrite capability checked from raw props',
+        );
+        expect(
+          allKinds,
+          contains("onWrite: raw.writable('query') == null ? null :"),
+          reason: 'onWrite closure wired to raw.writable',
+        );
+
+        expect(allKinds, isNot(contains('_a2uiWriterFor(')));
+      },
+    );
 
     test('enumerated decodes through the generated <enum>Codec constant', () {
-      // D11: a structural enum gains a generated codec constant; the field
-      // decodes through it, not through a hand-written fromJson recipe.
       expect(
         allKinds,
         contains(
@@ -1146,8 +898,7 @@ void main() {
           'value.toJson();',
         ),
       );
-      // The field decodes through the generated constant.
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
+
       expect(
         allKinds,
         contains('final TextAlign? alignDecoded = textAlignCodec.decode('),
@@ -1158,9 +909,6 @@ void main() {
     test(
       'child / childList / action keep the raw.child/children/action recipes',
       () {
-        // The role carriers are not A2uiCodec instances (D11): they keep their
-        // pre-S2.4 read. The child fields are typed with the SDK's
-        // `ComponentNode`, so the reads need no cast.
         expect(allKinds, contains("body: raw.child('body'),"));
         expect(allKinds, contains("items: raw.children('items'),"));
         expect(allKinds, contains("onPress: raw.action('onPress'),"));
@@ -1169,16 +917,13 @@ void main() {
 
     test('arrayOfNestedProps decodes per element through the generated '
         'element codec (D10 assembly)', () {
-      // D10/D11: the array-of-nested field is assembled per element — each
-      // unwrapped element is decoded through the nested class's generated
-      // codec, and the non-null results are collected.
       final String table = emit(happyLibrary, 'TableComponent');
-      // The nested class gains a generated codec constant.
+
       expect(
         table,
         contains('const A2uiCodec<TableTab> tableTabCodec = _TableTabCodec();'),
       );
-      // The decode local maps each element through the element codec.
+
       expect(
         table,
         contains(
@@ -1197,17 +942,13 @@ void main() {
         ),
       );
       expect(table, contains('.whereType<TableTab>()'));
-      // `tabs` is an OPTIONAL nullable list: presence-aware via the decoded
-      // local being null when the key is absent — no D14 fallback (null is a
-      // legal value).
+
       expect(table, contains('tabs: tabsDecoded,'));
     });
 
     test(
       'nestedProps decodes one object through the generated nested codec',
       () {
-        // D11: the nested props class gains a generated codec constant whose
-        // decode routes through the generated `<camel>From` sub-decoder.
         expect(
           allKinds,
           contains(
@@ -1222,8 +963,7 @@ void main() {
             'headerPropsFrom(raw);',
           ),
         );
-        // The field decodes through the generated constant.
-        // NOTE: Assertions check for the decode local presence, not exact formatting.
+
         expect(
           allKinds,
           contains(
@@ -1231,7 +971,7 @@ void main() {
           ),
         );
         expect(allKinds, contains('header: headerDecoded,'));
-        // The sub-decoder is still emitted (the codec's decode calls it).
+
         expect(
           allKinds,
           contains('HeaderProps? headerPropsFrom(Object? value)'),
@@ -1266,7 +1006,6 @@ void main() {
     });
 
     test('the single-nested field decodes through the generated codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         ledger,
         contains(
@@ -1292,16 +1031,12 @@ void main() {
         ),
       );
       expect(ledger, contains('.whereType<BalanceProps>()'));
-      // Required non-nullable: the D14 chain appends the shipped empty-list
-      // fallback.
+
       expect(ledger, contains('history: historyDecoded ?? <BalanceProps>[],'));
     });
 
     test('the required non-nullable enum field decodes FIRST through the '
         'codec, then falls back to the first member (A2UIGEN_ISSUE #1)', () {
-      // The nested sub-decoder builds BalanceProps through the codec-decoded
-      // locals; the required `currency` enum keeps the wire value as the
-      // decode and the first declared member as the release fallback.
       expect(
         ledger,
         contains('final BadgeTone? currencyDecoded = badgeToneCodec.decode('),
@@ -1390,20 +1125,15 @@ void main() {
     });
 
     test('List<num> decodes through the shipped numberList codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<num>? valuesDecoded = numberList.decode('),
       );
-      // Required non-nullable: the D14 chain appends the shipped list fallback.
+
       expect(component, contains('values: valuesDecoded ?? <num>[],'));
     });
 
     test('List<int> decodes through the shipped numberList codec', () {
-      // `levels` is `List<int>?`: the decoded local is passed straight
-      // (nullable → no D14 fallback). The element rounding is the codec's
-      // business, not the emitter's recipe.
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<int>? levelsDecoded = numberList.decode('),
@@ -1412,8 +1142,6 @@ void main() {
     });
 
     test('List<double> decodes through the shipped numberList codec', () {
-      // `series` is `List<double>?`: the decoded local is passed straight.
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<double>? seriesDecoded = numberList.decode('),
@@ -1422,16 +1150,12 @@ void main() {
     });
 
     test('the raw-map (args) decoder decodes through the shipped codecs', () {
-      // The required non-nullable arg flows through the D14 chain (the codec
-      // is the shipped `numberList` leaf; the args route uses the function
-      // codec context).
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         args,
         contains('final List<num>? valuesDecoded = numberList.decode('),
       );
       expect(args, contains('values: valuesDecoded ?? <num>[],'));
-      // The optional `List<int>?` arg is passed straight (nullable).
+
       expect(
         args,
         contains('final List<int>? levelsDecoded = numberList.decode('),
@@ -1449,8 +1173,6 @@ void main() {
 
     test('required non-nullable scalars fall back to the shipped zero value '
         '(D14)', () {
-      // A required non-nullable field cannot receive null, so the decoded
-      // local flows through the D14 chain to the shipped per-kind fallback.
       expect(strict, contains('final String? titleDecoded = string.decode('));
       expect(strict, contains("title: titleDecoded ?? '',"));
       expect(strict, contains('final int? countDecoded = integer.decode('));
@@ -1460,19 +1182,12 @@ void main() {
     });
 
     test('required scalars with a default fall back to the default (D14)', () {
-      // NOTE: For direct-params components, fields with Dart defaults are passed
-      // directly without the D14 fallback chain in the build call.
-      // The Dart default is handled by the parameter's default value, not by
-      // an explicit ?? chain.
       expect(strict, contains('variant: variantDecoded,'));
     });
 
     test(
       'a required enum with a default falls back through fromJson (D14)',
       () {
-        // NOTE: For direct-params components, fields with Dart defaults are passed
-        // directly without the D14 fallback chain in the build call.
-        // The Dart default is handled by the parameter's default value.
         expect(strict, contains('tone: toneDecoded,'));
         expect(strict, isNot(contains("tone: ''")));
       },
@@ -1497,7 +1212,6 @@ void main() {
     });
 
     test('required nullable fields are decoded without a fallback', () {
-      // Null is a legal value, so the decoded local is passed straight.
       final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
       expect(allKinds, contains('text: textDecoded,'));
       expect(allKinds, contains('ratio: ratioDecoded,'));
@@ -1505,8 +1219,6 @@ void main() {
     });
 
     test('optional fields are decoded without a fallback', () {
-      // The defaultValue is the *schema's* (emitted as `default`), not a
-      // decoder fallback — the builder reads `props.striped ?? false` itself.
       final String table = emit(happyLibrary, 'TableComponent');
       expect(table, contains('final bool? stripedDecoded = boolean.decode('));
       expect(table, contains('striped: stripedDecoded,'));
@@ -1533,9 +1245,7 @@ void main() {
             'DECIDED: Schema.fromMap is a non-const extension-type '
             r'constructor, so the $-base has a non-const constructor',
       );
-      // DECIDED: the `$`-base ALSO declares the const spec carrier the
-      // catalog lists, because the non-const constructor means no instance
-      // can sit in a const annotation.
+
       expect(
         table,
         contains('static const ComponentSpec spec = ComponentSpec('),
@@ -1543,12 +1253,7 @@ void main() {
             r'catalog entries are `static const` spec fields: '
             r'the `$`-base declares the const carrier the impl class inherits',
       );
-      // D27: the raw schema map is emitted ONCE as a private top-level const and
-      // both consumers reference it — the carrier here, `Schema.fromMap` in the
-      // generated api. Pin the shape semantically: name first (the
-      // @A2uiGenComponent name, never derived from the class), then that const
-      // identifier — NOT a Schema (Schema.fromMap is non-const, so it could
-      // never sit in a const field).
+
       expect(
         RegExp(
           r"const Map<String, Object\?> (_tableSchema) = <String, Object\?>\{",
@@ -1578,7 +1283,7 @@ void main() {
             'the carrier must reference the const, not inline a second copy '
             'of the schema map',
       );
-      // The map literal appears exactly once in the whole emission.
+
       expect(
         RegExp(
           r"const Map<String, Object\?> _tableSchema = <String, Object\?>\{"
@@ -1589,7 +1294,7 @@ void main() {
             'D27: the schema map is emitted once, not duplicated per '
             'consumer',
       );
-      // name/schema come from the GENERATED api, not a hand-written variable.
+
       expect(table, contains('name: tableComponentApi.name'));
       expect(table, contains('schema: tableComponentApi.schema'));
       expect(
@@ -1599,13 +1304,9 @@ void main() {
             'the api wraps the SAME extracted const, not a duplicate literal',
       );
       expect(table, isNot(contains('ChildWidgetBuilder buildChild')));
-      // The renderer still calls the builder with 4 args; the base drops
-      // the 4th as `Object? _`.
+
       expect(table, contains('Object? _) {'));
-      // TableProps has a writable (query), but the decoder reads the value
-      // through a codec, so it takes no BuildContext and the base forwards the
-      // raw props plus the node.
-      // NOTE: For direct-params components, build is called with named args.
+
       expect(
         table,
         contains('return TableComponent.build('),
@@ -1626,7 +1327,7 @@ void main() {
     test(r'a child-bearing $-base keeps buildChild and forwards four', () {
       final String card = emit(happyLibrary, 'CardComponent');
       expect(card, contains('ChildWidgetBuilder buildChild) {'));
-      // NOTE: For direct-params components, build is called with named args.
+
       expect(
         card,
         contains('return CardComponent.build('),
@@ -1637,8 +1338,7 @@ void main() {
         contains('buildChild: buildChild,'),
         reason: 'buildChild forwarded as named arg for child-bearing component',
       );
-      // The child-bearing base carries the same const spec carrier (with its
-      // own allowedParents metadata).
+
       expect(
         card,
         contains('static const ComponentSpec spec = ComponentSpec('),
@@ -1657,10 +1357,6 @@ void main() {
 
     test('a model with no child property and no allowedChildren emits a leaf '
         r'$-base (section 3)', () {
-      // `allowedChildren: null` is the OMITTED argument. Section 3 makes it a leaf,
-      // so the `$`-base must drop `buildChild`, forward three arguments, and publish
-      // no `allowedChildren:` key at all — an omitted argument must not reach the
-      // wire as "any child".
       final String source = emitter.emitComponent(
         PropsModel(
           componentName: 'Note',
@@ -1687,8 +1383,7 @@ void main() {
       'a writable component forwards the raw props and node to the decoder',
       () {
         final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
-        // NOTE: For direct-params components, decoding happens inline in the
-        // $Component builder, not via a separate top-level decoder function.
+
         expect(
           allKinds,
           contains('final String? queryDecoded = string.decode('),
@@ -1774,10 +1469,7 @@ void main() {
       expect(source, contains('protocolVersion: null'));
       expect(source, contains('title: null'));
       expect(source, contains('description: null'));
-      // Section 1: the instructions are ASSEMBLED by the generator from the
-      // registered contracts, so the composition writes the assembled text and
-      // stops forwarding the definition-class getter (that forwarding is what
-      // let the Dart catalog and the catalog JSON drift apart).
+
       expect(
         source,
         isNot(contains('instructions: definition.instructions')),
@@ -1795,8 +1487,6 @@ void main() {
 
     test('the composition carries the Weight catalog definition so the '
         'schema markers resolve', () {
-      // The weight property's catalogDefRef resolves against the catalog's
-      // definitions: the emitted Catalog must inline lastCatalogDefinitions.
       final String source = emitter.emitCatalog(tableCatalog());
       expect(source, contains('definitions: <String, Object?>{'));
       expect(source, contains("'Weight': <String, Object?>{"));
@@ -1827,18 +1517,6 @@ void main() {
       expect(card, greaterThan(table));
     });
 
-    // -------------------------------------------------------------------------
-    // Catalog definitions are the UNION over every registered component (Step 3
-    // gate). `emitCatalog` builds the `definitions:` literal from ONE SchemaAssembler
-    // run, so a def only a NON-FIRST component records (the `@call` whitelist def
-    // the example Button will carry) never reaches the generated composition, and
-    // the `catalogDefRef` the component's own spec publishes dangles.
-    // `catalog_json_export._buildDocument` already merges defs per component; the
-    // Dart codegen must do the same.
-    // -------------------------------------------------------------------------
-
-    /// A leaf component model with the single field [field] (plus the weight
-    /// property every component carries implicitly).
     PropsModel oneFieldModel(String name, PropFieldEntry field) => PropsModel(
       componentName: name,
       propsClassName: '${name}Props',
@@ -1849,9 +1527,6 @@ void main() {
       fields: <PropFieldEntry>[field],
     );
 
-    /// The args schema the whitelist fixture's `AlertFunction.spec` carries —
-    /// deliberately a shape `SchemaAssembler.emitArgs` would never produce for the
-    /// model below, so the emitted def can only have come from the spec.
     const Map<String, Object?> kAlertArgsSchema = <String, Object?>{
       'type': 'object',
       'properties': <String, Object?>{
@@ -1864,11 +1539,6 @@ void main() {
       'unevaluatedProperties': false,
     };
 
-    /// The `@call`-whitelisted prop: the model half of the annotation's
-    /// `call: A2uiCall(calls:, contract: CallContract.callOnly)` carrier —
-    /// `PropFieldEntry` still carries the two keys flat (the carrier is the
-    /// annotation surface; the model is the reader's output), the Step 1/2
-    /// surface the Step 3 demo prop rides.
     PropFieldEntry whitelistedField() => PropFieldEntry(
       name: 'command',
       kind: PropFieldKind.any,
@@ -1879,16 +1549,6 @@ void main() {
       contract: CallContract.callOnly,
     );
 
-    /// The `definitions:` map the [source] composition emits, parsed back out of
-    /// the Dart literal into the map VALUE the generated `CatalogImplementation`
-    /// receives. Assertions are then about content, not the emitter's spelling:
-    /// re-breaking the literal can neither hide a missing def nor fake a present
-    /// one.
-    ///
-    /// `CodeEmitter.emitCatalog` writes exactly one `definitions: <map literal>,`
-    /// argument, last in the `CatalogImplementation` call; the reader below walks
-    /// the literal and skips string contents, so a description carrying a brace
-    /// cannot throw the scan off. Anything other than a closed map literal fails.
     Map<String, Object?> emittedDefinitions(String source) {
       const String needle = 'definitions: ';
       final int found = source.indexOf(needle);
@@ -1935,24 +1595,19 @@ void main() {
 
     test('a def recorded by a NON-FIRST component still reaches the '
         'generated catalog definitions', () {
-      // The bug: `emitCatalog` folds `catalog.components.first`'s defs only.
       final String source = emitter.emitCatalog(
         CatalogModel(
           catalogId: 'multi-def-catalog',
           instructions: 'Emit Panel and Command components.',
           definitionClassName: 'MultiDefCatalogDefinition',
           components: <PropsModel>[
-            // First: no def beyond Weight.
             read(functionLibrary, 'PanelComponent'),
-            // Second: the call-whitelist prop, whose def only ITS SchemaAssembler
-            // run records.
+
             oneFieldModel('Command', whitelistedField()),
           ],
         ),
       );
 
-      // The Command component's own published spec carries the pointer; that is
-      // the marker the catalog definitions must resolve.
       final SchemaAssembler schema = SchemaAssembler();
       final Map<String, Object?> commandSchema = schema.emit(
         oneFieldModel('Command', whitelistedField()),
@@ -1974,12 +1629,9 @@ void main() {
       expect(ref, startsWith(r'#/$defs/'));
       final String defName = ref.substring(r'#/$defs/'.length);
 
-      // Weight — the FIRST component's def — is there today; the second
-      // component's def is what this test is about.
       expect(source, contains('definitions: <String, Object?>{'));
       expect(source, contains("'Weight': <String, Object?>{"));
 
-      // The map the generated CatalogImplementation actually receives.
       final Map<String, Object?> definitions = emittedDefinitions(source);
 
       expect(
@@ -1997,8 +1649,6 @@ void main() {
             'Emitted definitions: ${definitions.keys.toList()}',
       );
 
-      // And not just the key: the def body is the whitelist oneOf over the
-      // whitelisted call, so the agent-facing contract is intact.
       final Map<String, Object?> definition =
           definitions[defName]! as Map<String, Object?>;
       final List<Object?> oneOf = definition['oneOf']! as List<Object?>;
@@ -2014,33 +1664,31 @@ void main() {
       expect(entryProperties['args'], kAlertArgsSchema);
     });
 
-    test('the first component\'s own defs are unchanged by the merge (control)', () {
-      // Positive control: a single-component catalog keeps exactly the defs it
-      // records today (Weight only) — the merge must not invent entries.
-      final String source = emitter.emitCatalog(
-        CatalogModel(
-          catalogId: 'table-catalog',
-          instructions: 'Emit Table components.',
-          definitionClassName: 'TableCatalogDefinition',
-          components: <PropsModel>[read(happyLibrary, 'TableComponent')],
-        ),
-      );
-      expect(source, contains("'Weight': <String, Object?>{"));
-      final Map<String, Object?> definitions = emittedDefinitions(source);
-      expect(
-        definitions.keys.toList(),
-        <String>['Weight'],
-        reason:
-            'a single-component catalog records no def beyond Weight; the '
-            'merge must not invent entries',
-      );
-    });
+    test(
+      'the first component\'s own defs are unchanged by the merge (control)',
+      () {
+        final String source = emitter.emitCatalog(
+          CatalogModel(
+            catalogId: 'table-catalog',
+            instructions: 'Emit Table components.',
+            definitionClassName: 'TableCatalogDefinition',
+            components: <PropsModel>[read(happyLibrary, 'TableComponent')],
+          ),
+        );
+        expect(source, contains("'Weight': <String, Object?>{"));
+        final Map<String, Object?> definitions = emittedDefinitions(source);
+        expect(
+          definitions.keys.toList(),
+          <String>['Weight'],
+          reason:
+              'a single-component catalog records no def beyond Weight; the '
+              'merge must not invent entries',
+        );
+      },
+    );
 
     test('a def shared by two components is recorded once, and both '
         'components\' defs land', () {
-      // The merge is a union, not a concatenation: two components carrying the
-      // same (contract + calls) whitelist share one $defs entry (Step 2 dedup),
-      // while a component with a DIFFERENT whitelist adds its own.
       final String source = emitter.emitCatalog(
         CatalogModel(
           catalogId: 'dedup-catalog',
@@ -2052,8 +1700,7 @@ void main() {
           ],
         ),
       );
-      // The def name is whatever the emitter chose (Step 1/2 deliberately leave it
-      // unpinned); read it off the marker the SECOND component's run records.
+
       final SchemaAssembler schema = SchemaAssembler();
       schema.emit(oneFieldModel('Alpha', whitelistedField()));
       final Map<String, Object?> betaSchema = schema.emit(
@@ -2089,10 +1736,9 @@ void main() {
         'AllKindsComponent',
         emitted: emitted,
       );
-      // The decoder reads the bound value through a codec; no helper.
+
       expect(first, isNot(contains('_a2uiWriterFor(')));
-      // NOTE: For direct-params components, decoding happens inline in the
-      // $Component builder, not via a separate top-level decoder function.
+
       expect(
         first,
         contains('final String? queryDecoded = string.decode('),
@@ -2103,10 +1749,6 @@ void main() {
 
     test('the writable field is passed a writer closure built from '
         'raw.writable that encodes through the codec (D15)', () {
-      // NOTE: For direct-params components, writable fields are wrapped in
-      // A2uiWritable<T>(value: ..., canWrite: ..., onWrite: ...) instead of
-      // separate onWrite<Pascal> closures. The onWrite closure still encodes
-      // through the codec and catches A2uiDataError.
       final String first = emit(kindsLibrary, 'AllKindsComponent');
       expect(
         first,
@@ -2128,15 +1770,13 @@ void main() {
     test('a component without writables never emits the helper', () {
       final String card = emit(happyLibrary, 'CardComponent');
       expect(card, isNot(contains('_a2uiWriterFor')));
-      // NOTE: For direct-params components, decoding happens inline in the
-      // $Component builder, not via a separate top-level decoder function.
-      // No writable → no A2uiWritable wrapper anywhere.
+
       expect(
         card,
         contains('return CardComponent.build('),
         reason: 'named-arg forwarding to build method',
       );
-      // ...and no writer closure anywhere.
+
       expect(card, isNot(contains('raw.writable(')));
       expect(card, isNot(contains('onWrite')));
     });
@@ -2144,24 +1784,19 @@ void main() {
     test('a writable enum decodes through the generated codec and writes the '
         'wire value back (A2UIGEN_ISSUE #4)', () {
       final String picker = emit(kindsLibrary, 'RangePickerComponent');
-      // NOTE: For direct-params components, no top-level mixin is emitted.
-      // Writable fields are wrapped in A2uiWritable<T>(value: ..., canWrite: ..., onWrite: ...).
-      // The writable-over-enum field gains a generated enum codec (D11).
+
       expect(
         picker,
         contains(
           'const A2uiCodec<TextAlign> textAlignCodec = _TextAlignCodec();',
         ),
       );
-      // The read decodes the bound wire string through the generated codec.
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
+
       expect(
         picker,
         contains('final TextAlign? rangeDecoded = textAlignCodec.decode('),
       );
-      // The writer coerces back: the data model holds the enum's wire
-      // STRING, never the enum object, so the closure encodes through the
-      // codec (whose encode maps through toJson).
+
       expect(
         picker,
         contains("range: A2uiWritable<TextAlign>("),
@@ -2182,22 +1817,11 @@ void main() {
     });
   });
 
-  // ===========================================================================
-  // S2.4 D15 + D14: the generated decode/encode contracts that replace the old
-  // hand-written accessor recipes. These are emission-shape pins — the runtime
-  // behaviour they describe (a write's A2uiDataError reaching the surface; a
-  // required field's null guarding an error) is exercised end-to-end in the
-  // example app's widget tests; here we pin the GENERATED CODE the app compiles.
-  // ===========================================================================
-
   group('S2.4 D15 — writable write-back dispatches A2uiRendererError', () {
     test('the writable onWrite encodes through the codec and catches '
         'A2uiDataError, dispatching an A2uiRendererError on the surface', () {
       final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
-      // NOTE: For direct-params components, writable fields are wrapped in
-      // A2uiWritable<T>(value: ..., canWrite: ..., onWrite: ...) instead of
-      // the old onWriteQuery: pattern. The onWrite closure still encodes through
-      // the codec and catches A2uiDataError to dispatch an A2uiRendererError.
+
       expect(
         allKinds,
         contains(
@@ -2226,8 +1850,7 @@ void main() {
             'built from the A2uiDataError and dispatched on '
             'node.context!.surface (D15)',
       );
-      // The dispatch is conditional on a writer existing AND an A2uiDataError:
-      // a successful set must not dispatch, and the catch names A2uiDataError.
+
       expect(allKinds, contains('on A2uiDataError catch (error)'));
       expect(allKinds, contains('node.context!.surface.dispatchError('));
       expect(allKinds, contains('A2uiRendererError('));
@@ -2236,9 +1859,7 @@ void main() {
     test('a writable enum encodes the Dart member back through the generated '
         'codec before writing', () {
       final String picker = emit(kindsLibrary, 'RangePickerComponent');
-      // NOTE: For direct-params components, writable fields are wrapped in
-      // A2uiWritable<T>(value: ..., canWrite: ..., onWrite: ...). The onWrite
-      // closure encodes the enum member through the codec's encode method.
+
       expect(
         picker,
         contains(
@@ -2269,12 +1890,8 @@ void main() {
     test(
       'the write error dispatch needs the node parameter on the decoder',
       () {
-        // D15 references `node.context!.surface`, so the decoder MUST carry the
-        // ComponentNode parameter — a writable component without it could not
-        // dispatch.
         final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
-        // NOTE: For direct-params components, decoding happens inline in the
-        // $Component builder, not via a separate top-level decoder function.
+
         expect(
           allKinds,
           contains('final String? queryDecoded = string.decode('),
@@ -2284,9 +1901,6 @@ void main() {
     );
   });
 
-  /// The D14 trigger fixture: `FormProps` with ONE required, non-nullable,
-  /// single nested-props field (`meta` → `MetaProps`), optionally carrying a
-  /// user-provided field-level codec (D9 level 4).
   PropsModel requiredNestedForm({CodecRef? codec}) {
     return PropsModel(
       componentName: 'Form',
@@ -2324,21 +1938,15 @@ void main() {
   group('S2.4 D14 — required field guards name the field', () {
     test('a required non-nullable field always carries a fallback chain that '
         'terminates in the shipped per-kind fallback', () {
-      // The decoded value never silently reaches a non-nullable constructor
-      // parameter: it is followed by `?? <shipped per-kind fallback>` (and by
-      // `?? <user codec>.fallback` only when a D9 level-4 codec is declared).
       final String strict = emit(kindsLibrary, 'StrictComponent');
       expect(strict, contains("title: titleDecoded ?? '',"));
       expect(strict, contains('count: countDecoded ?? 0,'));
       expect(strict, contains('visible: visibleDecoded ?? false,'));
-      // A required string list falls back to the typed empty list.
+
       expect(strict, contains('tags: tagsDecoded ?? <String>[],'));
     });
 
     test('a required enum with no value hard-fails naming the field', () {
-      // The one required field kind whose "missing value" guard SURVIVES a
-      // release build: the unknown-wire enum check is a `throw FormatException`,
-      // not an assert, and the message names `<component>.<field>`.
       final String strict = emit(kindsLibrary, 'StrictComponent');
       expect(
         strict,
@@ -2357,8 +1965,7 @@ void main() {
         ),
         reason: 'a present-but-unknown wire value also hard-fails naming it',
       );
-      // The wire local reads through the codec unwrap helper, not the old
-      // raw.string recipe.
+
       expect(
         strict,
         contains(
@@ -2370,12 +1977,6 @@ void main() {
 
     test('a required non-nullable nested object with no fallback is a build '
         'error naming the field (D14)', () {
-      // The generated `_MetaPropsCodec` overrides `schema`/`decode`/`encode` only,
-      // so its `fallback` is provably null; a shipped per-kind fallback does not
-      // exist for a single nested object either. With no Dart default, no rung of
-      // the D14 chain can produce a non-null `MetaProps`, so the generator fails
-      // the BUILD naming the field and its owner instead of emitting a decode that
-      // hands null to `required MetaProps meta`.
       Object? thrown;
       String? source;
       try {
@@ -2407,11 +2008,6 @@ void main() {
 
     test('the same field with a field-level codec emits, and still guards '
         'presence naming the field', () {
-      // Control for the guard the build error replaced: a user codec (D9 level 4)
-      // may carry a runtime fallback the generator cannot prove null, so the chain
-      // is satisfiable and emission proceeds — and the required non-nullable
-      // presence assert (validate on) still reads the unwrapped raw and names
-      // `<component>.<field>: missing required value`.
       final String source = emitter.emitComponent(
         requiredNestedForm(
           codec: CodecRef(
@@ -2450,19 +2046,16 @@ void main() {
   group('S2.4 — one decode call per value field', () {
     test('every non-role value field hoists exactly one `<field>Decoded` '
         'local through a codec', () {
-      // The shipped kinds (string/number/boolean/stringList) and the generated
-      // kinds (enum/nested) each decode through their codec constant; the role
-      // carriers (child/childList/action) keep their raw reads.
       final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
       const List<String> valueFields = <String>[
-        'text', // string
-        'ratio', // number
-        'enabled', // boolean
-        'tags', // stringList
-        'query', // writable (string)
-        'align', // enumerated (generated codec)
-        'header', // nestedProps (generated codec)
-        'tabs', // arrayOfNestedProps (generated element codec, per element)
+        'text',
+        'ratio',
+        'enabled',
+        'tags',
+        'query',
+        'align',
+        'header',
+        'tabs',
       ];
       for (final String field in valueFields) {
         final int decoded = RegExp(
@@ -2476,8 +2069,7 @@ void main() {
               'local (one decode call per value field); found $decoded',
         );
       }
-      // The role carriers are NOT codec-decoded: no `<field>Decoded` local for
-      // them.
+
       for (final String role in <String>['body', 'items', 'onPress']) {
         expect(
           allKinds,
@@ -2487,25 +2079,29 @@ void main() {
       }
     });
 
-    test('the decode call unwraps the raw value through A2uiCodec.unwrapDeep', () {
-      final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
-      // Every scalar/list decode reads `A2uiCodec.unwrapDeep(raw['<field>'])`.
-      for (final String field in <String>[
-        'text',
-        'ratio',
-        'enabled',
-        'tags',
-        'query',
-        'align',
-        'header',
-      ]) {
-        expect(
-          allKinds,
-          contains("A2uiCodec.unwrapDeep(raw['$field']),"),
-          reason: 'field "$field" decodes the recursively unwrapped raw value',
-        );
-      }
-    });
+    test(
+      'the decode call unwraps the raw value through A2uiCodec.unwrapDeep',
+      () {
+        final String allKinds = emit(kindsLibrary, 'AllKindsComponent');
+
+        for (final String field in <String>[
+          'text',
+          'ratio',
+          'enabled',
+          'tags',
+          'query',
+          'align',
+          'header',
+        ]) {
+          expect(
+            allKinds,
+            contains("A2uiCodec.unwrapDeep(raw['$field']),"),
+            reason:
+                'field "$field" decodes the recursively unwrapped raw value',
+          );
+        }
+      },
+    );
   });
 
   group('end-to-end: PropsGenerator.generateLibrary', () {
@@ -2523,25 +2119,20 @@ void main() {
           "'commonTypesRef': 'common_types.json#/\\\$defs/DynamicStringList'",
         ),
       );
-      // Decoder with the per-kind codec recipes.
-      // NOTE: For direct-params components, decoding happens inline in the
-      // $Component builder, not via a separate top-level decoder function.
+
       expect(
         generated,
         contains('final List<String>? columnsDecoded = stringList.decode('),
         reason: 'inline decode for Table fields',
       );
       expect(generated, contains('striped: stripedDecoded,'));
-      // The writable field also gets its writer closure (D15: it encodes
-      // through the codec and dispatches an A2uiRendererError on A2uiDataError).
-      // NOTE: For direct-params components, writable fields are wrapped in
-      // A2uiWritable<T>(value: ..., canWrite: ..., onWrite: ...).
+
       expect(
         generated,
         contains("query: A2uiWritable<String>("),
         reason: 'writable field gets A2uiWritable wrapper',
       );
-      // The enum decodes through its generated codec constant (D11).
+
       expect(
         generated,
         contains(
@@ -2549,17 +2140,16 @@ void main() {
         ),
       );
       expect(generated, contains('align: alignDecoded,'));
-      // The enum is hand-written: nothing generates a Choice/fromString shim.
+
       expect(generated, isNot(contains('TableAlignChoice')));
       expect(generated, isNot(contains('Choice')));
       expect(generated, isNot(contains('fromString')));
-      // The nested array-of-object class gains a generated codec constant.
+
       expect(
         generated,
         contains('const A2uiCodec<TableTab> tableTabCodec = _TableTabCodec();'),
       );
-      // The 3-param leaf $-base. buildChild-dropping is scoped to the Table
-      // $-base region: Card's $-base *does* take buildChild (next test).
+
       expect(generated, contains(r'class $TableComponent '));
       expect(
         generated,
@@ -2569,7 +2159,7 @@ void main() {
             'spec carrier the catalog lists',
       );
       expect(generated, contains('name: tableComponentApi.name'));
-      // DECIDED: the whole-library path emits the const spec carrier too.
+
       expect(
         generated,
         contains('static const ComponentSpec spec = ComponentSpec('),
@@ -2646,8 +2236,7 @@ void main() {
       );
       expect(generated, contains('ChildWidgetBuilder buildChild) {'));
       expect(generated, contains("children: raw.children('children'),"));
-      // NOTE: For direct-params components, decoding happens inline in the
-      // $Component builder, not via a separate top-level decoder function.
+
       expect(
         generated,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -2669,7 +2258,6 @@ void main() {
     test(
       'the catalog registry only lists the components the annotation names',
       () {
-        // The Card impl class is emitted but not registered.
         final int start = generated.indexOf('a2uiTableCatalogComponents');
         final int end = generated.indexOf(']', start);
         final String registry = generated.substring(start, end);
@@ -2705,10 +2293,6 @@ class BrokenCatalogDefinition {}
   });
 
   group('emitFunction: args decoder recipes per PropFieldKind', () {
-    // The function decoder reads the RAW `Map<String, Object?>` — not a
-    // `ComponentProps` — and decodes every value field through a codec
-    // (S2.4), using the `A2uiFunctionCodecContext`. The role carriers keep
-    // their raw-map reads; the writable/child/action kinds fail the build.
     late final String allKinds;
 
     setUpAll(() {
@@ -2717,10 +2301,6 @@ class BrokenCatalogDefinition {}
 
     test('the decoder is <camel>ArgsFrom over a raw map + DataContext '
         'returning the args class', () {
-      // NOTE: Functions have also migrated to direct-params. They no longer
-      // emit a separate ArgsFrom decoder function. Instead, decoding happens
-      // inline in the FunctionImplementation builder, and the function's call
-      // method is invoked directly with named arguments.
       expect(
         allKinds,
         contains('final FunctionApi allKindsFunctionApi = FunctionApi('),
@@ -2734,10 +2314,6 @@ class BrokenCatalogDefinition {}
     });
 
     test('string / number / boolean decode through their shipped codec', () {
-      // All three are required *nullable*: the decoded local is passed
-      // straight, read through the function codec context.
-      // NOTE: Functions have migrated to direct-params. Assertions check for
-      // the decode local presence, not exact formatting.
       expect(allKinds, contains('final String? textDecoded = string.decode('));
       expect(allKinds, contains('text: textDecoded,'));
       expect(allKinds, contains('final double? ratioDecoded = number.decode('));
@@ -2750,11 +2326,6 @@ class BrokenCatalogDefinition {}
     });
 
     test('stringList decodes through the shipped stringList codec', () {
-      // Required and non-nullable: the decoded local still flows through the
-      // D14 chain (the shipped `<String>[]` fallback is appended) — same as the
-      // component pin and the args-route D14 pins.
-      // NOTE: Functions have migrated to direct-params. Assertions check for
-      // the decode local presence, not exact formatting.
       expect(
         allKinds,
         contains('final List<String>? tagsDecoded = stringList.decode('),
@@ -2765,9 +2336,6 @@ class BrokenCatalogDefinition {}
     test(
       'the raw-map list helper is emitted and dedups under the emitted set',
       () {
-        // The emitter still produces the raw-map `_a2uiListFrom` backing helper
-        // for an args class carrying a list-kind field (`needsListHelper`),
-        // deduped under 'list' across the part file.
         expect(
           allKinds,
           contains('List<Object?> _a2uiListFrom(Object? value) =>'),
@@ -2792,8 +2360,6 @@ class BrokenCatalogDefinition {}
     );
 
     test('enumerated decodes through the generated <enum>Codec constant', () {
-      // D11: a structural enum gains a generated codec constant; the args
-      // field decodes through it, not through a hand-written fromJson recipe.
       expect(
         allKinds,
         contains(
@@ -2808,12 +2374,6 @@ class BrokenCatalogDefinition {}
       expect(allKinds, isNot(contains('Choice')));
     });
 
-    // The args route's enum contract (S2.4): the generated codec constant owns
-    // the hand-written enum's `fromJson`/`toJson` halves, and the unknown-wire
-    // hard fail rides the decoded local. These are the args-route twins of the
-    // component-route pins further down (and of the enum round-trip contract the
-    // `enum_round_trip_test.dart` args group used to carry before the 0.4.0
-    // rewrite deleted it).
     test(
       'the args enum codec delegates decode to the hand-written fromJson',
       () {
@@ -2943,20 +2503,14 @@ class AlignArgs {
           reason: '`validate: false` does not drop the codec read',
         );
         expect(optOut, contains('looseAlign: looseAlignDecoded,'));
-        // NOTE: For direct-params functions, enum fields with validate: false still get wire locals
-        // and hard-fail checks. The emitter does not currently respect the validate flag for
-        // suppressing validation on function args. This is expected behavior in the new
-        // direct-params shape.
+
         expect(
           optOut,
           contains('final String looseAlignWire ='),
           reason:
               'the opted-out field still gets a wire local (emitter behavior)',
         );
-        // NOTE: For direct-params functions, enum fields with validate: false still get
-        // hard-fail checks. The emitter does not currently respect the validate flag for
-        // suppressing validation on function args. This is expected behavior in the new
-        // direct-params shape.
+
         expect(
           optOut,
           contains(
@@ -2968,7 +2522,7 @@ class AlignArgs {
           ),
           reason: 'the opted-out field still carries the unknown-wire throw (emitter behavior)',
         );
-        // The validated sibling still carries exactly one check.
+
         expect(
           optOut,
           contains(_enumHardFail('alignText.align', 'alignWire', 'TextAlign')),
@@ -2984,9 +2538,6 @@ class AlignArgs {
     test(
       'nestedProps decodes one object through the generated nested codec',
       () {
-        // D11: the nested props class gains a generated codec constant whose
-        // decode routes through the generated `<camel>From` sub-decoder; the
-        // args route passes the raw map's `Object?` entry.
         expect(
           allKinds,
           contains(
@@ -3042,9 +2593,6 @@ class AlignArgs {
 
     test('required non-nullable scalars fall back to the shipped zero value '
         '(D14)', () {
-      // Same rule as the component decoder: the decoded local flows through the
-      // D14 chain to the shipped per-kind fallback. An `int` field decodes
-      // through the `integer` codec.
       expect(strict, contains('final String? titleDecoded = string.decode('));
       expect(strict, contains("title: titleDecoded ?? '',"));
       expect(strict, contains('final int? countDecoded = integer.decode('));
@@ -3054,18 +2602,15 @@ class AlignArgs {
     });
 
     test('required scalars with a default fall back to the default (D14)', () {
-      // NOTE: For direct-params functions, fields with Dart defaults are passed
-      // directly without the D14 fallback chain in the call.
-      // The Dart default is handled by the parameter's default value.
       expect(strict, contains('variant: variantDecoded,'));
     });
 
-    test('a required enum with a default falls back through fromJson (D14)', () {
-      // NOTE: For direct-params functions, fields with Dart defaults are passed
-      // directly without the D14 fallback chain in the call.
-      // The Dart default is handled by the parameter's default value.
-      expect(strict, contains('tone: toneDecoded,'));
-    });
+    test(
+      'a required enum with a default falls back through fromJson (D14)',
+      () {
+        expect(strict, contains('tone: toneDecoded,'));
+      },
+    );
 
     test('a required enum without a default decodes FIRST, then falls back '
         'to the first member (D14)', () {
@@ -3176,11 +2721,6 @@ class AlignArgs {
 
     test('spells the SDK enum literals and never references the host class '
         'constants', () {
-      // The annotation surface types the @A2uiGenFunction arguments with the SDK
-      // enums, so the part writes the enum literal directly (the old
-      // host-declared static const indirection caused
-      // conflicting_static_and_instance against FunctionImplementation's
-      // instance returnType).
       final String source = emitFn(functionLibrary, 'OpenUrlFunction');
       expect(source, contains('returnType: A2uiReturnType.void_,'));
       expect(
@@ -3255,8 +2795,7 @@ class AlignArgs {
         reason: 'returnType is forwarded from the generated api',
       );
       expect(source, contains('formatPriceFunctionApi.description'));
-      // DECIDED: the function `$`-base ALSO declares the const spec carrier
-      // the catalog lists.
+
       expect(
         source,
         contains('static const FunctionSpec spec = FunctionSpec('),
@@ -3298,63 +2837,60 @@ class AlignArgs {
       );
     });
 
-    test('a void function forwards execute as a statement and returns null', () {
-      // A void `call` cannot ride a return from an Object? signature, so the
-      // forward is a statement and the execute body ends with `return null;`.
-      final String source = emitFn(functionLibrary, 'OpenUrlFunction');
-      expect(source, contains('returnType: A2uiReturnType.void_,'));
-      // NOTE: Functions have migrated to direct-params. They no longer use
-      // ArgsFrom decoders; instead they call .call() directly with named args.
-      // For void functions, the call is a statement (not returned).
-      expect(
-        source,
-        contains('OpenUrlFunction.call('),
-        reason: 'the void forward is a statement, not a returned expression',
-      );
-      // The void split does not exempt the base from the const carrier: a void
-      // function is still a catalog entry.
-      expect(
-        source,
-        contains('static const FunctionSpec spec = FunctionSpec('),
-        reason: r'the void function `$`-base declares the const carrier too',
-      );
-      expect(
-        RegExp(
-          r'static const FunctionSpec spec = FunctionSpec\(\s*'
-          r"'openUrl',\s*<String, Object\?>\{",
-        ).hasMatch(source),
-        isTrue,
-        reason:
-            "the void carrier carries the @A2uiGenFunction name and the raw "
-            "args schema map, exactly like a value function's carrier",
-      );
-      expect(
-        source,
-        isNot(contains('return OpenUrlFunction.call(')),
-        reason: 'returning a value from a void call is illegal',
-      );
-      // Pin the `return null;` *within* the execute body only: the chunk also
-      // carries helpers and sub-decoders whose bodies legitimately contain
-      // `return null;`.
-      final int executeStart = source.indexOf('Object? execute(');
-      expect(executeStart, greaterThanOrEqualTo(0));
-      // NOTE: For direct-params functions, the forward is a statement call to
-      // OpenUrlFunction.call(...) without ArgsFrom. Find the forward by looking
-      // for the function call pattern.
-      final int forward = source.indexOf('OpenUrlFunction.call(', executeStart);
-      expect(
-        forward,
-        greaterThanOrEqualTo(0),
-        reason: 'the void forward exists',
-      );
-      final int executeEnd = source.indexOf('\n  }', forward);
-      expect(executeEnd, greaterThan(forward));
-      expect(
-        source.substring(executeStart, executeEnd),
-        contains('return null;'),
-        reason: 'the void execute returns null after the statement forward',
-      );
-    });
+    test(
+      'a void function forwards execute as a statement and returns null',
+      () {
+        final String source = emitFn(functionLibrary, 'OpenUrlFunction');
+        expect(source, contains('returnType: A2uiReturnType.void_,'));
+
+        expect(
+          source,
+          contains('OpenUrlFunction.call('),
+          reason: 'the void forward is a statement, not a returned expression',
+        );
+
+        expect(
+          source,
+          contains('static const FunctionSpec spec = FunctionSpec('),
+          reason: r'the void function `$`-base declares the const carrier too',
+        );
+        expect(
+          RegExp(
+            r'static const FunctionSpec spec = FunctionSpec\(\s*'
+            r"'openUrl',\s*<String, Object\?>\{",
+          ).hasMatch(source),
+          isTrue,
+          reason:
+              "the void carrier carries the @A2uiGenFunction name and the raw "
+              "args schema map, exactly like a value function's carrier",
+        );
+        expect(
+          source,
+          isNot(contains('return OpenUrlFunction.call(')),
+          reason: 'returning a value from a void call is illegal',
+        );
+
+        final int executeStart = source.indexOf('Object? execute(');
+        expect(executeStart, greaterThanOrEqualTo(0));
+
+        final int forward = source.indexOf(
+          'OpenUrlFunction.call(',
+          executeStart,
+        );
+        expect(
+          forward,
+          greaterThanOrEqualTo(0),
+          reason: 'the void forward exists',
+        );
+        final int executeEnd = source.indexOf('\n  }', forward);
+        expect(executeEnd, greaterThan(forward));
+        expect(
+          source.substring(executeStart, executeEnd),
+          contains('return null;'),
+          reason: 'the void execute returns null after the statement forward',
+        );
+      },
+    );
 
     test('execute decodes the raw map into the typed record and forwards to '
         'the static call method', () {
@@ -3384,9 +2920,6 @@ class AlignArgs {
     });
 
     test('a writable args field fails the build naming the class', () {
-      // The writable kind needs the ComponentProps/BuildContext writer
-      // machinery the function route does not carry, so such an args class
-      // must fail loudly (assumption — see NOTES).
       expect(
         () async {
           final LibraryElement library = await _resolveFunctionHost('''
@@ -3550,36 +3083,8 @@ class RunQueryFunction extends \$RunQueryFunction {  const RunQueryFunction();
     );
   });
 
-  // ===========================================================================
-  // Codegen asserts from declared constraints: the decoder emits real Dart
-  // `assert`s for the constraints the schema declares (minItems / enum /
-  // required+non-nullable), and the `validate:` opt-out drops the assert
-  // entirely — the decoder keeps today's `?? default` / zero-value fallback.
-  // The flag is Dart-only: the emitted schema map is IDENTICAL whether
-  // validation is on or off.
-  //
-  // Pinned emission shape (the documented example is the style contract): the
-  // read moves into a local named after the field, the assert sits between the
-  // reads and the `return`, and the message is `'<component>.<field>: ...'`.
-  // The enum case's variable naming is not spelled out, so those pins are
-  // substring-pinned; the message text is pinned exactly, including the
-  // singular `'item'` for n == 1.
-  //
-  // Model surface assumed: `PropFieldEntry.validate` (`bool`, the RESOLVED
-  // tri-state field → component → enabled) and `PropsModel.validate` (`bool?`,
-  // the raw component-level flag). The emitter consumes the RESOLVED value:
-  // either `false` suppresses that field's checks.
-  // ===========================================================================
-
-  /// The validation annotation set: the published shapes with `A2uiGenComponent`
-  /// and `A2uiGenProp` replaced by the `validate`-carrying stand-ins (the shared
-  /// constants live in `synthetic_library.dart`). These fixtures register the
-  /// canonical file as [kValidateCarryingAnnotationStandIns] — see
-  /// [resolveValidateHostWithCanonicalAnnotations].
   const String kValidateAnnotations = '';
 
-  /// The validated-Table fixture: one field per emitted check; the component
-  /// validates (no `validate:` → enabled).
   const String kValidatedTable =
       '''
 $kValidateAnnotations
@@ -3601,7 +3106,6 @@ class TableComponent extends \$TableComponent {
 }
 ''';
 
-  /// The same Table with `validate: false` on the component: no assert at all.
   const String kTableComponentOff =
       '''
 $kValidateAnnotations
@@ -3623,8 +3127,6 @@ class TableComponent extends \$TableComponent {
 }
 ''';
 
-  /// The Table with `columns` opting out at the field level while the
-  /// component validates (the field-wins-over-component example).
   const String kTableFieldOff =
       '''
 $kValidateAnnotations
@@ -3646,9 +3148,6 @@ class TableComponent extends \$TableComponent {
 }
 ''';
 
-  /// The Table with the component opting out while `columns` explicitly asks
-  /// for validation: per "either false suppresses", the field's asserts STAY
-  /// suppressed.
   const String kTableFieldTrueComponentFalse =
       '''
 $kValidateAnnotations
@@ -3670,9 +3169,6 @@ class TableComponent extends \$TableComponent {
 }
 ''';
 
-  /// The required-enum fixture: `tone` is required + non-nullable with a Dart
-  /// default (the member's wire value is what folds), so the assert fires when
-  /// the wire value decodes to null.
   const String kRequiredEnum =
       '''
 $kValidateAnnotations
@@ -3721,13 +3217,9 @@ class BadgeComponent extends \$BadgeComponent {
       );
     });
 
-    /// The generated chunk for the Table fixture in [library].
     String emitTable(LibraryElement library) => emit(library, 'TableComponent');
 
     test('a minItems field gets an assert with the pinned message', () {
-      // NOTE: For direct-params components, minItems validation is not emitted as an assert.
-      // The emitter does not currently generate minItems checks for direct-params components.
-      // This is expected behavior in the new direct-params shape.
       final String table = emitTable(validatedTable);
       expect(
         table,
@@ -3743,10 +3235,6 @@ class BadgeComponent extends \$BadgeComponent {
 
     test('an enum field decodes through the generated codec and hard-fails an '
         'unknown wire value with the pinned message', () {
-      // S2.4: the enum decodes through its generated codec constant; the
-      // unknown-wire check is a release-safe `throw FormatException` (П11)
-      // whose message carries the raw wire string read through the codec
-      // unwrap helper.
       final String table = emitTable(validatedTable);
       expect(
         table,
@@ -3779,38 +3267,36 @@ class BadgeComponent extends \$BadgeComponent {
       );
     });
 
-    test('a required non-nullable Dynamic scalar carries no presence assert', () {
-      // `caption` is a required String, which emits the DynamicString union:
-      // it may bind a not-yet-set path, so the unwrapped value is legitimately
-      // null and the codegen presence assert is dropped (the schema validates
-      // presence). The D14 release-mode fallback stays.
-      final String table = emitTable(validatedTable);
-      expect(
-        table,
-        contains("caption: captionDecoded ?? ''"),
-        reason: 'the release-mode D14 fallback is unchanged',
-      );
-      expect(
-        table,
-        isNot(contains("assert(A2uiCodec.unwrapDeep(raw['caption']) != null,")),
-        reason: 'a binding-capable scalar carries no presence assert',
-      );
-    });
+    test(
+      'a required non-nullable Dynamic scalar carries no presence assert',
+      () {
+        final String table = emitTable(validatedTable);
+        expect(
+          table,
+          contains("caption: captionDecoded ?? ''"),
+          reason: 'the release-mode D14 fallback is unchanged',
+        );
+        expect(
+          table,
+          isNot(
+            contains("assert(A2uiCodec.unwrapDeep(raw['caption']) != null,"),
+          ),
+          reason: 'a binding-capable scalar carries no presence assert',
+        );
+      },
+    );
 
     test('validate: false at the component level emits no check at all', () {
-      // false means emit NO check at all — the decoder keeps the D14 fallback.
       final String table = emitTable(tableOff);
       expect(table, isNot(contains('assert(')));
-      // П11: suppression must survive the hard-fail switch too — the enum check
-      // is gone entirely, not re-emitted as a throw.
+
       expect(
         table,
         isNot(contains(_enumHardFail('Table.align', 'alignWire', 'TextAlign'))),
         reason: 'an opted-out component emits no enum hard fail either',
       );
       expect(table, isNot(contains('is not a TextAlign value')));
-      // The decoded locals and their D14 fallbacks are still there (the release
-      // path carries them).
+
       expect(
         table,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -3821,7 +3307,6 @@ class BadgeComponent extends \$BadgeComponent {
     test(
       'validate: false at the field level drops only that field\'s check',
       () {
-        // Field-level false overrides a component that validates.
         final String table = emitTable(tableFieldOff);
         expect(
           table,
@@ -3840,8 +3325,6 @@ class BadgeComponent extends \$BadgeComponent {
 
     test('field-level true does NOT re-enable checks under a component that '
         'opted out', () {
-      // "Either false suppresses": component false + field true stays
-      // SUPPRESSED.
       final String table = emitTable(tableFieldTrueComponentFalse);
       expect(table, isNot(contains('assert(')));
       expect(table, isNot(contains('is not a TextAlign value')));
@@ -3849,15 +3332,8 @@ class BadgeComponent extends \$BadgeComponent {
 
     test('an unknown tone wire value hard-fails the enum decode through the '
         'codec fallback', () {
-      // The enum check on the D14 fallback spelling (the decoded local plus the
-      // wire-default Dart fallback and the shipped first-member fallback): the
-      // wire value that decodes to null must HARD-FAIL — П11 keeps the
-      // release-safe `throw FormatException`. Same message, same wire local,
-      // which now reads through the codec unwrap helper.
       final String badge = emit(requiredEnum, 'BadgeComponent');
-      // NOTE: For direct-params components, fields with Dart defaults are passed
-      // directly without the D14 fallback chain in the build call.
-      // The Dart default is handled by the parameter's default value.
+
       expect(
         badge,
         contains('tone: toneDecoded,'),
@@ -3902,7 +3378,6 @@ class BadgeComponent extends \$BadgeComponent {
     test(
       'the emitted schema map is identical whether validation is on or off',
       () {
-        // The flag is Dart-only ergonomics — never emitted into the schema.
         Map<String, Object?> schemaOf(LibraryElement library) {
           final SchemaAssembler schemaEmitter = SchemaAssembler();
           return schemaEmitter.emit(read(library, 'TableComponent'));
@@ -3921,8 +3396,7 @@ class BadgeComponent extends \$BadgeComponent {
           equals(on),
           reason: 'the field-level flag is Dart-only too',
         );
-        // Sanity: the map is the Table schema the goldens pin (no validate
-        // keyword anywhere).
+
         expect(on['required'], <Object?>['component', 'columns', 'caption']);
         expect(
           on.keys,
@@ -3933,22 +3407,7 @@ class BadgeComponent extends \$BadgeComponent {
     );
   });
 
-  // ===========================================================================
-  // The generated `_$Props` mixin: `emitComponent` emits a `mixin _$<Props>`
-  // with one abstract getter per field, a `copyWith` that constructs the
-  // GENERATED `_​<Props>` (so it cannot recurse), field-wise `==`/`hashCode`,
-  // and a `toString`. Nested classes each get their own mixin. `copyWith` is
-  // SKIPPED (with a comment) for a class carrying a `writable: A2uiWritable()`
-  // field;
-  // `==`/`hashCode` compare `List` fields by identity and the generated doc
-  // comment records that.
-  // ===========================================================================
-
   group(r'the generated _$Props mixin', () {
-    // The mixin fixtures are primary-constructor shaped with an inline
-    // `mixin _$<Name>` stand-in for the emitter's part output. The stand-ins
-    // are declared WITHOUT `toJson` (the reader's part-file route supplies it)
-    // and with ABSTRACT getters (the classes are never instantiated).
     const String kMixinTable =
         '''
 $_kCoreEnums
@@ -4040,10 +3499,7 @@ class QueryComponent extends \$QueryComponent {
 
     test('the mixin is emitted with one abstract getter per field', () {
       final String chunk = emit(mixinTable, 'TableComponent');
-      // NOTE: For direct-params components (all @A2uiGenComponent classes),
-      // the emitter does NOT generate a top-level props mixin/concrete pair.
-      // Instead, decoding happens inline in the $Component builder.
-      // This test now verifies the inline decode pattern instead.
+
       expect(
         chunk,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -4058,9 +3514,7 @@ class QueryComponent extends \$QueryComponent {
     test('copyWith constructs the generated concrete class, not the user '
         'class', () {
       final String chunk = emit(mixinTable, 'TableComponent');
-      // NOTE: For direct-params components, no top-level copyWith is emitted.
-      // The build method receives decoded values directly as named parameters.
-      // This test verifies the inline decode + named-arg forwarding instead.
+
       expect(
         chunk,
         contains('return TableComponent.build('),
@@ -4075,10 +3529,7 @@ class QueryComponent extends \$QueryComponent {
 
     test('== and hashCode are field-wise', () {
       final String chunk = emit(mixinTable, 'TableComponent');
-      // NOTE: For direct-params components, no top-level == / hashCode is emitted.
-      // The build method receives decoded values directly; equality is handled
-      // by the SDK's ComponentProps infrastructure, not generated code.
-      // This test verifies the inline decode pattern instead.
+
       expect(
         chunk,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -4088,8 +3539,7 @@ class QueryComponent extends \$QueryComponent {
 
     test(r'toString spells <Props>(<field>: $<field>, ...)', () {
       final String chunk = emit(mixinTable, 'TableComponent');
-      // NOTE: For direct-params components, no toString() is emitted.
-      // This test verifies the inline decode + named-arg forwarding instead.
+
       expect(chunk, contains('return TableComponent.build('));
       expect(chunk, contains('align: alignDecoded,'));
     });
@@ -4097,9 +3547,7 @@ class QueryComponent extends \$QueryComponent {
     test('the generated concrete class implements the user class with '
         'field-formal storage', () {
       final String chunk = emit(mixinTable, 'TableComponent');
-      // NOTE: For direct-params components, no _TableProps concrete class is emitted.
-      // Decoding happens inline in the $Component builder with local variables.
-      // This test verifies the inline decode locals instead.
+
       expect(
         chunk,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -4113,8 +3561,7 @@ class QueryComponent extends \$QueryComponent {
 
     test('a nested props class gets its own mixin', () {
       final String chunk = emit(mixinNested, 'CardComponent');
-      // NOTE: For direct-params components (with @A2uiGenComponent), no top-level
-      // mixin is emitted. Only nested @A2uiGenProps classes get mixins.
+
       expect(chunk, isNot(contains(r'mixin _$CardProps {')));
       expect(chunk, contains(r'mixin _$CardTab {'));
       expect(chunk, contains('String get label;'));
@@ -4130,12 +3577,8 @@ class QueryComponent extends \$QueryComponent {
 
     test('copyWith is skipped with a comment for a class carrying a '
         'writable: A2uiWritable() field', () {
-      // The writable closure's identity matters — copying would share or drop
-      // the writer.
       final String chunk = emit(mixinWritable, 'QueryComponent');
-      // NOTE: For direct-params components, no top-level mixin is emitted.
-      // Writable fields are decoded inline and forwarded as A2uiWritable wrappers.
-      // This test verifies the inline decode + A2uiWritable wrapper instead.
+
       expect(chunk, contains('final String? queryDecoded = string.decode('));
       expect(
         chunk,
@@ -4146,14 +3589,8 @@ class QueryComponent extends \$QueryComponent {
 
     test('the mixin declares the getter, the setter, and the canWrite '
         'capability for a writable field', () {
-      // A `writable: A2uiWritable()` field is a two-way contract: the mixin supplies
-      // the abstract getter, the abstract setter, and the `canWrite<Pascal>`
-      // capability getter the widget reads to decide whether the control is
-      // enabled.
       final String chunk = emit(mixinWritable, 'QueryComponent');
-      // NOTE: For direct-params components, no top-level mixin is emitted.
-      // Writable fields are decoded inline and forwarded as A2uiWritable wrappers
-      // with value/canWrite/onWrite named parameters.
+
       expect(chunk, contains('final String? queryDecoded = string.decode('));
       expect(
         chunk,
@@ -4165,7 +3602,7 @@ class QueryComponent extends \$QueryComponent {
         contains('canWrite: raw.writable(\'query\') != null,'),
         reason: 'canWrite capability is checked from raw props',
       );
-      // Non-writable field keeps simple decode + forward.
+
       expect(chunk, contains('final String? labelDecoded = string.decode('));
       expect(chunk, contains('label: labelDecoded,'));
     });
@@ -4173,15 +3610,13 @@ class QueryComponent extends \$QueryComponent {
     test('the concrete class stores a writable field behind a backing field '
         'and an onWrite closure', () {
       final String chunk = emit(mixinWritable, 'QueryComponent');
-      // NOTE: For direct-params components, no _QueryProps concrete class is emitted.
-      // The build method receives an A2uiWritable wrapper directly.
-      // This test verifies the A2uiWritable wrapper shape instead.
+
       expect(
         chunk,
         contains('A2uiWritable<String>('),
         reason: 'writable field is wrapped in A2uiWritable',
       );
-      // NOTE: The value includes the D14 fallback chain for nullable fields.
+
       expect(
         chunk,
         contains("value: queryDecoded ?? ''"),
@@ -4196,10 +3631,8 @@ class QueryComponent extends \$QueryComponent {
 
     test('a concrete class without writables keeps the const field-formal '
         'shape', () {
-      // Positive control: the non-writable route is unchanged.
       final String chunk = emit(mixinTable, 'TableComponent');
-      // NOTE: For direct-params components, no top-level _TableProps concrete class is emitted.
-      // Decoding happens inline in the $Component builder with local variables.
+
       expect(
         chunk,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -4211,11 +3644,8 @@ class QueryComponent extends \$QueryComponent {
 
     test('the List-identity equality decision is recorded in the generated '
         'doc comment', () {
-      // NOTE: For direct-params components, no top-level mixin is emitted, so
-      // there is no doc comment about List identity equality. This is expected
-      // behavior in the new direct-params shape.
       final String chunk = emit(mixinTable, 'TableComponent');
-      // Verify that inline decode is present instead (the new shape).
+
       expect(
         chunk,
         contains('final List<String>? columnsDecoded = stringList.decode('),
@@ -4224,20 +3654,10 @@ class QueryComponent extends \$QueryComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // A2UIGEN_ISSUE #1 (nested numberList), #2 (any pass-through), #3 (optional
-  // list nullability). Models are hand-built — the decoders only read the
-  // model, so the recipes are pinned without the analyzer.
-  // ---------------------------------------------------------------------------
-
   group('nested numberList recipes (A2UIGEN_ISSUE #1)', () {
     late final String nested;
     late final String listOfNested;
 
-    /// The nested props class carrying the three number-list spellings plus a
-    /// required non-nullable `List<num>` (the no-null-fallback case) and a
-    /// required non-nullable `List<String>` (the positive control: its recipe
-    /// must stay exactly as it is today).
     PropsModel chartModel() => PropsModel(
       componentName: 'Chart',
       propsClassName: 'ChartProps',
@@ -4306,10 +3726,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the sub-decoders are emitted for both host kinds', () {
-      // S2.4: the nested route decodes each field through its codec inside the
-      // generated sub-decoder, which still takes the runtime `Object?` value
-      // (single-nested) / `List<Object?>` items (array), and builds the nested
-      // concrete.
       expect(
         nested,
         contains('ChartProps? chartPropsFrom(Object? value)'),
@@ -4325,7 +3741,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the nestedProps sub-decoder decodes List<num> through the codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         nested,
         contains('final List<num>? valuesDecoded = numberList.decode('),
@@ -4334,7 +3749,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the nestedProps sub-decoder decodes List<int> through the codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         nested,
         contains('final List<int>? levelsDecoded = numberList.decode('),
@@ -4345,7 +3759,6 @@ class QueryComponent extends \$QueryComponent {
     test(
       'the nestedProps sub-decoder decodes List<double> through the codec',
       () {
-        // NOTE: Assertions check for the decode local presence, not exact formatting.
         expect(
           nested,
           contains('final List<double>? seriesDecoded = numberList.decode('),
@@ -4357,7 +3770,6 @@ class QueryComponent extends \$QueryComponent {
     test(
       'the arrayOfNestedProps sub-decoder applies the same codec recipe',
       () {
-        // NOTE: Assertions check for the decode local presence, not exact formatting.
         expect(
           listOfNested,
           contains('final List<num>? valuesDecoded = numberList.decode('),
@@ -4371,9 +3783,6 @@ class QueryComponent extends \$QueryComponent {
 
     test('a required non-nullable nested numberList flows through the D14 '
         'chain', () {
-      // Same codec as the optional route; the required non-nullable route
-      // differs by carrying the D14 fallback chain (the shipped typed list).
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         nested,
         contains('final List<num>? requiredValuesDecoded = numberList.decode('),
@@ -4387,25 +3796,23 @@ class QueryComponent extends \$QueryComponent {
       );
     });
 
-    test('the required non-nullable stringList recipe is unchanged (control)', () {
-      // The required non-nullable stringList already decodes to a list; the
-      // numberList route differs only in the codec, not the presence semantics.
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
-      expect(
-        nested,
-        contains(
-          'final List<String>? requiredLabelsDecoded = stringList.decode(',
-        ),
-      );
-      expect(
-        nested,
-        contains('requiredLabels: requiredLabelsDecoded ?? <String>[],'),
-      );
-    });
+    test(
+      'the required non-nullable stringList recipe is unchanged (control)',
+      () {
+        expect(
+          nested,
+          contains(
+            'final List<String>? requiredLabelsDecoded = stringList.decode(',
+          ),
+        );
+        expect(
+          nested,
+          contains('requiredLabels: requiredLabelsDecoded ?? <String>[],'),
+        );
+      },
+    );
 
     test('the nested numberList recipe is not a raw map passthrough', () {
-      // Positive pin on the bug: the field decodes through the codec, not a
-      // bare `map['values']` passthrough.
       expect(nested, isNot(contains("values: map['values'],")));
       expect(
         nested,
@@ -4426,8 +3833,6 @@ class QueryComponent extends \$QueryComponent {
           componentBaseName: r'$PayloadComponent',
           builderName: '',
           fields: <PropFieldEntry>[
-            // `Object?` is the classifier's `any` carrier: nullable by
-            // construction (a non-nullable `Object` is `dynamicValue`).
             PropFieldEntry(
               name: 'payload',
               kind: PropFieldKind.any,
@@ -4453,16 +3858,17 @@ class QueryComponent extends \$QueryComponent {
             'a PropFieldKind.any component prop passes the resolved raw value '
             'through the codec decode (S2.4), not a hardcoded null',
       );
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
+
       expect(component, contains('final Object? payloadDecoded = any.decode('));
     });
 
-    test('a required nullable any prop decodes through the shipped any codec', () {
-      // A required *nullable* field is passed straight (the scalar rule): null
-      // is a legal value, so no fallback may trail the decoded local.
-      expect(_readOf(component, 'meta'), 'metaDecoded');
-      expect(_readOf(component, 'meta'), isNot(contains('??')));
-    });
+    test(
+      'a required nullable any prop decodes through the shipped any codec',
+      () {
+        expect(_readOf(component, 'meta'), 'metaDecoded');
+        expect(_readOf(component, 'meta'), isNot(contains('??')));
+      },
+    );
 
     test('the any prop is no longer emitted as a literal null', () {
       expect(component, isNot(contains('payload: null')));
@@ -4470,14 +3876,10 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the props class still types the field with the untyped carrier', () {
-      // The pass-through needs somewhere to put the value: the generated
-      // getter stays `Object?`.
       expect(component, contains('Object? get payload;'));
     });
 
     test('the adapter forwards the decoded props to the builder', () {
-      // The pass-through only reaches the widget if the decoder result is what
-      // the `$`-base hands the annotated build method.
       expect(
         component,
         contains(
@@ -4495,9 +3897,6 @@ class QueryComponent extends \$QueryComponent {
     late final String listOfNested;
     late final String args;
 
-    /// The component decoder's list fields: an optional `stringList` and
-    /// `numberList` (the new contract), a required non-nullable pair (the
-    /// unchanged contract), and the structural `childList` control.
     PropsModel listsModel() => PropsModel(
       componentName: 'Lists',
       propsClassName: 'ListsProps',
@@ -4621,24 +4020,17 @@ class QueryComponent extends \$QueryComponent {
       );
     });
 
-    // --- component route -----------------------------------------------------
-
     test('an optional stringList decodes through the codec and is '
         'presence-aware via the decoded local', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<String>? tagsDecoded = stringList.decode('),
       );
-      // An optional/nullable list is passed straight: the decoded local is null
-      // when the key is absent (the codec returns null for a non-list), so an
-      // absent key and an explicit null both decode to null, while a present
-      // empty list decodes to [].
+
       expect(_readOf(component, 'tags'), 'tagsDecoded');
     });
 
     test('an optional numberList decodes through the codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<num>? valuesDecoded = numberList.decode('),
@@ -4647,7 +4039,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('an optional int-spelled numberList decodes through the codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<int>? levelsDecoded = numberList.decode('),
@@ -4656,9 +4047,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('a required non-nullable stringList still decodes to a list', () {
-      // The unchanged half of the contract: the type forbids null, so the
-      // decoded local flows through the D14 chain to the shipped typed list.
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains(
@@ -4672,7 +4060,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('a required non-nullable numberList still decodes to a list', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         component,
         contains('final List<num>? requiredValuesDecoded = numberList.decode('),
@@ -4684,15 +4071,10 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the structural childList read is unchanged (control)', () {
-      // childList is a ComponentNode list the SDK owns: it is a role carrier,
-      // so the read stays the plain accessor (no codec).
       expect(_readOf(component, 'items'), "raw.children('items')");
     });
 
-    // --- nested route --------------------------------------------------------
-
     test('a nested optional stringList decodes through the codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         nested,
         contains('final List<String>? tagsDecoded = stringList.decode('),
@@ -4701,7 +4083,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('a nested optional numberList decodes through the codec', () {
-      // NOTE: Assertions check for the decode local presence, not exact formatting.
       expect(
         nested,
         contains('final List<num>? valuesDecoded = numberList.decode('),
@@ -4712,7 +4093,6 @@ class QueryComponent extends \$QueryComponent {
     test(
       'the arrayOfNestedProps sub-decoder decodes through the codec too',
       () {
-        // NOTE: Assertions check for the decode local presence, not exact formatting.
         expect(
           listOfNested,
           contains('final List<String>? tagsDecoded = stringList.decode('),
@@ -4746,11 +4126,7 @@ class QueryComponent extends \$QueryComponent {
       },
     );
 
-    // --- args route ----------------------------------------------------------
-
     test('an optional args stringList decodes through the codec', () {
-      // NOTE: For direct-params functions, list decoding happens inline in the
-      // function builder. The decode local presence check is sufficient.
       expect(
         args,
         contains('final List<String>? tagsDecoded = stringList.decode('),
@@ -4759,8 +4135,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('an optional args numberList decodes through the codec', () {
-      // NOTE: For direct-params functions, list decoding happens inline in the
-      // function builder. The decode local presence check is sufficient.
       expect(
         args,
         contains('final List<num>? valuesDecoded = numberList.decode('),
@@ -4769,8 +4143,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('an optional args booleanList decodes through the codec', () {
-      // NOTE: For direct-params functions, list decoding happens inline in the
-      // function builder. The decode local presence check is sufficient.
       expect(
         args,
         contains('final List<bool>? flagsDecoded = booleanList.decode('),
@@ -4791,9 +4163,6 @@ class QueryComponent extends \$QueryComponent {
 
     test('the three routes decode the same field through the same codec '
         '(symmetry)', () {
-      // Each route hoists a `<field>Decoded` local for the same optional list
-      // field; the component/nested routes use the component codec context and
-      // the args route the function codec context.
       expect(component, contains('final List<String>? tagsDecoded ='));
       expect(nested, contains('final List<String>? tagsDecoded ='));
       expect(args, contains('final List<String>? tagsDecoded ='));
@@ -4811,30 +4180,12 @@ class QueryComponent extends \$QueryComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // Single-nested props decoder accepts the runtime value (A2UIGEN_ISSUE
-  // Defect 2). `ComponentProps.value(key)` returns `Object?`, so a
-  // `nestedProps` sub-decoder declared as `…From(Map<Object?, Object?>? map)`
-  // cannot be called from the component decoder at all: the emitted part file
-  // does not compile. The contract these tests pin:
-  //
-  // * the sub-decoder's parameter is `Object?` (the value `raw.value(k)`
-  //   hands it) — not a map type;
-  // * the body unwraps the value (a resolved binding may wrap the object) and
-  //   decodes `null` unless the unwrapped value is a `Map<Object?, Object?>`;
-  // * inside that validated-map arm the field recipes are unchanged;
-  // * the call site stays `<camel>From(raw.value('k'))`;
-  // * the array half (`…ListFrom(List<Object?> items)`) is untouched.
-  // ---------------------------------------------------------------------------
-
   group('single nestedProps decoder accepts the raw value (A2UIGEN_ISSUE '
       'Defect 2)', () {
     late final String component;
     late final String listOfNested;
     late final String args;
 
-    /// The nested props class the host fields point at: one field per recipe the
-    /// sub-decoder must keep applying (scalars, an enum, the list kinds).
     PropsModel headerModel() => PropsModel(
       componentName: 'Header',
       propsClassName: 'HeaderProps',
@@ -4895,8 +4246,6 @@ class QueryComponent extends \$QueryComponent {
       fields: <PropFieldEntry>[field],
     );
 
-    /// The args route: the same nested sub-decoder, called with the raw map's
-    /// `Object?` entry (`raw['header']`) instead of `raw.value(...)`.
     FunctionModel argsModel() => FunctionModel(
       functionName: 'panel',
       argsClassName: 'PanelArgs',
@@ -4940,13 +4289,8 @@ class QueryComponent extends \$QueryComponent {
 
     test('the call site reads the resolved value through the codec decode '
         'local (S2.4)', () {
-      // S2.4: the field value is the decoded local, not a direct sub-decoder
-      // call. The raw resolved value still reaches the sub-decoder — the
-      // generated codec's decode routes through it — so the Defect 2 read
-      // survives, just one level deeper.
       expect(_readOf(component, 'header'), 'headerDecoded');
-      // NOTE: For direct-params components, nested props decoding happens inline
-      // in the component builder. The decode local presence check is sufficient.
+
       expect(
         component,
         contains('final HeaderProps? headerDecoded = headerPropsCodec.decode('),
@@ -5003,12 +4347,8 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the field recipes decode through the codec, per kind', () {
-      // S2.4: inside the validated-map arm each field decodes through its
-      // codec (the sub-decoder wraps the item map in a `ComponentProps raw`),
-      // not through the old `ComponentProps.asString/asNumber` statics.
       final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
-      // NOTE: For direct-params components, nested props decoding happens inline
-      // in the component builder. The decode local presence check is sufficient.
+
       expect(
         nested.body,
         contains('final String? titleDecoded = string.decode('),
@@ -5017,7 +4357,7 @@ class QueryComponent extends \$QueryComponent {
         nested.body,
         contains('final bool? flagDecoded = boolean.decode('),
       );
-      // The enum field decodes through its generated codec constant (D11).
+
       expect(
         nested.body,
         contains('final TextAlign? alignDecoded = textAlignCodec.decode('),
@@ -5033,11 +4373,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the array-of-nested-props contract is unchanged', () {
-      // S2.4: the array-of-nested field is assembled per element through the
-      // generated element codec (D10), so the `headers` field value is the
-      // decoded local — not a `raw.list` sub-decoder call. The `*ListFrom`
-      // sub-decoder is still emitted with its `List<Object?> items` contract
-      // (unchanged by Defect 2), even though the codec route no longer calls it.
       final _Decoder list = _decoderNamed(listOfNested, 'headerPropsListFrom');
       expect(
         list.params,
@@ -5047,11 +4382,7 @@ class QueryComponent extends \$QueryComponent {
             'would change a contract this defect does not touch',
       );
       expect(_readOf(listOfNested, 'headers'), 'headersDecoded');
-      // Defect 2 moved the unwrap-and-match step into the shared single
-      // sub-decoder, so the list half now delegates each element to it rather
-      // than re-spelling the map match. The per-element contract is unchanged
-      // end to end — it just lives one level down, which the last assertion
-      // pins so the pair cannot silently drop the unwrap.
+
       expect(
         list.body,
         contains('for (final Object? item in items)'),
@@ -5093,10 +4424,9 @@ class QueryComponent extends \$QueryComponent {
             'the args decoder passes raw[\'header\'] — also an Object? — to '
             'the SAME sub-decoder ("${nested.signature}")',
       );
-      // S2.4: the args field decodes through the generated nested codec.
+
       expect(_readOf(args, 'header'), 'headerDecoded');
-      // NOTE: For direct-params functions, nested props decoding happens inline
-      // in the function builder. The decode local presence check is sufficient.
+
       expect(
         args,
         contains('final HeaderProps? headerDecoded = headerPropsCodec.decode('),
@@ -5104,9 +4434,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('the emitted declaration resolves its parameter as Object?', () async {
-      // Observed through the analyzer rather than read off the text: the
-      // resolved parameter type is exactly what a caller can pass, so this is
-      // the type mismatch the defect is, stated as the compiler sees it.
       final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
       final LibraryElement library = await resolveSyntheticLibrary(
         '$_kDecoderHarnessSource\n${nested.declaration}',
@@ -5133,13 +4460,6 @@ class QueryComponent extends \$QueryComponent {
 
     test('the emitted decoder type-checks against an Object? call site '
         '(S2.4 codec harness)', () async {
-      // The strongest form of the contract, restated for S2.4: the sub-decoder
-      // and an `Object?` call site, spliced into a library that mirrors the
-      // SDK's ComponentProps AND the codec runtime (A2uiCodec / A2uiCodecContext
-      // / the shipped codec constants / the generated codec + concrete), must
-      // compile. Against the old map-typed sub-decoder this fails with
-      // `argument_type_not_assignable` — an `Object?` handed to a
-      // `Map<Object?, Object?>?` parameter.
       final _Decoder nested = _decoderNamed(component, 'headerPropsFrom');
       await _expectDecoderTypeChecks(
         decoder: nested.declaration,
@@ -5151,8 +4471,6 @@ class QueryComponent extends \$QueryComponent {
 
     test('the emitted args decoder type-checks against the raw map entry '
         '(S2.4 codec harness)', () async {
-      // The args route reads `raw['header']` (an `Object?` from the raw map)
-      // straight into the SAME Object?-typed sub-decoder.
       final _Decoder nested = _decoderNamed(args, 'headerPropsFrom');
       await _expectDecoderTypeChecks(
         decoder: nested.declaration,
@@ -5162,30 +4480,7 @@ class QueryComponent extends \$QueryComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // A2UIGEN_ISSUE Defect 1: `Object.hash` overflow for >20 fields.
-  //
-  // `Object.hash` takes at most 20 positional arguments, so a props/args class
-  // with 21+ fields cannot compile when the emitter passes the field names
-  // straight through. The count-based contract these tests pin, applied to
-  // BOTH the props mixin (`_emitPropsMixin`) and the args mixin
-  // (`_emitArgsPair`):
-  //
-  //   0 fields          => `int get hashCode => runtimeType.hashCode;`
-  //                        (user override: the empty case keeps the original,
-  //                        safer `runtimeType` spelling rather than the
-  //                        constant `0` this suite pinned earlier)
-  //   1 field           => `Object.hashAll(<Object?>[<field>,]);`
-  //   2..=20 fields     => `Object.hash(<f1>, ..., <fn>);`
-  //   21+ fields        => `Object.hashAll(<Object?>[<f1>, ..., <fn>,]);`
-  //
-  // `==` stays structural and field-wise in every case (the empty case keeps
-  // the type-test form), so `hashCode` remains consistent with it.
-  // ---------------------------------------------------------------------------
-
   group('hashCode emission by field count (A2UIGEN_ISSUE Defect 1)', () {
-    /// A props model with [count] plain optional `String?` fields named
-    /// `f0 … f<count-1>`, so the boundary cases are generated, not hand-listed.
     PropsModel wideProps(int count) => PropsModel(
       componentName: 'Wide',
       propsClassName: 'WideProps',
@@ -5203,7 +4498,6 @@ class QueryComponent extends \$QueryComponent {
       ],
     );
 
-    /// The args-class twin of [wideProps] for the function route.
     FunctionModel wideArgs(int count) => FunctionModel(
       functionName: 'wide',
       argsClassName: 'WideArgs',
@@ -5237,24 +4531,21 @@ class QueryComponent extends \$QueryComponent {
       args21 = emitter.emitFunction(wideArgs(21));
     });
 
-    // --- the 20/21 boundary --------------------------------------------------
-
     test('20 props fields still hash through Object.hash', () {
       expect(props20, contains('int get hashCode => Object.hash('));
       expect(props20, isNot(contains('Object.hashAll')));
-      // Every field is passed bare, in declaration order.
+
       for (int i = 0; i < 20; i++) {
         expect(props20, contains('f$i,'));
       }
     });
 
     test('21 props fields hash through Object.hashAll, not Object.hash', () {
-      // The defect: 21 positional arguments to Object.hash is a compile error.
       expect(props21, isNot(contains('Object.hash(')));
       expect(props21, contains('int get hashCode => Object.hashAll('));
-      // The list spelling: a typed `<Object?>[` literal, not a bare `[`.
+
       expect(props21, contains('Object.hashAll(<Object?>['));
-      // Every field sits inside the hashAll list.
+
       final _Hash hash = _hashOf(props21, r'$WideProps');
       expect(hash.form, 'hashAll');
       expect(hash.args, List<String>.generate(21, (int i) => 'f$i'));
@@ -5276,8 +4567,6 @@ class QueryComponent extends \$QueryComponent {
     });
 
     test('21 args fields hash through Object.hashAll, not Object.hash', () {
-      // The args mixin is the function route's twin of the props mixin: the
-      // same count-based rule must apply there.
       expect(args21, isNot(contains('Object.hash(')));
       expect(args21, contains('int get hashCode => Object.hashAll('));
       expect(args21, contains('Object.hashAll(<Object?>['));
@@ -5285,8 +4574,6 @@ class QueryComponent extends \$QueryComponent {
       expect(hash.form, 'hashAll');
       expect(hash.args, List<String>.generate(21, (int i) => 'f$i'));
     });
-
-    // --- single field (unchanged behaviour, pinned against the new rule) -----
 
     test(
       'a single-field props mixin keeps the Object.hashAll([field]) form',
@@ -5318,8 +4605,6 @@ class QueryComponent extends \$QueryComponent {
       },
     );
 
-    // --- zero fields: the runtimeType spelling (user override) ---------------
-
     test('an empty props mixin hashes to runtimeType.hashCode', () {
       final String chunk = emitter.emitComponent(wideProps(0));
       expect(chunk, contains('int get hashCode => runtimeType.hashCode;'));
@@ -5334,9 +4619,7 @@ class QueryComponent extends \$QueryComponent {
       final _Hash hash = _hashOf(chunk, r'$WideProps');
       expect(hash.form, 'runtimeType');
       expect(hash.args, isEmpty);
-      // Consistent with the emitted ==: the empty case stays the type-test
-      // form, so every instance of the type is equal and must hash alike —
-      // which runtimeType.hashCode gives them (one hash per concrete type).
+
       expect(chunk, contains('bool operator ==(Object other) =>'));
       expect(chunk, contains('other is _WideProps'));
     });
@@ -5357,11 +4640,7 @@ class QueryComponent extends \$QueryComponent {
       expect(chunk, contains('other is _WideArgs'));
     });
 
-    // --- == stays structural (the fix is hashCode-only) ----------------------
-
     test('the 21-field props mixin keeps field-wise == for every field', () {
-      // The count-based hash switch must not disturb ==: the runtime-type
-      // guard plus one comparison per field.
       expect(props21, contains('bool operator ==(Object other) =>'));
       expect(props21, contains('other is _WideProps'));
       for (int i = 0; i < 21; i++) {
@@ -5377,13 +4656,8 @@ class QueryComponent extends \$QueryComponent {
       }
     });
 
-    // --- global invariant: no generated mixin overflows Object.hash ----------
-
     test('no generated props or args mixin calls Object.hash with more than '
         '20 positional arguments', () {
-      // The whole-suite invariant: Object.hash caps at 20 positional
-      // arguments, so any emitted call above that is a compile error in the
-      // generated part file. Scans every chunk the suite emits.
       final List<String> chunks = <String>[
         emit(happyLibrary, 'TableComponent'),
         emit(happyLibrary, 'CardComponent'),
@@ -5423,38 +4697,20 @@ class QueryComponent extends \$QueryComponent {
   });
 }
 
-// -----------------------------------------------------------------------------
-// Catalog definitions helper: a recursive-descent reader for the emitter's
-// JSON-shaped Dart literals (`_dartLiteral`'s output)
-// -----------------------------------------------------------------------------
-
-/// The literal keywords [_LiteralReader] reads as scalars.
 const Map<String, Object?> _kLiteralScalars = <String, Object?>{
   'true': true,
   'false': false,
   'null': null,
 };
 
-/// Reads the Dart literals `CodeEmitter._dartLiteral` writes — typed map
-/// literals (`<String, Object?>` + braces), typed list literals (`<Object?>`
-/// plus brackets), single-quoted strings, `true`/`false`/`null`, and numbers —
-/// back into the Dart values they denote.
-///
-/// The `definitions:` map is JSON-representable by construction (that is what
-/// `_dartLiteral` accepts), so a small reader is enough to assert on the map
-/// VALUE rather than on the emitter's line-breaking. Escape sequences are the
-/// emitter's own `_escape` set: a backslash, a single quote, and a dollar sign.
 class _LiteralReader {
   _LiteralReader(this._source);
 
   final String _source;
   int _at = 0;
 
-  /// What is left to read; expected to be empty once [value] has consumed the
-  /// literal.
   String get remaining => _source.substring(_at);
 
-  /// Skips whitespace and returns the next character without consuming it.
   String peek() {
     _skip();
     if (_at >= _source.length) {
@@ -5463,13 +4719,8 @@ class _LiteralReader {
     return _source[_at];
   }
 
-  /// Reads one value.
   Object? value() {
     return switch (peek()) {
-      // `_dartLiteral` always spells the type arguments (`<String, Object?>{`,
-      // `<Object?>[`); consume them and read the collection that follows. An
-      // untyped `{`/`[` is accepted too, so a spelling change cannot silently
-      // turn a value assertion into a "did not parse" error.
       '<' => _afterTypeArgs(),
       '{' => _map(),
       '[' => _list(),
@@ -5478,8 +4729,6 @@ class _LiteralReader {
     };
   }
 
-  /// Skips the `<...>` type-argument list at the cursor and reads the collection
-  /// literal that follows it.
   Object? _afterTypeArgs() {
     _expect('<');
     int depth = 1;
@@ -5537,8 +4786,7 @@ class _LiteralReader {
       if (peek() == ',') {
         _at++;
         _skip();
-        // A trailing comma before the closing brace is legal Dart and is what
-        // `_dartLiteral` writes.
+
         if (peek() == '}') {
           _at++;
           return out;
@@ -5629,37 +4877,14 @@ class _LiteralReader {
   }
 }
 
-// -----------------------------------------------------------------------------
-// Defect 1 helpers: hashCode emission form + positional-argument counting
-// -----------------------------------------------------------------------------
-
-/// The `hashCode` getter a generated mixin emits, as parsed out of a chunk.
 class _Hash {
   _Hash({required this.form, required this.args});
 
-  /// Which shape the getter uses: `'hash'` for `Object.hash(...)`, `'hashAll'`
-  /// for `Object.hashAll([...])`, `'runtimeType'` for the empty-field case
-  /// (`int get hashCode => runtimeType.hashCode;`).
   final String form;
 
-  /// The positional arguments (or list elements) the hash call passes, in
-  /// declaration order; empty for the `'runtimeType'` form.
   final List<String> args;
 }
 
-/// Extracts the `hashCode` getter of the mixin `mixin _$<mixinName> {` in
-/// [chunk] and reports which hash form it uses and the arguments it passes.
-///
-/// [mixinName] is the generated mixin's name as the emitter spells it, the
-/// `$`-prefixed form the props class mixes in (`$WideProps` for
-/// `mixin _$WideProps {`); the emitted declaration carries the `_$` prefix, so
-/// the lookup accepts the name with or without it.
-///
-/// The getter is the text from `int get hashCode =>` up to the `;` that closes
-/// it at depth 0, whitespace-collapsed so a call the emitter wraps across
-/// lines parses like a single-line one. The emitter writes exactly one such
-/// getter per mixin, so the mixin name scopes the lookup when a chunk carries
-/// several (a nested props class emits its own mixin).
 _Hash _hashOf(String chunk, String mixinName) {
   final String declaration = mixinName.startsWith(r'_$')
       ? 'mixin $mixinName {'
@@ -5729,16 +4954,12 @@ _Hash _hashOf(String chunk, String mixinName) {
   );
 }
 
-/// The mixin body from [mixinStart] through its closing brace, for failure
-/// messages. Returns the remainder of [chunk] when no brace follows, so a
-/// malformed chunk reports text rather than tripping the bracket scanner.
 String _mixinRegion(String chunk, int mixinStart) {
   final int open = chunk.indexOf('{', mixinStart);
   if (open == -1) return chunk.substring(mixinStart.clamp(0, chunk.length));
   return _bracedBlock(chunk, open);
 }
 
-/// The text from [start] up to the depth-0 `;` that closes the statement.
 String _upToStatementEnd(String chunk, int start) {
   final StringBuffer out = StringBuffer();
   int depth = 0;
@@ -5756,10 +4977,6 @@ String _upToStatementEnd(String chunk, int start) {
   return out.toString();
 }
 
-/// Splits a call's argument text into its positional arguments: commas at
-/// nesting depth 0 separate them, trailing commas and whitespace runs are
-/// dropped, and inner whitespace is collapsed so a call the emitter wraps
-/// across lines compares like a single-line one.
 List<String> _positionalArgs(String arguments) {
   final String flat = arguments.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (flat.isEmpty) return <String>[];
@@ -5784,24 +5001,9 @@ List<String> _positionalArgs(String arguments) {
   return parts.where((String part) => part.isNotEmpty).toList();
 }
 
-/// The `Object.hash(...)` calls in [chunk] (the `Object.hashAll` spelling is
-/// excluded: it takes a single iterable argument and cannot overflow).
 Iterable<RegExpMatch> _objectHashCalls(String chunk) =>
     RegExp(r'Object\.hash\(([^;]*?)\s*\)', dotAll: true).allMatches(chunk);
 
-// -----------------------------------------------------------------------------
-// Read-pinning helpers (A2UIGEN_ISSUE nested numberList / any / optional lists)
-// -----------------------------------------------------------------------------
-
-/// The read expression the emitter writes for the field [field] in [chunk]:
-/// the text after a line-initial `<field>: ` up to the comma (or semicolon)
-/// that closes the argument, with whitespace runs collapsed so a read the
-/// emitter wraps across lines compares like a single-line one.
-///
-/// The emitter builds one `<indent><field>: <read>,` line per field in the
-/// component decoder, the args decoder, and every nested sub-decoder, so the
-/// recipe is pin-able line-wise. The helper fails when that stops holding —
-/// a read split across arguments would mean a different emission shape.
 String _readOf(String chunk, String field) {
   final String needle = '$field: ';
   final List<String> reads = <String>[];
@@ -5809,8 +5011,7 @@ String _readOf(String chunk, String field) {
   while (true) {
     final int found = chunk.indexOf(needle, at);
     if (found == -1) break;
-    // Only a line-initial occurrence is a field read: an occurrence inside a
-    // `toString()` or a `_Props(...)` call is preceded by other text.
+
     final int lineStart = chunk.lastIndexOf('\n', found) + 1;
     if (chunk.substring(lineStart, found).trim().isEmpty) {
       reads.add(_upToClose(chunk, found + needle.length));
@@ -5827,7 +5028,6 @@ String _readOf(String chunk, String field) {
   return reads.single;
 }
 
-/// The argument text from [start] up to the depth-0 `,` / `;` that closes it.
 String _upToClose(String chunk, int start) {
   final StringBuffer out = StringBuffer();
   int depth = 0;
@@ -5845,19 +5045,6 @@ String _upToClose(String chunk, int start) {
   return out.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
 }
 
-// -----------------------------------------------------------------------------
-// Defect 2 helpers: single-nested sub-decoder shape + type check
-// -----------------------------------------------------------------------------
-
-/// The single top-level function [name] emitted in [chunk], split into its
-/// declared return type, its parameter list, its body, and a signature string
-/// for failure messages.
-///
-/// Pinning the *parameter list* rather than one exact line keeps the Defect 2
-/// assertions about the declared type (`Object?`) formatting-insensitive while
-/// still failing the map-typed spelling: the emitter writes exactly one line
-/// `<Type> <name>(<params>) {` per function, and the body is everything between
-/// the brace that opens it and the brace that closes it.
 _Decoder _decoderNamed(String chunk, String name) {
   final RegExp pattern = RegExp(
     r'[ \t]*([^\n(]*?)\b' + RegExp.escape(name) + r'\(([^)\n]*)\)\s*\{',
@@ -5869,7 +5056,7 @@ _Decoder _decoderNamed(String chunk, String name) {
     reason: 'the chunk emits no "$name" function with a braced body:\n$chunk',
   );
   final Match found = match!;
-  // The `{` the pattern matched is the match's last character.
+
   final int open = found.end - 1;
   return _Decoder(
     name: name,
@@ -5879,7 +5066,6 @@ _Decoder _decoderNamed(String chunk, String name) {
   );
 }
 
-/// The text from the brace at [open] through the brace that closes it.
 String _bracedBlock(String source, int open) {
   expect(source[open], '{', reason: 'the block must start at an opening brace');
   int depth = 0;
@@ -5899,23 +5085,16 @@ String _bracedBlock(String source, int open) {
   throw StateError('unbalanced braces after offset $open');
 }
 
-/// The declared type of the sole parameter in a one-parameter sub-decoder
-/// parameter list such as `Object? value` or `List<Object?> items` (the whole
-/// list, unsplit, when the spelling cannot be read as `<type> <name>`).
 String _parameterType(String params) => _parameterParts(params).$1;
 
-/// The declared name of the sole parameter in a one-parameter sub-decoder
-/// parameter list: the variable the sub-decoder's body must unwrap.
 String _parameterName(String params) => _parameterParts(params).$2;
 
-/// Splits `<type> <name>` into its two halves.
 (String, String) _parameterParts(String params) {
   final RegExpMatch? match = RegExp(r'^(.*?)\s+([A-Za-z_$][\w$]*)$')
       .firstMatch(params);
   return match == null ? (params, params) : (match.group(1)!, match.group(2)!);
 }
 
-/// A generated sub-decoder, as emitted into the part file.
 class _Decoder {
   _Decoder({
     required this.name,
@@ -5924,54 +5103,19 @@ class _Decoder {
     required this.body,
   });
 
-  /// The function's name (`headerPropsFrom`).
   final String name;
 
-  /// The declared return type (`HeaderProps?` for a single nested object).
   final String returnType;
 
-  /// The parameter list as emitted.
   final String params;
 
-  /// Everything between the braces that open and close the function.
   final String body;
 
-  /// The signature, for failure messages.
   String get signature => '$returnType $name($params)';
 
-  /// The signature and body joined: a top-level function declaration, ready to
-  /// splice into a library for the analyzer.
   String get declaration => '$signature $body';
 }
 
-/// Asserts the generated single-nested sub-decoder and its call site
-/// type-check against the SDK's real accessor signatures — the strongest form
-/// of the Defect 2 contract, and the shape of the user-visible bug: a part file
-/// whose sub-decoder takes `Map<Object?, Object?>?` cannot be called with what
-/// `ComponentProps.value(k)` returns (`Object?`), so the generated code does not
-/// compile.
-///
-/// [decoder] is the extracted sub-decoder (signature plus body, straight out of
-/// the emitted chunk); [call] is the read expression the host decoder emits
-/// (`headerPropsFrom(raw.value('header'))`); [receiver] declares the `raw` the
-/// call reads from — a `ComponentProps` on the component route, a raw
-/// `Map<String, Object?>` on the args route. The generated text is spliced into
-/// [_kDecoderHarnessSource], which mirrors the SDK's `ComponentProps` closely
-/// enough to type the reads (`value(k) -> Object?`, the
-/// `asString`/`asNumber`/`asBoolean`/`unwrap` statics) and declares the props
-/// classes the generated code constructs.
-///
-/// The call sits in `main` rather than a private helper: an unreferenced private
-/// top-level function is itself an `unused_element` WARNING, which would make
-/// this test report a harness artifact as a contract violation. `main` is a
-/// library entry point, so it is never reported unused, and the call is still
-/// type-checked.
-///
-/// The diagnostic filter is deliberately narrow: only the `part_of` directive
-/// family is dropped (a part file's directive is meaningless outside its host
-/// library). Every other error- and warning-severity diagnostic — including
-/// `unused_element`, `unused_local_variable` and the whole type-error family —
-/// still fails the test, so the contract stays "the generated code type-checks".
 Future<void> _expectDecoderTypeChecks({
   required String decoder,
   required String call,
@@ -6010,10 +5154,6 @@ void main() {
         (Diagnostic d) =>
             d.severity == Severity.error || d.severity == Severity.warning,
       )
-      // A `part of` directive is meaningless outside its host library, so the
-      // directive diagnostics it trips are not what this test pins. Nothing
-      // else is dropped: every other error/warning — type errors included —
-      // must be absent.
       .where(
         (Diagnostic d) => !d.diagnosticCode.lowerCaseName.contains('part_of'),
       )
@@ -6035,19 +5175,6 @@ void main() {
   );
 }
 
-/// The harness [_expectDecoderTypeChecks] analyzes: the S2.4 codec runtime a
-/// generated sub-decoder references — the SDK's `ComponentProps`, the
-/// `A2uiCodec` / `A2uiCodecContext` / `A2uiComponentCodecContext` contract, the
-/// shipped codec constants, the generated `<type>Codec` constant, and the
-/// generated `_<Props>` concrete — transcribed from
-/// `package:a2uigen_annotation`'s `codec.dart` / `codecs.dart`.
-///
-/// The concrete's constructor takes `Object?` parameters on purpose: which
-/// codec a scalar decodes through (and whether a `?? <fallback>` chain trails
-/// it) is a different contract, pinned by the per-kind groups above. Declaring
-/// the constructor loosely keeps this test about the one thing Defect 2 is
-/// about — the sub-decoder's parameter type against the `Object?` the caller
-/// passes in.
 const String _kDecoderHarnessSource = r'''
 class ResolvedBinding<T> {
   const ResolvedBinding(this.value);

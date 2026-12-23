@@ -1,4 +1,3 @@
-/// Tests for Step 3 — Preserve reverse-schema generation and arbitrary API schemas.
 library;
 
 import 'package:a2uigen/src/props_reader.dart';

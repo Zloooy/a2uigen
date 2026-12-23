@@ -1,114 +1,3 @@
-/// Golden gate — all 14 `a2ui_flutter` basic-catalog functions
-/// (`@A2uiGenFunction` — generated `FunctionImplementation` bindings).
-///
-/// The golden cases are the **14 `FunctionApi` signatures of the basic catalog**
-/// that `a2ui_flutter` ships — the v1.0 set in
-/// `~/.pub-cache/hosted/pub.dev/a2ui_core-0.7.0/lib/src/basic_catalog/v1_0/`
-/// `catalog.g.dart` (`basicFunctionSignaturesV1_0`), which `a2ui_flutter`'s
-/// `basicCatalog()` registers as its `functions:`. This file follows the golden
-/// convention `schema_emitter_test.dart` pins:
-///
-/// * **Fixtures**: each of the 14 `argumentSchema` maps copied **verbatim** as
-///   `const` maps with the file+line citation beside it (no SDK import), together
-///   with the published `name`, `description`, `returnType`, and the
-///   `requiresUserActivation: true` on `openUrl`.
-/// * **Model construction**: for each function, a synthetic library declaring the
-///   args class as an `@A2uiGenProps()` class reproducing the published property set,
-///   plus the `@A2uiGenFunction`-annotated implementation class; read through
-///   `PropsReader.readFunction`.
-/// * **Gate 1 — wire form**: `emitArgsWire(model)` deep-equals the published map.
-///   A function args schema carries no `weight` property and does carry
-///   `unevaluatedProperties: false`, so every published map is compared verbatim.
-/// * **Gate 2 — marker round-trip**: `emitArgs(model)` deep-equals the same
-///   fixture after [_unbundleMarkers], this file's replica of `a2ui_core`'s
-///   `Catalog._unbundleMarkers`.
-///
-/// ## The carrier rules (0.4.0 annotation surface, post D20)
-///
-/// D20 removed the schema-shape keys from `@A2uiGenProp` (`description`,
-/// `defaultValue`, `minimum`, `minItems`, `format`, `type`) and the
-/// `A2uiGenScalar`/`A2uiGenFormat` vocabularies: the static shape now rides
-/// `codec:` (a const `A2uiCodec` expression — D13), the description rides the
-/// parameter's DOC COMMENT (D18), and the default rides the Dart default. The
-/// two fixtures whose published descriptions are unspellable in a `///` comment
-/// (`regex.pattern` contains a literal `$`, `formatDate.format` contains hard
-/// newlines — a doc comment is one joined line) carry the description inside
-/// the codec schema instead.
-///
-/// * `DynamicString`/`DynamicNumber`/`DynamicBoolean` → `String?`/`num?`/`bool?`
-///   (fallback classification, no codec);
-/// * `DynamicValue` (`formatDate.value`) → non-nullable `Object`;
-/// * bare `{description}` (`required.value`) → nullable `Object?` (the `any`
-///   carrier);
-/// * `integer`+`minimum` (`length.min/max`) → `int?` with
-///   `codec: A2uiExactCodec<int>({'type': 'integer', 'minimum': 0}, integer)`
-///   plus the doc comment (exact schema verbatim, D18 description merged);
-/// * `number` (`numeric.min/max`) → `num?` with the shipped plain-scalar codec
-///   `codec: plainNumber` (see FINDING 1);
-/// * `array`+`items`(DynamicBoolean)+`minItems:2` (`and`/`or`.values) →
-///   `List<bool>` with
-///   `codec: A2uiConstrainedCodec<List<bool>>(booleanList, {'minItems': 2})`;
-/// * `oneOf` (`openUrl.url`) → the Step 2 hard-switch shape: the flat
-///   `@A2uiGenProp(oneOf:)` key is gone and the members ride the `call:`
-///   carrier — `@A2uiGenProp(call: A2uiCall(oneOf: <Object?>[...]))` on an
-///   `Object?` field. PM widening: the carrier list is `List<Object?>` and
-///   holds all THREE published members verbatim — the plain
-///   `{'type': 'string', 'format': 'uri'}` map plus the DataBinding /
-///   FunctionCall `$ref` maps (FINDING 6 closed);
-/// * top-level `anyOf` (`length`/`numeric`) → the class-level
-///   `@A2uiGenProps(anyOf: <Object?>[...])` escape hatch, widened to
-///   carry the published inline `{'required': [...]}` branch maps verbatim
-///   (the field-level `@A2uiGenProp(anyOf:)` is a hard-switch rejection;
-///   FINDING 7 stays closed). The published 0.4.0 marker spells top-level
-///   constraints as `traits:`, but the reader's `readClassAnyOf` — the route
-///   `emitArgs` uses for `model.topAnyOf` — still keys on the `anyOf`
-///   argument, so this harness declares `anyOf` on the stand-in marker.
-///
-/// ## FINDINGS (wire gaps tracked against the published maps)
-///
-/// FINDING 1 (`numeric.min`/`max`) — RESOLVED: the published shape is the bare
-/// `{'type': 'number', 'description': ...}`, not the `DynamicNumber` union.
-/// `min`/`max` declare the shipped plain-scalar codec
-/// `@A2uiGenProp(codec: plainNumber)` (whose schema is `{'type': 'number'}`;
-/// the D20-removed `type: A2uiGenScalar.number` carrier had exactly this job)
-/// and the emitter uses the codec schema as the base with the doc-comment
-/// description merged (D18), so the golden deep-equals the PUBLISHED map.
-/// See the `numeric` test.
-///
-/// FINDING 2 (`and`/`or`.values): the published `items` map is the bare
-/// `{'$ref': '.../DynamicBoolean'}` with NO union members; the emitter now
-/// writes the bare marker map for array items, so the golden deep-equals the
-/// PUBLISHED map. See the `and`/`or` tests.
-///
-/// FINDING 3 (`regex.pattern`) — RESOLVED: the plain-scalar shape now fires on
-/// the exact-schema codec `@A2uiGenProp(codec: A2uiExactCodec<String>(...))`
-/// (the D20-removed `type: A2uiGenScalar.string` carrier's job) declared on the
-/// fixture — the description rides the codec schema because the published text
-/// contains a literal `$` a `///` comment cannot fold. That closes the gap; the
-/// published map remains the contract the golden deep-equals.
-///
-/// FINDING 4 (`formatCurrency`/`formatDate` required order): the published
-/// `required` lists are NOT in property-declaration order, while `_emitArgs`
-/// builds `required` from constructor-parameter declaration order. The models
-/// declare the params in the published required ORDER (property deep-equal is
-/// key-order-insensitive).
-///
-/// FINDING 5 (`openUrl.url` key order): the published property map is
-/// `{'description': ..., 'oneOf': [...]}` while `_emitField` merges `oneOf` first.
-/// Map deep-equality is order-insensitive, so this is NOT a gate failure.
-///
-/// FINDING 6 (`openUrl.url` oneOf members) — RESOLVED by the PM widening: the
-/// `A2uiCall.oneOf` list is `List<Object?>` and may carry raw schema maps, so
-/// the fixture declares all THREE published members verbatim — the plain
-/// `{'type':'string', 'format':'uri'}` map plus the DataBinding and
-/// FunctionCall `$ref` maps — and the golden deep-equals the published
-/// three-member list. See the `openUrl` tests.
-///
-/// FINDING 7 (`length`/`numeric` top-level anyOf branches) — RESOLVED by the
-/// PM widening: `A2uiGenProps.anyOf` is `List<Object?>`, so the fixture
-/// declares the published inline `{'required': ['min']}` /
-/// `{'required': ['max']}` branch maps verbatim and the golden deep-equals
-/// them at the args-schema top level. See the `length`/`numeric` tests.
 library;
 
 import 'package:a2uigen/src/code_emitter.dart';
@@ -120,69 +9,18 @@ import 'package:test/test.dart';
 
 import 'synthetic_library.dart';
 
-// -----------------------------------------------------------------------------
-// Dollar-sign helpers
-// -----------------------------------------------------------------------------
-
-// The published maps key refs with `$ref` and address them with `#/$defs/...`. A
-// raw string cannot sit inside a `'''`-interpolated synthetic source without the
-// `$` starting an interpolation, so every dollar spelling is built from `r'$'`
-// concatenation.
-
-/// `'$ref'` — the JSON-Schema reference key.
 const String kRefKey =
     r'$'
     'ref';
 
-/// `'#/$defs/'` — the local-def address prefix.
 const String kDefsPrefix =
     r'#/'
     r'$defs/';
 
-/// `'common_types.json#/$defs/'` — the published wire-form address prefix of a
-/// common type (what a `commonTypesRef` marker unbundles to).
 const String kCommonTypesPrefix =
     'common_types.json#/'
     r'$defs/';
 
-// -----------------------------------------------------------------------------
-// Synthetic sources (self-contained: the carrier-stand-in layout follows
-// props_reader_test.dart's Step-2 hard-switch harness so this file is
-// standalone)
-// -----------------------------------------------------------------------------
-
-/// The Step-2/D20 canonical annotation stand-ins, mirrored from the published
-/// `package:a2uigen_annotation/lib/src/annotations.dart`: the role carriers
-/// (`A2uiAction`, `A2uiCall`, `A2uiWritable`, `A2uiChild`, `A2uiChildList`)
-/// are const data classes held by `@A2uiGenProp` NAMED parameters — never
-/// marker annotations — `oneOf` lives only inside a carrier, and the flat
-/// `bindable:` key is gone (gated off, §4 not fixed). Post D20 the marker's
-/// schema-shape keys (`description`, `defaultValue`, `minimum`, `minItems`,
-/// `format`, `type`) and the `A2uiGenScalar`/`A2uiGenFormat` vocabularies are
-/// GONE: the static shape rides `codec:` — a const `A2uiCodec` expression —
-/// so this file imports the codec contract declared under
-/// `package:a2uigen_annotation/src/codec.dart` ([_kCodecStandIns]).
-///
-/// PM widening: the carriers' `oneOf` and the marker's `anyOf` are
-/// `List<Object?>?` — each member is a raw JSON-Schema map (`{'type': ...,
-/// 'format': ...}` or `{'\$ref': ...}`) or an `A2uiGenRef`, so the published
-/// union members are spelled verbatim (this closes FINDING 6/7). The
-/// top-level `anyOf` stays an `@A2uiGenProps` argument: the published 0.4.0
-/// marker spells class-level schema extras as `traits:`, but `readClassAnyOf`
-/// — the route `emitArgs` uses for `model.topAnyOf` — still keys on the
-/// `anyOf` argument, so the escape hatch is declared here.
-///
-/// PM widening: the carriers' `oneOf` and the marker's `anyOf` are
-/// `List<Object?>?` — each member is a raw JSON-Schema map (`{'type': ...,
-/// 'format': ...}` or `{'\$ref': ...}`) or an `A2uiGenRef`, so the published
-/// union members are spelled verbatim (this closes FINDING 6/7).
-///
-/// Like [kCanonicalAnnotationStandInsWithoutCoreEnums] this file omits the two
-/// `a2ui_core` enums ([_kCoreEnums] declares them in the HOST), so the
-/// `A2uiGenFunction` fields name them unresolved — the layout every existing
-/// golden fixture rides. The removed markers are NOT declared: this harness
-/// pins the post-hard-switch surface, and the props_reader marker-migration
-/// diagnostics are covered there.
 const String _kCarrierAnnotationStandIns =
     '''
 import 'package:a2uigen_annotation/src/codec.dart';
@@ -391,14 +229,6 @@ class FunctionSpec {
 }
 ''';
 
-/// The `A2uiCodec` contract stand-in, registered under the URI the codec
-/// checkers pin — `annotation_checkers.dart` declares
-/// `a2uiCodecChecker = TypeChecker.fromUrl('package:a2uigen_annotation/
-/// src/codec.dart#A2uiCodec')`, so the class MUST be declared in a file at
-/// exactly `package:a2uigen_annotation/src/codec.dart` ([_kCodecsStandIns]'s
-/// wrapper classes extend it, and `_a2uiCodecSupertype` walks to it). Mirrors
-/// the published `lib/src/codec.dart` surface minus the a2ui_core-bound
-/// context machinery (the golden fixtures never decode).
 const String _kCodecStandIns = '''
 abstract class A2uiCodec<T> {
   const A2uiCodec();
@@ -416,16 +246,6 @@ abstract class A2uiCodecContext {
 }
 ''';
 
-/// The shipped-codec and wrapper stand-ins, registered under
-/// `package:a2uigen_annotation/src/codecs.dart` — the URI the wrapper checkers
-/// pin (`A2uiExactCodec`, `A2uiConstrainedCodec`, `A2uiRawCodec` all live in
-/// `src/codecs.dart`, PLURAL — `codec_reader_test.dart` pins that a checker
-/// aimed at `src/codec.dart` would NOT match them). The schema maps mirror the
-/// published ones (marker form, `commonTypesRef` with the
-/// `common_types.json#/$defs/...` address spelled through `r'$'`-concatenation
-/// so the OUTER string does not interpolate and the synthetic source folds the
-/// `$` verbatim). Leaf codecs carry `schema` as a FINAL FIELD (not a getter)
-/// so `DartObject.getField('schema')` reads it directly.
 const String _kCodecsStandIns = '''
 import 'package:a2uigen_annotation/src/codec.dart';
 
@@ -588,11 +408,6 @@ class A2uiRawCodec extends A2uiCodec<Object?> {
 }
 ''';
 
-/// The barrel for [_kCarrierAnnotationStandIns] — the same re-export convention
-/// as the published `a2uigen_annotation` barrel: the annotation surface minus
-/// the four removed markers (no longer declared) and the five carriers, plus
-/// the codec contract ([_kCodecStandIns]) and the shipped codecs/wrappers
-/// ([_kCodecsStandIns]) the fixtures spell as `codec:` values.
 const String _kCarrierAnnotationBarrel = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/codec.dart' show A2uiCodec, A2uiCodecContext;
@@ -626,18 +441,6 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-/// The untyped `any` / `DynamicValue` carrier layout this file's golden host
-/// rides (documented here because the const it names lives in
-/// `synthetic_library.dart`): `class Object` under the trusted
-/// `package:a2ui_core` URI, recognized by *declared name* (nullable → `any`,
-/// non-nullable → `dynamicValue`).
-///
-/// The 14 golden models resolved against the D20 carrier surface: the
-/// canonical-URI annotation files are [_kCarrierAnnotationStandIns] +
-/// [_kCodecStandIns] + [_kCodecsStandIns] + [_kCarrierAnnotationBarrel], the
-/// trusted core file carries the ref shells and the `Object` carrier, and the
-/// host declares the `a2ui_core` enums itself (the [_kCoreEnums] block at the
-/// top of the host source).
 Future<LibraryElement> resolveFunctionsHostWithCarrierAnnotations(
   String hostSource, {
   required String hostUri,
@@ -675,9 +478,6 @@ Future<LibraryElement> resolveFunctionsHostWithCarrierAnnotations(
   );
 }
 
-/// The `a2ui_core` enums the function fixtures spell on the annotation
-/// (`returnType:`, `allowedCallers:`). They live in the HOST, not in the
-/// canonical annotation file, so these declarations are the only ones in scope.
 const String _kCoreEnums = '''
 /// The `a2ui_core` return-type enum stand-in (`catalog.dart:78`) with the
 /// published member order — the reader maps the annotation value by name.
@@ -704,12 +504,10 @@ enum AllowedCallers {
 }
 ''';
 
-/// The SDK stand-ins the function bodies' signatures mention. The ref shells and
-/// the untyped carriers are registered under the `package:a2ui_core` URI the
-/// classifier trusts, so host-declared same-named shells do not stop classifying.
 const String _kSdkStandIns =
     '''
 import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 class BuildContext {}
 
@@ -723,7 +521,7 @@ class ChildWidgetBuilder {}
 class DataContext {}
 
 /// The `a2ui_core` validator result — the reader recognizes it by *declared
-/// name*, so a `call` declaring `returnType: A2uiReturnType.validationResult`
+/// name*, so a `call` declaring `returnType: A2uiFunctionReturn.validationResult()`
 /// must return a type named `ValidationResult`. Used by the five validator
 /// goldens.
 class ValidationResult {
@@ -749,17 +547,6 @@ abstract class \$OrFunction extends FunctionImplementation {}
 abstract class \$NotFunction extends FunctionImplementation {}
 ''';
 
-// -----------------------------------------------------------------------------
-// The 14 synthetic models
-// -----------------------------------------------------------------------------
-
-/// The `openUrl.url` `oneOf` member list, spelled as a Dart expression embedded
-/// in a const-interpolated synthetic source. PM widening (Step 2): the `call:`
-/// carrier's `oneOf` is `List<Object?>` and carries the published members
-/// VERBATIM — the plain `{'type': 'string', 'format': 'uri'}` map plus the two
-/// `{'$ref': ...}` common-type maps. The `$ref` keys and `#/$defs/...` values
-/// are built by `r'$'`-concatenation (`const_eval.dart` folds adjacent strings);
-/// the fold must yield the plain maps the published fixture pins.
 const String _kOneOfUrlMembers =
     '[\n'
     "        A2uiSchema.raw(<String, Object?>{'type': 'string', 'format': 'uri'}),\n"
@@ -769,19 +556,6 @@ const String _kOneOfUrlMembers =
     "'defs/' 'FunctionCall'}),\n"
     '      ]';
 
-/// The 14 golden models: one `@A2uiGenProps()` args class + one
-/// `@A2uiGenFunction`-annotated implementation class (with its static `call`
-/// method) per published function, in published order. Every constructor
-/// parameter reproduces the published property set using the carrier rules in the
-/// library doc; descriptions are copied **verbatim** from `catalog.g.dart`.
-///
-/// The historical FINDING 1/2 carriers are declared where the published shape
-/// needed a deliberate codec (FINDING 1: `NumericArgs.min`/`max` carry the
-/// shipped plain-scalar codec `plainNumber`; FINDING 2: `AndArgs`/`OrArgs.values`
-/// declare the agreed `List<bool>` shape as
-/// `A2uiConstrainedCodec<List<bool>>(booleanList, {'minItems': 2})`), and the
-/// emitter now reproduces the published maps from them — the published maps
-/// stay the contract either way.
 const String _kFunctionsSource =
     '''
 $_kCoreEnums
@@ -1103,15 +877,6 @@ class NotFunction extends \$NotFunction {
 }
 ''';
 
-// -----------------------------------------------------------------------------
-// The 14 published fixtures — argumentSchema maps copied verbatim from
-// ~/.pub-cache/hosted/pub.dev/a2ui_core-0.7.0/lib/src/basic_catalog/v1_0/
-// catalog.g.dart (basicFunctionSignaturesV1_0, lines 962–1345). No SDK import:
-// these const maps ARE the contract.
-// -----------------------------------------------------------------------------
-
-/// 1. `required` — catalog.g.dart lines 967–978 (the `Schema.fromMap` map of
-/// `FunctionApi(name: 'required', ...)`, whose declaration begins at line 963).
 const Map<String, Object?> kExpectedRequiredSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1121,7 +886,6 @@ const Map<String, Object?> kExpectedRequiredSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 2. `regex` — catalog.g.dart lines 985–1002 (declaration begins at line 980).
 const Map<String, Object?> kExpectedRegexSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1135,8 +899,6 @@ const Map<String, Object?> kExpectedRegexSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 3. `length` — catalog.g.dart lines 1008–1041 (declaration begins at
-/// line 1004).
 const Map<String, Object?> kExpectedLengthSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1164,13 +926,6 @@ const Map<String, Object?> kExpectedLengthSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 4. `numeric` — catalog.g.dart lines 1047–1078 (declaration begins at
-/// line 1043).
-///
-/// FINDING 1 (resolved): `min`/`max` are the bare `{'type': 'number',
-/// 'description':}` shape — NOT the DynamicNumber union — produced by the
-/// shipped `plainNumber` codec (see the library doc); this golden
-/// deep-equals the PUBLISHED map verbatim.
 const Map<String, Object?> kExpectedNumericSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1196,8 +951,6 @@ const Map<String, Object?> kExpectedNumericSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 5. `email` — catalog.g.dart lines 1084–1095 (declaration begins at
-/// line 1080).
 const Map<String, Object?> kExpectedEmailSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1207,8 +960,6 @@ const Map<String, Object?> kExpectedEmailSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 6. `formatString` — catalog.g.dart lines 1102–1113 (declaration begins at
-/// line 1097). The published `value` property carries NO description.
 const Map<String, Object?> kExpectedFormatStringSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1218,8 +969,6 @@ const Map<String, Object?> kExpectedFormatStringSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 7. `formatNumber` — catalog.g.dart lines 1120–1142 (declaration begins at
-/// line 1115).
 const Map<String, Object?> kExpectedFormatNumberSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1240,10 +989,6 @@ const Map<String, Object?> kExpectedFormatNumberSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 8. `formatCurrency` — catalog.g.dart lines 1148–1175 (declaration begins at
-/// line 1144). The published required list is `['currency', 'value']` — NOT
-/// declaration order (the properties declare `value` first); this pins the
-/// required-list logic.
 const Map<String, Object?> kExpectedFormatCurrencySchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1268,10 +1013,6 @@ const Map<String, Object?> kExpectedFormatCurrencySchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 9. `formatDate` — catalog.g.dart lines 1181–1199 (declaration begins at
-/// line 1177). `value` is the `DynamicValue` `$ref` (the
-/// `commonSchemaFallback` table entry must match the published
-/// `common_types.json` shape — Gate 2 proves the marker spelling).
 const Map<String, Object?> kExpectedFormatDateSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1288,9 +1029,6 @@ const Map<String, Object?> kExpectedFormatDateSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 10. `pluralize` — catalog.g.dart lines 1206–1248 (declaration begins at
-/// line 1201). Seven `DynamicString`/`DynamicNumber` properties; partial
-/// required `['value', 'other']`.
 const Map<String, Object?> kExpectedPluralizeSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1329,9 +1067,6 @@ const Map<String, Object?> kExpectedPluralizeSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 11. `openUrl` — catalog.g.dart lines 1255–1278 (declaration begins at
-/// line 1250). `oneOf` of a `format: uri` string and the DataBinding /
-/// FunctionCall refs; `returnType: void_`; `requiresUserActivation: true`.
 const Map<String, Object?> kExpectedOpenUrlSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1348,13 +1083,6 @@ const Map<String, Object?> kExpectedOpenUrlSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 12. `and` — catalog.g.dart lines 1286–1302 (declaration begins at
-/// line 1281).
-///
-/// FINDING 2 (resolved): the published `items` is the BARE `{'$ref':
-/// 'common_types.json#/$defs/DynamicBoolean'}` with no union members; the
-/// emitter now writes the bare marker for array items, and this golden
-/// deep-equals the PUBLISHED map verbatim.
 const Map<String, Object?> kExpectedAndSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1371,8 +1099,6 @@ const Map<String, Object?> kExpectedAndSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 13. `or` — catalog.g.dart lines 1309–1325 (declaration begins at
-/// line 1304). Same shape as `and` (FINDING 2 applies).
 const Map<String, Object?> kExpectedOrSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1389,8 +1115,6 @@ const Map<String, Object?> kExpectedOrSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-/// 14. `not` — catalog.g.dart lines 1331–1343 (declaration begins at
-/// line 1327).
 const Map<String, Object?> kExpectedNotSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1403,13 +1127,6 @@ const Map<String, Object?> kExpectedNotSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
-// -----------------------------------------------------------------------------
-// _unbundleMarkers: replica of a2ui_core's Catalog._unbundleMarkers
-// (copied from schema_emitter_test.dart — this file needs its own copy)
-// -----------------------------------------------------------------------------
-
-/// The annotation keywords `a2ui_core`'s `Catalog._unbundleMarkers` keeps beside
-/// an unwrapped marker (`catalog.dart` 2680–2688).
 const Set<String> _annotationKeywords = <String>{
   'description',
   'title',
@@ -1420,16 +1137,6 @@ const Set<String> _annotationKeywords = <String>{
   'examples',
 };
 
-/// [node] as a catalog defined in code writes it: each schema marked with a
-/// `commonTypesRef` becomes a `common_types.json` `$ref` keeping only its
-/// annotations, each `catalogDefRef`-marked schema becomes a local `#/$defs/...`
-/// `$ref` keeping only the annotations that differ from the target, and everything
-/// else is copied as is.
-///
-/// Pure-Dart replica of `a2ui_core-0.7.0` `Catalog._unbundleMarkers`
-/// (`lib/src/core/catalog.dart`) plus its helpers. Used by the golden round-trip
-/// to prove the emitter's marker spelling is wire-equivalent to the published
-/// `$ref` maps.
 Object? _unbundleMarkers(
   Object? node,
   Map<String, Object?> definitions, {
@@ -1477,14 +1184,11 @@ Object? _unbundleMarkers(
   };
 }
 
-/// [ref], a reference into some spelling of `common_types.json`, as the relative
-/// `common_types.json#...` a catalog document uses.
 String _externalRef(String ref) {
   final int hash = ref.indexOf('#');
   return hash == -1 ? ref : 'common_types.json${ref.substring(hash)}';
 }
 
-/// The definition [ref] (`#/$defs/<Name>`) names in [defs], or null.
 Map<String, Object?>? _lookupDef(String ref, Map<String, Object?> defs) {
   if (!ref.startsWith(kDefsPrefix)) return null;
   final String tail = ref.substring(8);
@@ -1495,7 +1199,6 @@ Map<String, Object?>? _lookupDef(String ref, Map<String, Object?> defs) {
   return target.cast<String, Object?>();
 }
 
-/// A deep copy of the JSON value [value].
 Object? _deepCopyValue(Object? value) {
   if (value is Map) {
     return <String, Object?>{
@@ -1509,7 +1212,6 @@ Object? _deepCopyValue(Object? value) {
   return value;
 }
 
-/// Whether the JSON values [a] and [b] are equal.
 bool _jsonEquals(Object? a, Object? b) {
   if (a is Map && b is Map) {
     if (a.length != b.length) return false;
@@ -1531,18 +1233,10 @@ bool _jsonEquals(Object? a, Object? b) {
   return a == b;
 }
 
-// -----------------------------------------------------------------------------
-// CommonSchemasV1 building blocks (for the FINDING diagnostics — the shapes
-// the CURRENT emitter produces where it cannot reproduce the published map)
-// -----------------------------------------------------------------------------
-
-/// The `commonTypesRef` marker as `a2ui_core`'s `_withRef` writes it — the
-/// spelling `schema_eval.dart`'s `commonTypesRef()` helper produces.
 Map<String, Object?> ref(String name) => <String, Object?>{
   'commonTypesRef': 'common_types.json#/\$defs/$name',
 };
 
-/// The `DataBinding` member of a `CommonSchemasV1` union.
 Map<String, Object?> binding() => <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1552,7 +1246,6 @@ Map<String, Object?> binding() => <String, Object?>{
   ...ref('DataBinding'),
 };
 
-/// The `FunctionCall` member of a `CommonSchemasV1` union.
 Map<String, Object?> call() => <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -1562,7 +1255,6 @@ Map<String, Object?> call() => <String, Object?>{
   ...ref('FunctionCall'),
 };
 
-/// The `CommonSchemasV1.dynamicString` shape.
 Map<String, Object?> dynamicString() => <String, Object?>{
   'oneOf': <Object?>[
     <String, Object?>{'type': 'string'},
@@ -1572,7 +1264,6 @@ Map<String, Object?> dynamicString() => <String, Object?>{
   ...ref('DynamicString'),
 };
 
-/// The `CommonSchemasV1.dynamicNumber` shape.
 Map<String, Object?> dynamicNumber() => <String, Object?>{
   'oneOf': <Object?>[
     <String, Object?>{'type': 'number'},
@@ -1582,7 +1273,6 @@ Map<String, Object?> dynamicNumber() => <String, Object?>{
   ...ref('DynamicNumber'),
 };
 
-/// The `CommonSchemasV1.dynamicBoolean` shape.
 Map<String, Object?> dynamicBoolean() => <String, Object?>{
   'oneOf': <Object?>[
     <String, Object?>{'type': 'boolean'},
@@ -1592,14 +1282,6 @@ Map<String, Object?> dynamicBoolean() => <String, Object?>{
   ...ref('DynamicBoolean'),
 };
 
-// -----------------------------------------------------------------------------
-// The golden cases
-// -----------------------------------------------------------------------------
-
-/// One golden: the published `FunctionApi`'s identity (name/description/
-/// return type/user activation), its verbatim `argumentSchema` fixture, and
-/// the synthetic args class + annotated implementation class (with its static
-/// `call` method) that must reproduce it.
 class GoldenCase {
   const GoldenCase({
     required this.functionName,
@@ -1611,30 +1293,21 @@ class GoldenCase {
     this.requiresUserActivation,
   });
 
-  /// The published `FunctionApi.name` (also the annotated class's contract name).
   final String functionName;
 
-  /// The synthetic args class's name in [_kFunctionsSource].
   final String argsClass;
 
-  /// The synthetic `@A2uiGenFunction`-annotated implementation class's name in
-  /// [_kFunctionsSource] (the annotated class carries the static `call` method).
   final String functionClass;
 
-  /// The published `FunctionApi.returnType`.
   final A2uiReturnType returnType;
 
-  /// The published `FunctionApi.description`.
   final String description;
 
-  /// The published `argumentSchema` map, copied verbatim from catalog.g.dart.
   final Map<String, Object?> expected;
 
-  /// The published `FunctionApi.requiresUserActivation` — only `openUrl` has it.
   final bool? requiresUserActivation;
 }
 
-/// The 14 cases in published order (catalog.g.dart lines 962–1345).
 const List<GoldenCase> kGoldenCases = <GoldenCase>[
   GoldenCase(
     functionName: 'required',
@@ -1765,13 +1438,9 @@ void main() {
     reader = PropsReader();
   });
 
-  /// Reads the [FunctionModel] of the golden's annotated implementation class via
-  /// `PropsReader.readFunction` — the reader's entry point (it locates the static
-  /// `call` method and reads the args class off its parameter type).
   FunctionModel readFn(GoldenCase golden) =>
       reader.readFunction(classNamed(functionsLibrary, golden.functionClass));
 
-  /// The `properties` map of an emitted [schema].
   Map<String, Object?> properties(Map<String, Object?> schema) {
     expect(
       schema['properties'],
@@ -1781,7 +1450,6 @@ void main() {
     return schema['properties']! as Map<String, Object?>;
   }
 
-  /// Asserts [actual] deep-equals [expected].
   void expectSchema(
     Map<String, Object?> actual,
     Map<String, Object?> expected, {
@@ -1796,10 +1464,6 @@ void main() {
 
   group('golden wire tests', () {
     for (final GoldenCase golden in kGoldenCases) {
-      // FINDING 1/2 (resolved): numeric (bare {'type': 'number'} via the
-      // plain-scalar carrier) and and/or (bare items $ref) reproduce the
-      // published maps. The assertions are NOT weakened — the published maps
-      // are the contract.
       test(
         '${golden.functionName}: wire form deep-equals the published map',
         () {
@@ -1837,9 +1501,6 @@ void main() {
   });
 
   group('return-type coverage', () {
-    // validationResult × 5 validators, string × 5 formatters + formatString,
-    // boolean × 3 logic, void_ × openUrl — asserted on the model the generated
-    // FunctionApi literal is built from.
     test('the 14 return types cover every published family', () {
       final Map<A2uiReturnType, List<String>> byFamily =
           <A2uiReturnType, List<String>>{};
@@ -1894,9 +1555,6 @@ void main() {
     });
 
     test('the FunctionApi literal carries returnType and user activation', () {
-      // The generated literal (CodeEmitter.emitFunction): returnType is
-      // forwarded verbatim, and requiresUserActivation is emitted only when
-      // declared.
       final CodeEmitter emitter = CodeEmitter();
       final String openUrlCode = emitter.emitFunction(
         readFn(
@@ -1954,10 +1612,6 @@ void main() {
   group('required-list logic', () {
     test('formatCurrency requires currency before value (not declaration '
         'order)', () {
-      // The published required list is ['currency', 'value'] while the
-      // properties declare value first: the emitter's required list follows model
-      // declaration order. This pins the published list and the model's required
-      // SET (FINDING 4).
       final FunctionModel model = readFn(
         kGoldenCases.firstWhere(
           (GoldenCase g) => g.functionName == 'formatCurrency',
@@ -2012,8 +1666,6 @@ void main() {
   });
 
   group('coverage checklist', () {
-    // Every published arg shape appears in at least one golden and is
-    // reproduced by the classifier.
     test('bare description-only map (required.value)', () {
       final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(kGoldenCases.first),
@@ -2179,9 +1831,6 @@ void main() {
     });
 
     test('array + items + minItems (and/or.values) — FINDING 2 pin', () {
-      // The published shape (the gate): items is a BARE $ref. The emitter
-      // writes the bare marker for array items; this test pins the published
-      // shape verbatim.
       final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere((GoldenCase g) => g.functionName == 'and'),
@@ -2198,10 +1847,6 @@ void main() {
     });
 
     test('bare number (numeric.min/max) — FINDING 1 pin', () {
-      // The published shape (the gate): {'type': 'number', 'description':},
-      // produced by the shipped plainNumber codec (the D20-removed
-      // type: A2uiGenScalar.number carrier's job); this test pins the
-      // published shape verbatim.
       final Map<String, Object?> wire = SchemaAssembler().emitArgsWire(
         readFn(
           kGoldenCases.firstWhere(

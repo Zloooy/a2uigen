@@ -111,6 +111,123 @@ class A2uiGenComponent {
   final List<A2uiCodec<Object?>> codecs;
 }
 
+/// The declared return type of an `@A2uiGenFunction`.
+///
+/// Each variant maps to a wire [A2uiReturnType] carried by the generated
+/// `FunctionApi`/protocol. The [A2uiFunctionReturn.object] variant may optionally
+/// carry a codec used by the generator to encode the Dart return value in
+/// `execute`.
+sealed class A2uiFunctionReturn {
+  /// Creates a function return-type descriptor.
+  const A2uiFunctionReturn();
+
+  /// The wire return type emitted into `FunctionApi`/protocol.
+  A2uiReturnType get wireType;
+
+  /// A string return.
+  const factory A2uiFunctionReturn.string() = A2uiStringReturn;
+
+  /// A number return.
+  const factory A2uiFunctionReturn.number() = A2uiNumberReturn;
+
+  /// A boolean return.
+  const factory A2uiFunctionReturn.boolean() = A2uiBooleanReturn;
+
+  /// An array return.
+  const factory A2uiFunctionReturn.array() = A2uiArrayReturn;
+
+  /// An unconstrained return (escape hatch, no serialization guarantees).
+  const factory A2uiFunctionReturn.any() = A2uiAnyReturn;
+
+  /// No return value.
+  const factory A2uiFunctionReturn.void_() = A2uiVoidReturn;
+
+  /// A validation-result return.
+  const factory A2uiFunctionReturn.validationResult() =
+      A2uiValidationResultReturn;
+
+  /// An object return. When [codec] is provided, the generator encodes the
+  /// typed Dart return value through it in `execute`.
+  const factory A2uiFunctionReturn.object({A2uiCodec<Object?>? codec}) =
+      A2uiObjectReturn;
+}
+
+/// String return variant.
+final class A2uiStringReturn extends A2uiFunctionReturn {
+  /// Creates a string return descriptor.
+  const A2uiStringReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.string;
+}
+
+/// Number return variant.
+final class A2uiNumberReturn extends A2uiFunctionReturn {
+  /// Creates a number return descriptor.
+  const A2uiNumberReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.number;
+}
+
+/// Boolean return variant.
+final class A2uiBooleanReturn extends A2uiFunctionReturn {
+  /// Creates a boolean return descriptor.
+  const A2uiBooleanReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.boolean;
+}
+
+/// Array return variant.
+final class A2uiArrayReturn extends A2uiFunctionReturn {
+  /// Creates an array return descriptor.
+  const A2uiArrayReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.array;
+}
+
+/// Any return variant (escape hatch).
+final class A2uiAnyReturn extends A2uiFunctionReturn {
+  /// Creates an any return descriptor.
+  const A2uiAnyReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.any;
+}
+
+/// Void return variant.
+final class A2uiVoidReturn extends A2uiFunctionReturn {
+  /// Creates a void return descriptor.
+  const A2uiVoidReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.void_;
+}
+
+/// Validation-result return variant.
+final class A2uiValidationResultReturn extends A2uiFunctionReturn {
+  /// Creates a validation-result return descriptor.
+  const A2uiValidationResultReturn();
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.validationResult;
+}
+
+/// Object return variant.
+final class A2uiObjectReturn extends A2uiFunctionReturn {
+  /// Creates an object return descriptor.
+  const A2uiObjectReturn({this.codec});
+
+  /// Codec used to encode a typed Dart return value in generated `execute`.
+  /// When `null`, the return value must already be a JSON-native object map.
+  final A2uiCodec<Object?>? codec;
+
+  @override
+  A2uiReturnType get wireType => A2uiReturnType.object;
+}
+
 /// Names the catalog function an implementation class implements, and declares
 /// its return type and calling constraints. The mirror of
 /// [`@A2uiGenComponent`](#A2uiGenComponent). [returnType] has **no default**: when
@@ -132,7 +249,7 @@ class A2uiGenFunction {
 
   /// The function's return type; `null` (default) means infer it from the
   /// body's Dart return type.
-  final A2uiReturnType? returnType;
+  final A2uiFunctionReturn? returnType;
 
   /// The function's documentation, emitted as the `FunctionApi`'s `description`.
   final String? description;
@@ -589,7 +706,7 @@ class FunctionSpec {
   final Map<String, Object?> argumentSchemaMap;
 
   /// The declared return type, or `null` when the annotation declared none.
-  final A2uiReturnType? returnType;
+  final A2uiFunctionReturn? returnType;
 
   /// The agent-facing description, or `null` when the annotation declared none.
   final String? description;

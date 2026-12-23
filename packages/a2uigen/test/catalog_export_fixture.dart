@@ -232,7 +232,7 @@ class CardComponent extends \$CardComponent {
   }) => throw UnimplementedError();
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string,
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string(),
     description: 'Greets someone.', allowedCallers: AllowedCallers.agentOnly)
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
@@ -244,7 +244,7 @@ class GreetFunction extends \$GreetFunction {
   }) => throw UnimplementedError();
 }
 
-@A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
+@A2uiGenFunction('openUrl', returnType: A2uiFunctionReturn.void_(),
     description: 'Opens a URL.', requiresUserActivation: true)
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();

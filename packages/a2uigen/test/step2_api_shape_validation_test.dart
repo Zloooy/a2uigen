@@ -1,8 +1,3 @@
-/// Tests for Step 2 — New API shape validation.
-///
-/// This file contains focused tests on the NEW API shape where components and
-/// functions declare named parameters directly in their build/call methods,
-/// rather than using separate @A2uiGenProps classes.
 library;
 
 import 'package:a2uigen/src/props_model.dart';
@@ -13,9 +8,6 @@ import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'synthetic_library.dart';
 
-/// The Step 2/Step 1 A2uiGenProp shape with named constructors (.action, .call,
-/// .child, .children) as required by the new API. This replaces kCanonicalAnnotationStandIns
-/// which has the OLD flat A2uiGenProp without these constructors.
 const String kStep2AnnotationStandIns = r'''
 class A2uiCodec<T> {
   const A2uiCodec();
@@ -135,7 +127,7 @@ abstract class \$TestComponent extends ComponentImplementation {}
 @A2uiGenComponent('Test')
 class TestComponent extends \$TestComponent {
   TestComponent();
-  
+
   static Widget build({
     required String label,
     int? count = 0,
@@ -177,12 +169,8 @@ class TestComponent extends \$TestComponent {
       final PropsModel model = reader.readProps(testClass);
 
       expect(model.componentName, 'Test');
-      expect(
-        model.fields.length,
-        3,
-      ); // label, count, enabled (context is service)
+      expect(model.fields.length, 3);
 
-      // Verify fields are correctly classified
       final labelField = model.fields.firstWhere((f) => f.name == 'label');
       expect(labelField.required, isTrue);
       expect(labelField.nullable, isFalse);
@@ -210,7 +198,7 @@ abstract class \$WithNodeComponent extends ComponentImplementation {}
 @A2uiGenComponent('WithNode')
 class WithNodeComponent extends \$WithNodeComponent {
   WithNodeComponent();
-  
+
   static Widget build({
     required String text,
     required A2uiGenNode node,
@@ -253,11 +241,9 @@ class WithNodeComponent extends \$WithNodeComponent {
       );
       final PropsModel model = reader.readProps(withNodeClass);
 
-      // A2uiGenNode should not appear as a field
       final bool hasNodeField = model.fields.any((f) => f.name == 'node');
       expect(hasNodeField, isFalse);
 
-      // Only text should be a field
       expect(model.fields.length, 1);
       expect(model.fields.first.name, 'text');
     });
@@ -275,7 +261,7 @@ abstract class \$PositionalComponent extends ComponentImplementation {}
 @A2uiGenComponent('Positional')
 class PositionalComponent extends \$PositionalComponent {
   PositionalComponent();
-  
+
   // ERROR: positional parameters
   static Widget build(String label, int count) => throw UnimplementedError();
 }
@@ -351,7 +337,7 @@ abstract class \$TestFunction extends FunctionImplementation {}
 @A2uiGenFunction('test')
 class TestFunction extends \$TestFunction {
   TestFunction();
-  
+
   static String call({
     required String input,
     int? multiplier = 1,
@@ -393,10 +379,7 @@ class TestFunction extends \$TestFunction {
 
       expect(model.functionName, 'test');
       expect(model.bodyName, 'call');
-      expect(
-        model.fields.length,
-        2,
-      ); // input, multiplier (dataContext is service)
+      expect(model.fields.length, 2);
 
       final inputField = model.fields.firstWhere((f) => f.name == 'input');
       expect(inputField.required, isTrue);
@@ -422,7 +405,7 @@ abstract class \$BadFn extends FunctionImplementation {}
 @A2uiGenFunction('bad')
 class BadFn extends \$BadFn {
   BadFn();
-  
+
   // ERROR: positional parameters
   static void call(String msg, DataContext ctx) {}
 }
@@ -504,7 +487,7 @@ abstract class \$WritableTestComponent extends ComponentImplementation {}
 @A2uiGenComponent('WritableTest')
 class WritableTestComponent extends \$WritableTestComponent {
   WritableTestComponent();
-  
+
   static Widget build({
     required A2uiWritable<String> query,
     required BuildContext context,
@@ -577,7 +560,7 @@ abstract class \$OptionalWritableComponent extends ComponentImplementation {}
 @A2uiGenComponent('OptionalWritable')
 class OptionalWritableComponent extends \$OptionalWritableComponent {
   OptionalWritableComponent();
-  
+
   static Widget build({
     A2uiWritable<String>? maybeQuery,
     required BuildContext context,
@@ -645,7 +628,7 @@ abstract class \$DupCtxComponent extends ComponentImplementation {}
 @A2uiGenComponent('DupCtx')
 class DupCtxComponent extends \$DupCtxComponent {
   DupCtxComponent();
-  
+
   static Widget build({
     required BuildContext context,
     required BuildContext otherCtx,
@@ -713,7 +696,7 @@ abstract class \$UnsupportedSvcComponent extends ComponentImplementation {}
 @A2uiGenComponent('UnsupportedSvc')
 class UnsupportedSvcComponent extends \$UnsupportedSvcComponent {
   UnsupportedSvcComponent();
-  
+
   static Widget build({
     required MyService svc,
   }) => throw UnimplementedError();

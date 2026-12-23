@@ -1,34 +1,3 @@
-/// Contract tests for the `props_from_schema` CLI: catalog JSON in, the 0.4.0
-/// props surface out.
-///
-/// These tests own the CLI surface: argument parsing, exit codes, the
-/// `--catalog` / `--out` interface, the document-level failure paths, and the
-/// D24 output set a run writes (one props file per component, one args file
-/// per function, one catalog definition file per catalog, and scaffold
-/// component/function classes that are created only when absent). The
-/// per-property emission rules (D17/D18/D22/D23) are pinned by the emitter
-/// contract tests in `props_class_emitter_test.dart`; this file asserts only
-/// the CLI-level consequences of them, so a rule change has exactly one
-/// failing file.
-///
-/// The input fixtures are **builder-emitted wire**: the map shape a
-/// `@A2uiGenCatalogDef(builder:)` function returns and the catalog-JSON export
-/// path writes verbatim — raw `const` discriminators, raw `{'$ref':
-/// '#/$defs/…'}` pointers into the document's own `$defs`, `commonTypesRef`
-/// markers with the `oneOf` union spelled inline beside them, and inline
-/// `enum` + `default`. That is the shape `propsFromSchema` ingests, and it is
-/// not the `@const`/`@ref` marker form the annotation route's schema emits.
-/// Nothing here reuses `props_class_emitter_test.dart`'s in-file maps.
-///
-/// Exit codes are the sysexits subset the CLI documents: `0` success, `64`
-/// (`EX_USAGE`) for argument errors, `66` (`EX_DATAERR`) for a document the run
-/// cannot consume — unreadable, not JSON, not an object, or carrying a
-/// lint-Catalog error finding.
-///
-/// Run:
-/// ```
-/// cd packages/a2uigen && fvm dart test test/props_from_schema_cli_test.dart
-/// ```
 library;
 
 import 'dart:convert';
@@ -39,12 +8,6 @@ import 'package:test/test.dart';
 
 import 'support/analyzer_harness.dart' show dartExecutable;
 
-// -----------------------------------------------------------------------------
-// Builder-emitted wire fixtures
-// -----------------------------------------------------------------------------
-
-/// The `DataBinding` union member in builder-emitted wire form (the shape
-/// `test/goldens/catalogs/table_catalog.json` carries for a builder map).
 const Map<String, Object?> kWireBinding = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -54,7 +17,6 @@ const Map<String, Object?> kWireBinding = <String, Object?>{
   'commonTypesRef': 'common_types.json#/\$defs/DataBinding',
 };
 
-/// The `FunctionCall` union member in builder-emitted wire form.
 const Map<String, Object?> kWireCall = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -64,8 +26,6 @@ const Map<String, Object?> kWireCall = <String, Object?>{
   'commonTypesRef': 'common_types.json#/\$defs/FunctionCall',
 };
 
-/// The document-local `$defs` the fixtures point at with a raw
-/// `{'$ref': '#/$defs/…'}`.
 const Map<String, Object?> kWireDefs = <String, Object?>{
   'Weight': <String, Object?>{
     'type': 'number',
@@ -94,9 +54,6 @@ const Map<String, Object?> kWireDefs = <String, Object?>{
   },
 };
 
-/// The builder-emitted `Text` component: the raw `const` discriminator, an
-/// inline `oneOf` DynamicString, an inline `enum` with a `default`, and a raw
-/// `$defs` pointer for `weight`.
 const Map<String, Object?> kWireTextComponent = <String, Object?>{
   'type': 'object',
   'description': 'Displays text to the user.',
@@ -122,10 +79,6 @@ const Map<String, Object?> kWireTextComponent = <String, Object?>{
   },
 };
 
-/// The builder-emitted `Table` component: the allOf-composed envelope plus an
-/// object branch whose `rows` property is a **bare `$ref` into `#/$defs`**
-/// (array-of-object, singular def name so the analyzer names the model
-/// `TableRows`) and whose `weight` is a bare `$ref` to a scalar def.
 const Map<String, Object?> kWireTableComponent = <String, Object?>{
   'type': 'object',
   'description': 'A table of label/value rows.',
@@ -143,8 +96,6 @@ const Map<String, Object?> kWireTableComponent = <String, Object?>{
   ],
 };
 
-/// The builder-emitted `CheckBox` component: the `Checkable` mixin as an
-/// `allOf` member, plus the own branch whose `value` is a `DynamicBoolean`.
 const Map<String, Object?> kWireCheckBoxComponent = <String, Object?>{
   'type': 'object',
   'description': 'A checkbox the user toggles.',
@@ -179,7 +130,6 @@ const Map<String, Object?> kWireCheckBoxComponent = <String, Object?>{
   ],
 };
 
-/// The builder-emitted `Card` component: the single-child `Child` union.
 const Map<String, Object?> kWireCardComponent = <String, Object?>{
   'type': 'object',
   'description': 'Frames a single child component.',
@@ -207,8 +157,6 @@ const Map<String, Object?> kWireCardComponent = <String, Object?>{
   },
 };
 
-/// The builder-emitted `DateTimeInput` component: the multi-word name whose
-/// snake_case form (`date_time_input`) the file-naming rule pins.
 const Map<String, Object?> kWireDateTimeInputComponent = <String, Object?>{
   'type': 'object',
   'description': 'Picks a date and/or time.',
@@ -222,8 +170,6 @@ const Map<String, Object?> kWireDateTimeInputComponent = <String, Object?>{
   },
 };
 
-/// The builder-emitted `openUrl` function: `properties.args` holds the argument
-/// object, with a required `url` and an optional plain-string `target`.
 const Map<String, Object?> kWireOpenUrlFunction = <String, Object?>{
   'type': 'object',
   'description': 'Opens the specified URL in a browser or handler.',
@@ -256,7 +202,6 @@ const Map<String, Object?> kWireOpenUrlFunction = <String, Object?>{
   },
 };
 
-/// The builder-emitted `formatString` function: one required `value` argument.
 const Map<String, Object?> kWireFormatStringFunction = <String, Object?>{
   'type': 'object',
   'description': 'Formats a string with \${...} placeholders.',
@@ -283,12 +228,6 @@ const Map<String, Object?> kWireFormatStringFunction = <String, Object?>{
   },
 };
 
-/// A builder-emitted v1.0 catalog document (the default five components and
-/// two functions the cases below read).
-///
-/// The `catalogId`'s segment before `catalog.json` is the catalog base name
-/// (`_catalogBaseName`), so the definition file this document produces is
-/// `wire_catalog_definition.dart`.
 Map<String, Object?> wireDocument({
   Map<String, Object?> components = const <String, Object?>{
     'Text': kWireTextComponent,
@@ -317,9 +256,6 @@ Map<String, Object?> wireDocument({
   'functions': functions,
 };
 
-/// The D24 file set [wireDocument] must produce, in write order: each
-/// component's props file followed by its scaffold, each function's args file
-/// followed by its scaffold, and the catalog definition file last.
 const List<String> kWireOutFiles = <String>[
   'text_props.dart',
   'text_component.dart',
@@ -338,8 +274,6 @@ const List<String> kWireOutFiles = <String>[
   'wire_catalog_definition.dart',
 ];
 
-/// A second, unrelated builder-emitted document for the repeatable
-/// `--catalog` cases: one component (`Badge`), no functions.
 Map<String, Object?> otherWireDocument() => wireDocument(
   catalogId: 'https://example.com/catalogs/badge/catalog.json',
   components: <String, Object?>{
@@ -361,42 +295,24 @@ Map<String, Object?> otherWireDocument() => wireDocument(
   functions: const <String, Object?>{},
 );
 
-/// The D24 file set [otherWireDocument] must produce.
 const List<String> kBadgeOutFiles = <String>[
   'badge_props.dart',
   'badge_component.dart',
   'badge_catalog_definition.dart',
 ];
 
-/// The published v1.0 basic catalog, read from the vendored copy committed in
-/// `test/fixtures/catalogs/` (byte-identical to the upstream document; see
-/// that directory's NOTICE). This is the real-world input acceptance item (a)
-/// names. The fixture is committed with the package, so this always resolves —
-/// no `a2ui/` checkout required.
 Map<String, Object?> readPublishedBasicCatalog() {
   const String path = 'test/fixtures/catalogs/basic_v1_catalog.json';
   return jsonDecode(io.File(path).readAsStringSync()) as Map<String, Object?>;
 }
 
-// -----------------------------------------------------------------------------
-// CLI harness
-// -----------------------------------------------------------------------------
-
-/// An in-memory file system plus captured stderr for the pure
-/// [propsFromSchema] run function.
 class _Capture {
-  /// Fake file system: path → contents. Pre-seeding a path here is how the
-  /// D24 "scaffolds only when absent" rule is exercised without touching disk.
   final Map<String, String> files = <String, String>{};
 
-  /// The files the CLI wrote: path → contents.
   final Map<String, String> written = <String, String>{};
 
   final StringBuffer err = StringBuffer();
 
-  /// What the run printed through the optional `stdout` sink (D25: the coverage
-  /// report goes to stdout when a sink is supplied, and to stderr as the
-  /// fallback).
   final StringBuffer out = StringBuffer();
 
   String read(String path) {
@@ -413,12 +329,9 @@ class _Capture {
 
   void writeOut(String message) => out.write(message);
 
-  /// The exit code of the last [_emit] run against this capture (`-1` before a
-  /// run has happened).
   int exitCode = -1;
 }
 
-/// Runs the CLI over [args] with [capture] wired to all three effects.
 Future<int> _run(List<String> args, _Capture capture) => propsFromSchema(
   args,
   read: capture.read,
@@ -426,9 +339,6 @@ Future<int> _run(List<String> args, _Capture capture) => propsFromSchema(
   stderr: capture.writeErr,
 );
 
-/// Runs the CLI over [args] with [capture] wired to all effects **plus** the
-/// `stdout` sink (what `bin/props_from_schema.dart` passes): this is the route
-/// the D25 coverage report is contracted to print on.
 Future<int> _runOut(List<String> args, _Capture capture) => propsFromSchema(
   args,
   read: capture.read,
@@ -437,8 +347,6 @@ Future<int> _runOut(List<String> args, _Capture capture) => propsFromSchema(
   stdout: capture.writeOut,
 );
 
-/// Runs the CLI over [document] (installed at `catalogs/wire.json`) writing into
-/// `out`, records the exit code on the capture, and returns it.
 Future<_Capture> _emit(
   Map<String, Object?> document, {
   List<String> extra = const <String>[],
@@ -455,12 +363,6 @@ Future<_Capture> _emit(
   return capture;
 }
 
-/// Runs the CLI twice over [document]: the first run writes into `out`, the
-/// second re-runs over the files the first one produced (the in-memory capture
-/// serves them back through `read`), and returns the second capture.
-///
-/// This is how the D25 "running twice changes nothing" contract is exercised
-/// without touching disk: the second run sees exactly what the first wrote.
 Future<({Map<String, String> first, _Capture second})> _emitTwice(
   Map<String, Object?> document,
 ) async {
@@ -478,7 +380,6 @@ Future<({Map<String, String> first, _Capture second})> _emitTwice(
   return (first: written, second: second);
 }
 
-/// The D25 coverage report line for [total] / [shipped] / [exact] / [raw].
 String _coverageLine({
   required int total,
   required int shipped,
@@ -488,10 +389,6 @@ String _coverageLine({
     'Coverage: $total properties (shipped codec: $shipped, exact codec with '
     'typed inner: $exact, left as Object?: $raw)';
 
-/// Encodes [value] as the JSON text the CLI reads. [_plain] first so the
-/// result is plain `Map<String, Object?>`/`List<Object?>` JSON — the static
-/// shape `jsonDecode` hands the loader — rather than the typed collection
-/// literals the fixtures are written with.
 String _json(Object? value) => jsonEncode(_plain(value));
 
 Object? _plain(Object? value) {
@@ -505,7 +402,6 @@ Object? _plain(Object? value) {
   return value;
 }
 
-/// Parses [source] as a JSON object (mutating a fixture before a case reads it).
 Map<String, Object?> _decode(String source) {
   final Object? decoded = jsonDecode(source);
   if (decoded is! Map) {
@@ -514,12 +410,9 @@ Map<String, Object?> _decode(String source) {
   return _plain(decoded) as Map<String, Object?>;
 }
 
-/// A deep copy of [document] through JSON.
 Map<String, Object?> _copy(Map<String, Object?> document) =>
     _decode(_json(document));
 
-/// The `properties` map of [component] inside [document] (the `allOf` branch
-/// that declares them, for composed components).
 Map<String, Object?> propertiesOf(
   Map<String, Object?> document,
   String component,
@@ -536,8 +429,6 @@ Map<String, Object?> propertiesOf(
   throw StateError('$component declares no properties');
 }
 
-/// The file the CLI wrote at `out/<name>`, with a readable failure when the
-/// naming rule changed.
 String _fileOf(_Capture capture, String name) {
   final String key = 'out/$name';
   final String? content = capture.written[key];
@@ -549,10 +440,6 @@ String _fileOf(_Capture capture, String name) {
   return content;
 }
 
-/// The expected snake_case file stem for a published component/function name.
-///
-/// Written out here (rather than derived) so the naming rule is pinned from the
-/// outside: an emitter-side rename has to change this table too.
 String _expectSnake(String name) {
   const Map<String, String> known = <String, String>{
     'Text': 'text',
@@ -595,7 +482,6 @@ String _expectSnake(String name) {
   );
 }
 
-/// The first `abstract class …(` name a file declares.
 String _firstClassName(String source) {
   final RegExpMatch? match = RegExp(r'abstract class (\w+)\(')
       .firstMatch(source);
@@ -604,10 +490,6 @@ String _firstClassName(String source) {
 }
 
 void main() {
-  // ---------------------------------------------------------------------------
-  // (1) Premise: the fixtures are the builder-emitted wire route
-  // ---------------------------------------------------------------------------
-
   group('the fixtures are builder-emitted wire', () {
     test(
       'the document carries raw JSON-Schema keys, not annotation markers',
@@ -677,11 +559,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // (2) Acceptance (a): exit 0, one props file per component, one args file
-  //     per function, one catalog definition, and the scaffolds (D24)
-  // ---------------------------------------------------------------------------
-
   group('propsFromSchema writes the D24 file set', () {
     test('a builder-emitted document exits 0 and writes the full D24 set in '
         'document order', () async {
@@ -710,12 +587,8 @@ void main() {
       ], capture);
       expect(code, 0, reason: 'stderr was: ${capture.err}');
       expect(
-        // D25: every run prints a coverage report, and with no `stdout` sink
-        // supplied it falls back to stderr. The report is the only thing the
-        // run may put there — a lint finding would mean the fixture is not
-        // lint-clean.
         capture.err.toString().trim(),
-        _coverageLine(total: 86, shipped: 2, exact: 68, raw: 16),
+        _coverageLine(total: 86, shipped: 2, exact: 70, raw: 14),
         reason:
             'the published catalog is lint-clean, so stderr carries only '
             'the D25 coverage report',
@@ -833,8 +706,7 @@ void main() {
       final ({Map<String, String> first, _Capture second}) runs =
           await _emitTwice(wireDocument());
       expect(runs.second.exitCode, 0, reason: 'stderr was: ${runs.second.err}');
-      // D24 protects a scaffold that already exists, so the second run writes
-      // the generated files only; those are the ones D25 pins byte-for-byte.
+
       final List<String> generated = runs.first.keys
           .where((String path) => !path.endsWith('_component.dart'))
           .where((String path) => !path.endsWith('_function.dart'))
@@ -856,10 +728,6 @@ void main() {
       }
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // (3) D24: scaffolds are created only when absent; the rest always rewrite
-  // ---------------------------------------------------------------------------
 
   group('propsFromSchema protects existing scaffolds', () {
     test('a scaffold file already on disk is not overwritten', () async {
@@ -932,11 +800,6 @@ class TextComponent extends _\$TextComponent {
       expect(fnScaffold, contains(' call('));
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // (4) The run puts real fields in the files (CLI-level spot checks; the
-  //     full D23 matrix is pinned in props_class_emitter_test.dart)
-  // ---------------------------------------------------------------------------
 
   group('propsFromSchema emits the fields the wire describes', () {
     late final _Capture capture;
@@ -1087,10 +950,6 @@ class TextComponent extends _\$TextComponent {
     );
   });
 
-  // ---------------------------------------------------------------------------
-  // (5) --catalog is repeatable
-  // ---------------------------------------------------------------------------
-
   group('propsFromSchema --catalog is repeatable', () {
     test(
       'two documents in one invocation both contribute their files',
@@ -1147,10 +1006,6 @@ class TextComponent extends _\$TextComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // (6) --writable is accepted and ignored
-  // ---------------------------------------------------------------------------
-
   group('propsFromSchema --writable', () {
     test('the option is accepted and changes nothing in the output', () async {
       final _Capture plain = await _emit(wireDocument());
@@ -1201,11 +1056,6 @@ class TextComponent extends _\$TextComponent {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // (7) Acceptance (b): a document with a lint error exits 66 and prints the
-  //     finding with its JSON pointer
-  // ---------------------------------------------------------------------------
 
   group('propsFromSchema stops on a catalog lint error', () {
     test('a discriminator naming another component exits 66 and prints the '
@@ -1366,10 +1216,6 @@ class TextComponent extends _\$TextComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // (8) Input errors: unreadable / not JSON / not an object → 66
-  // ---------------------------------------------------------------------------
-
   group('propsFromSchema rejects an unusable document', () {
     test('an unreadable catalog file exits 66 and names the path', () async {
       final _Capture capture = _Capture();
@@ -1444,10 +1290,6 @@ class TextComponent extends _\$TextComponent {
       expect(definition, isNot(contains('Component.spec,')));
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // (9) Argument handling: --help, required options, unknown options
-  // ---------------------------------------------------------------------------
 
   group('propsFromSchema argument handling', () {
     test(
@@ -1606,10 +1448,6 @@ class TextComponent extends _\$TextComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // (10) Real file I/O (what bin/props_from_schema.dart wires up)
-  // ---------------------------------------------------------------------------
-
   group('propsFromSchema against the real file system', () {
     test(
       'a document on disk is read and every file lands under --out',
@@ -1761,13 +1599,7 @@ class TextComponent extends _\$TextComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // (11) S3.3 / D25: `--check` verifies the files on disk against the source
-  // ---------------------------------------------------------------------------
-
   group('propsFromSchema --check', () {
-    /// A temp directory holding [document] and an `out` directory written by a
-    /// first, ordinary run.
     Future<({io.Directory temp, String out, StringBuffer err})> written(
       Map<String, Object?> document,
     ) async {
@@ -1792,8 +1624,6 @@ class TextComponent extends _\$TextComponent {
       return (temp: temp, out: out, err: err);
     }
 
-    /// Runs `--check` over the [out] directory of [temp] and returns the exit
-    /// code, appending everything the run printed to [err].
     Future<int> check(io.Directory temp, String out, StringBuffer err) =>
         propsFromSchema(
           <String>[
@@ -1900,8 +1730,7 @@ class TextComponent extends _\$TextComponent {
       () async {
         final ({io.Directory temp, String out, StringBuffer err}) run =
             await written(wireDocument());
-        // Every generated file is stale, so a run that wrote would hit the
-        // throwing sink; the run must finish with exit 1 instead.
+
         for (final io.File file in io.Directory(
           run.out,
         ).listSync().whereType<io.File>()) {
@@ -1985,17 +1814,11 @@ class TextComponent extends _\$TextComponent {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // (11b) The same contract through the real process: what `dart run
-  //       a2uigen:props_from_schema --check` returns and prints
-  // ---------------------------------------------------------------------------
-
   group('bin/props_from_schema --check on real disk', () {
     late io.Directory temp;
     late String document;
     late String out;
 
-    /// Runs the CLI executable with [args] and returns the process result.
     Future<io.ProcessResult> spawn(List<String> args) => io.Process.run(
       dartExecutable(),
       <String>[
@@ -2073,7 +1896,6 @@ class TextComponent extends _\$TextComponent {
     });
 
     test('the process writes nothing in check mode', () async {
-      // Delete one generated file: a run that wrote would recreate it.
       io.File('$out/text_props.dart').deleteSync();
       final io.ProcessResult run = await spawn(<String>[
         '--catalog',
@@ -2090,10 +1912,6 @@ class TextComponent extends _\$TextComponent {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // (12) S3.3 / D25: every run prints the coverage report
-  // ---------------------------------------------------------------------------
 
   group('propsFromSchema prints the D25 coverage report', () {
     test('the report goes to the stdout sink and nothing goes to stderr', () async {
@@ -2143,10 +1961,6 @@ class TextComponent extends _\$TextComponent {
 
     test('the pinned total is the authored field count plus the nested model\'s '
         'own fields', () async {
-      // Derivation of `total: 12`, so the number above is not magic: the
-      // fixture's five components and two functions declare 10 emitted
-      // properties once `component` and `weight` are excluded, and the nested
-      // `TableRow` model (`rows`) adds `label` and `value`.
       const List<String> components = <String>[
         'Text',
         'Table',

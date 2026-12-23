@@ -25,7 +25,16 @@ export 'src/annotations.dart'
         A2uiWritable,
         CallContract,
         ComponentSpec,
-        FunctionSpec;
+        FunctionSpec,
+        A2uiFunctionReturn,
+        A2uiStringReturn,
+        A2uiNumberReturn,
+        A2uiBooleanReturn,
+        A2uiArrayReturn,
+        A2uiAnyReturn,
+        A2uiVoidReturn,
+        A2uiValidationResultReturn,
+        A2uiObjectReturn;
 export 'src/codec.dart'
     show
         A2uiCodec,

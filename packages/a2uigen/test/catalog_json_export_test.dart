@@ -1,56 +1,3 @@
-/// Contract tests for the catalog JSON export feature (Step 1: tests first).
-///
-/// The feature is a library API plus a thin CLI:
-///
-/// ```dart
-/// Future<CatalogJsonExportResult> generateCatalogJson({
-///   required String projectDirectory,
-///   required String outputDirectory,
-///   List<String> catalogSelectors = const [],
-///   bool pretty = true,
-/// });
-/// ```
-///
-/// It scans [projectDirectory] with an `AnalysisContextCollection` over the
-/// real on-disk package config (NOT a build_runner builder — no `build.yaml`
-/// registration), reuses `PropsReader` / `SchemaEmitter` / the catalog
-/// resolution, builds the canonical `a2ui_core` `Catalog<ComponentApi,
-/// FunctionApi>` and writes `catalog.json`-shaped documents through
-/// `Catalog.toJson()`. No user code is executed: everything is read through
-/// the AST / element model.
-///
-/// ## The result contract these tests pin
-///
-/// * `CatalogJsonExportResult.exports` — one entry per exported catalog.
-/// * Each entry exposes `catalogId` (String), `definitionClassName` (String),
-///   `sourcePath` (String, the definition's source file), and `outputPath`
-///   (String, the written document).
-/// * The library run function THROWS (the CLI turns the throw into a non-zero
-///   exit + stderr diagnostic):
-///   * `CatalogJsonExportException` — invalid arguments (missing package
-///     config, no `@A2uiGenCatalog` found, a selector matching no catalog).
-///     Carries a human-readable `message` and a `diagnostics` list.
-///   * `CatalogJsonExportFailure` — a catalog that cannot be exported.
-///     Carries the offending catalog's `sourcePath` and `message`.
-///   The run fails as a whole: no partial output is written (no
-///   partial-output mode is contracted here).
-///
-/// ## Output naming
-///
-/// Deterministic and collision-safe: the definition class name in snake_case
-/// (`TableCatalogDefinition` → `table_catalog_definition.json`); on collision
-/// the later catalog is disambiguated with a sanitized catalog-id suffix and
-/// a warning is emitted through the optional `onWarning` sink. A different
-/// catalog is never silently overwritten.
-///
-/// These tests FAIL until the implementation lands — that is the point. They
-/// are not weakened: the assertions are the acceptance criteria.
-///
-/// Timeout: every test here does real `AnalysisContextCollection` work over an
-/// on-disk fixture package (several groups resolve the full package per test),
-/// which the default 30-second per-test budget cannot absorb when the whole
-/// file runs at default concurrency. The library-level timeout below raises the
-/// budget for the file; it changes no assertion.
 @Timeout(Duration(minutes: 5))
 library;
 
@@ -66,9 +13,6 @@ import 'package:test/test.dart';
 
 import 'catalog_export_fixture.dart';
 
-/// The published `Weight` catalog definition (`schema_emitter.dart`'s
-/// `_weightDefinition()`): the `$defs` entry every component's `weight`
-/// `catalogDefRef` resolves against.
 const Map<String, Object?> kWeightDefinition = <String, Object?>{
   'type': 'number',
   'description':
@@ -77,17 +21,11 @@ const Map<String, Object?> kWeightDefinition = <String, Object?>{
       "when the component is a direct descendant of a Row or Column.",
 };
 
-/// The `common_types.json#/$defs/<name>` address prefix (dollar spelled via
-/// concatenation so it survives `'''` interpolation where needed).
 const String kCommonTypesPrefix =
     'common_types.json#/'
     r'$defs/';
 
 void main() {
-  // ---------------------------------------------------------------------------
-  // 1. Single catalog export — the canonical Catalog.toJson() shape
-  // ---------------------------------------------------------------------------
-
   group('single catalog export: the canonical catalog document', () {
     late final io.Directory project;
     late final io.Directory output;
@@ -147,8 +85,7 @@ void main() {
       final Map<String, Object?> document = readExportedJson(
         result.exports.single.outputPath,
       );
-      // The smoke gate: the SDK itself must accept the document as a v1.0
-      // catalog (which also checks identifiers and $ref targets).
+
       final core.CatalogApi parsed = core.CatalogApi.fromJson(
         document,
         protocolVersion: core.A2uiProtocolVersion.v1_0,
@@ -156,8 +93,7 @@ void main() {
       expect(parsed.id, entry0(result).catalogId);
       expect(parsed.components.keys, containsAll(<String>['Panel', 'Card']));
       expect(parsed.functions.keys, containsAll(<String>['greet', 'openUrl']));
-      // toJson() of the parsed model equals the document (up to key order):
-      // the export is a canonical catalog document, not an ad-hoc map.
+
       expect(
         canonical(parsed.toJson()),
         canonical(document),
@@ -174,11 +110,7 @@ void main() {
         document['catalogId'],
         'https://example.com/catalogs/table/v1/catalog.json',
       );
-      // Section 1: `instructions` is no longer the hand-written annotation value
-      // — it is the text the generator ASSEMBLES from the registered contracts,
-      // of which the annotation value is only the preamble. The full shape is
-      // pinned by catalog_instructions_test.dart (synthetic) and by the
-      // "assembled instructions" group below (real package, same document).
+
       expect(
         document['instructions'],
         isA<String>(),
@@ -303,10 +235,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 2. Multiple catalogs — deterministic names, one file each
-  // ---------------------------------------------------------------------------
-
   group('multiple catalogs', () {
     late io.Directory project;
     late io.Directory output;
@@ -424,10 +352,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 3. Output directory creation
-  // ---------------------------------------------------------------------------
-
   group('output directory creation', () {
     test('a missing output directory is created (recursively)', () async {
       final io.Directory project = writeProjectFixture(<String, String>{
@@ -443,10 +367,6 @@ void main() {
       expect(io.File(result.exports.single.outputPath).existsSync(), isTrue);
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // 4. Component metadata preserved
-  // ---------------------------------------------------------------------------
 
   group('component metadata preserved', () {
     late Map<String, Object?> document;
@@ -535,10 +455,6 @@ void main() {
     );
   });
 
-  // ---------------------------------------------------------------------------
-  // 5. Function metadata preserved
-  // ---------------------------------------------------------------------------
-
   group('function metadata preserved', () {
     late Map<String, Object?> document;
 
@@ -606,10 +522,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 6. Optional metadata: annotation fields (primary) and literal getters
-  // ---------------------------------------------------------------------------
-
   group('optional metadata (title / description / protocolVersion)', () {
     test(
       'a catalog with no metadata declares none of the optional keys',
@@ -633,9 +545,6 @@ void main() {
     );
 
     test('annotation metadata fields are the primary source', () async {
-      // The @A2uiGenCatalog annotation is EXTENDED (Step 2) with optional
-      // title/description/protocolVersion (String semver). When present they
-      // win over the definition-class getters.
       final io.Directory project = writeProjectFixture(<String, String>{
         'lib/table_catalog.dart': annotationMetadataCatalogSource(),
       });
@@ -659,10 +568,6 @@ void main() {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // 7. Error cases
-  // ---------------------------------------------------------------------------
 
   group('error cases', () {
     test('a missing package_config.json fails with a clear error', () async {
@@ -730,9 +635,6 @@ mixin _\$PlainProps {
 
     test('an unreadable catalog fails the run and reports its source '
         'location', () async {
-      // `GhostComponent.spec` names no @A2uiGenComponent class: the catalog
-      // cannot be exported. The failure names the catalog and carries its
-      // source location, and NOTHING is written (no partial incorrect JSON).
       final io.Directory project = writeProjectFixture(<String, String>{
         'lib/broken_catalog.dart':
             '''
@@ -790,10 +692,6 @@ class BrokenCatalogDefinition {}
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 8. Naming: collision handling
-  // ---------------------------------------------------------------------------
-
   group('output file naming', () {
     test('a name collision is disambiguated with a sanitized catalog-id '
         'suffix and warned about', () async {
@@ -837,8 +735,7 @@ class BrokenCatalogDefinition {}
         ),
         reason: 'each export reports the library its definition lives in',
       );
-      // One of them keeps the plain class-name spelling; the other is
-      // disambiguated with a sanitized catalog-id suffix.
+
       expect(names, contains('card_catalog_definition.json'));
       final String disambiguated = names.firstWhere(
         (String n) => n != 'card_catalog_definition.json',
@@ -855,8 +752,7 @@ class BrokenCatalogDefinition {}
         contains('card_catalog_definition'),
         reason: 'a collision emits a warning naming the contested base name',
       );
-      // Both documents are present on disk and distinct — nothing was
-      // silently overwritten.
+
       final List<String> onDisk = io.Directory(output.path)
           .listSync()
           .whereType<io.File>()
@@ -882,10 +778,7 @@ class BrokenCatalogDefinition {}
           'https://example.com/catalogs/beta/v1/catalog.json',
         },
       );
-      // Each catalog's document must be the one for its own catalog id: the
-      // export that kept the plain class-name file is the alpha catalog (the
-      // exporter's deterministic ordering gives the plain name to the first
-      // definition), and the suffix-disambiguated file holds the beta catalog.
+
       CatalogJsonExportEntry entryNamed(String fileName) =>
           result.exports.firstWhere(
             (CatalogJsonExportEntry e) =>
@@ -915,10 +808,6 @@ class BrokenCatalogDefinition {}
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 9. pretty flag
-  // ---------------------------------------------------------------------------
-
   group('pretty flag', () {
     test('pretty: false writes single-line JSON', () async {
       final io.Directory project = writeProjectFixture(<String, String>{
@@ -940,7 +829,7 @@ class BrokenCatalogDefinition {}
             'the compact form is one line (no newlines inside the '
             'document)',
       );
-      // Still a valid catalog document.
+
       expect(
         core.CatalogApi.fromJson(
           jsonDecode(raw)! as Map<String, Object?>,
@@ -951,151 +840,130 @@ class BrokenCatalogDefinition {}
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 10. Section 1 — the assembled instructions: ONE text, two outputs.
-  //
-  // §1 retires the hand-written catalog prompt: the generator assembles the
-  // agent instructions from the registered component/function contracts, and the
-  // SAME text must reach the generated Dart catalog and the catalog JSON. These
-  // tests read both outputs from ONE source file (the JSON through the
-  // exporter, the Dart text through `PropsGenerator` over the same resolved
-  // library), so a drift between them fails here.
-  // ---------------------------------------------------------------------------
+  group(
+    'assembled instructions: the JSON document carries the assembled text',
+    () {
+      late io.Directory project;
+      late CatalogJsonExportResult result;
+      late Map<String, Object?> document;
+      late String json;
 
-  group('assembled instructions: the JSON document carries the assembled text', () {
-    late io.Directory project;
-    late CatalogJsonExportResult result;
-    late Map<String, Object?> document;
-    late String json;
-
-    setUpAll(() async {
-      project = writeProjectFixture(<String, String>{
-        'lib/table_catalog.dart': kExportFixtureSource,
+      setUpAll(() async {
+        project = writeProjectFixture(<String, String>{
+          'lib/table_catalog.dart': kExportFixtureSource,
+        });
+        final io.Directory output = io.Directory('${project.path}/out')
+          ..createSync();
+        result = await generateCatalogJson(
+          projectDirectory: project.path,
+          outputDirectory: output.path,
+        );
+        document = readExportedJson(result.exports.single.outputPath);
+        json = document['instructions']! as String;
       });
-      final io.Directory output = io.Directory('${project.path}/out')
-        ..createSync();
-      result = await generateCatalogJson(
-        projectDirectory: project.path,
-        outputDirectory: output.path,
-      );
-      document = readExportedJson(result.exports.single.outputPath);
-      json = document['instructions']! as String;
-    });
 
-    test('the document instructions mention every registered component', () {
-      expect(json, contains('Panel'));
-      expect(json, contains('Card'));
-      expect(
-        json,
-        contains('A panel.'),
-        reason: 'and the component description',
-      );
-      expect(json, contains('A card.'));
-    });
+      test('the document instructions mention every registered component', () {
+        expect(json, contains('Panel'));
+        expect(json, contains('Card'));
+        expect(
+          json,
+          contains('A panel.'),
+          reason: 'and the component description',
+        );
+        expect(json, contains('A card.'));
+      });
 
-    test('the document instructions mention every described prop', () {
-      expect(json, contains('title'));
-      expect(json, contains('Heading'));
-      expect(json, contains('children'));
-    });
+      test('the document instructions mention every described prop', () {
+        expect(json, contains('title'));
+        expect(json, contains('Heading'));
+        expect(json, contains('children'));
+      });
 
-    test('the document instructions mention every registered function', () {
-      expect(json, contains('greet'));
-      expect(json, contains('Greets someone.'));
-      expect(json, contains('openUrl'));
-      expect(json, contains('Opens a URL.'));
-    });
+      test('the document instructions mention every registered function', () {
+        expect(json, contains('greet'));
+        expect(json, contains('Greets someone.'));
+        expect(json, contains('openUrl'));
+        expect(json, contains('Opens a URL.'));
+      });
 
-    test('the document instructions carry the generator-owned protocol fragment', () {
-      expect(json, contains('@path'), reason: '§1.2: @path, not path');
-      expect(json, contains('@call'), reason: '§1.2: the @call form');
-      expect(
-        json.toLowerCase(),
-        anyOf(contains('re-render'), contains('rerender')),
-        reason: '§1.2: a binding re-renders the component',
+      test(
+        'the document instructions carry the generator-owned protocol fragment',
+        () {
+          expect(json, contains('@path'), reason: '§1.2: @path, not path');
+          expect(json, contains('@call'), reason: '§1.2: the @call form');
+          expect(
+            json.toLowerCase(),
+            anyOf(contains('re-render'), contains('rerender')),
+            reason: '§1.2: a binding re-renders the component',
+          );
+        },
       );
-      // No check that the plain `path` spelling is contrasted: §1.2 binds which
-      // spelling IS the binding, not whether the fragment also names the wrong
-      // one, and a counter-example showing `{"path": ...}` must not fail here.
-    });
 
-    test('the document instructions carry the function constraints', () {
-      expect(
-        json.toLowerCase(),
-        anyOf(
-          contains('agentonly'),
-          contains('agent only'),
-          contains('caller'),
-        ),
-        reason: '§1.4: greet declares allowedCallers: agentOnly',
-      );
-      expect(
-        json.toLowerCase(),
-        anyOf(contains('requiresuseractivation'), contains('user activation')),
-        reason: '§1.4: openUrl declares requiresUserActivation: true',
-      );
-    });
+      test('the document instructions carry the function constraints', () {
+        expect(
+          json.toLowerCase(),
+          anyOf(
+            contains('agentonly'),
+            contains('agent only'),
+            contains('caller'),
+          ),
+          reason: '§1.4: greet declares allowedCallers: agentOnly',
+        );
+        expect(
+          json.toLowerCase(),
+          anyOf(
+            contains('requiresuseractivation'),
+            contains('user activation'),
+          ),
+          reason: '§1.4: openUrl declares requiresUserActivation: true',
+        );
+      });
 
-    test('the document instructions carry the composition constraints', () {
-      // Card declares allowedParents: ['Row'].
-      expect(json, contains('Row'));
-    });
+      test('the document instructions carry the composition constraints', () {
+        expect(json, contains('Row'));
+      });
 
-    test('the JSON instructions are the SAME text the generated Dart catalog '
-        'carries', () async {
-      // One source, two outputs: the exporter read this very file, and so does
-      // PropsGenerator below. §1 binds the two instruction texts to be equal.
-      final LibraryElement library = await resolveProjectLibrary(
-        project.path,
-        'lib/table_catalog.dart',
-      );
-      final CatalogModel model = PropsGenerator().resolveCatalog(
-        catalogClassNamed(library, 'TableCatalogDefinition'),
-      );
-      expect(
-        model.instructions,
-        json,
-        reason:
-            '§1: the assembled text is computed once — the Dart catalog and '
-            'the catalog JSON cannot disagree',
-      );
-    });
+      test('the JSON instructions are the SAME text the generated Dart catalog '
+          'carries', () async {
+        final LibraryElement library = await resolveProjectLibrary(
+          project.path,
+          'lib/table_catalog.dart',
+        );
+        final CatalogModel model = PropsGenerator().resolveCatalog(
+          catalogClassNamed(library, 'TableCatalogDefinition'),
+        );
+        expect(
+          model.instructions,
+          json,
+          reason:
+              '§1: the assembled text is computed once — the Dart catalog and '
+              'the catalog JSON cannot disagree',
+        );
+      });
 
-    test('the preamble survives as the preamble, not as the whole prompt', () {
-      // D19: `preamble:` is the optional human preamble. The generator
-      // assembles the full instructions and places the preamble at the head.
-      const String preamble = 'Emit Panel and Card components.';
-      expect(json, contains(preamble));
-      expect(
-        json.indexOf('@path'),
-        greaterThan(json.indexOf(preamble)),
-        reason: 'the preamble leads the assembled instructions',
+      test(
+        'the preamble survives as the preamble, not as the whole prompt',
+        () {
+          const String preamble = 'Emit Panel and Card components.';
+          expect(json, contains(preamble));
+          expect(
+            json.indexOf('@path'),
+            greaterThan(json.indexOf(preamble)),
+            reason: 'the preamble leads the assembled instructions',
+          );
+          expect(
+            json.length,
+            greaterThan(preamble.length + 100),
+            reason:
+                'and the document is no longer JUST that string: the contracts '
+                'are what the agent is told',
+          );
+        },
       );
-      expect(
-        json.length,
-        greaterThan(preamble.length + 100),
-        reason:
-            'and the document is no longer JUST that string: the contracts '
-            'are what the agent is told',
-      );
-    });
-  });
+    },
+  );
 }
 
-// -----------------------------------------------------------------------------
-// Metadata fixture sources
-// -----------------------------------------------------------------------------
-
-/// The Panel/Card/greet/openUrl declarations (from [kExportFixtureSource],
-/// minus its trailing `TableCatalogDefinition`) that the metadata fixtures
-/// below reuse.
-///
-/// Unlike [kExportFixtureSource]'s Card (a child-list component:
-/// `@A2uiGenProp.children()` and NO `allowedChildren:`), this
-/// Card is a LEAF (`allowedChildren: []`): the validator rejects a child-list
-/// property on a leaf, and these fixtures pin catalog METADATA, not child
-/// lists. So no children field, no mixin getter, no `ChildWidgetBuilder`
-/// parameter.
 const String _kMetadataDeclarations =
     '''
 $kExportSdkShells
@@ -1122,7 +990,7 @@ class CardComponent extends \$CardComponent {
   }) => throw UnimplementedError();
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string)
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string())
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
   static String call({
@@ -1132,7 +1000,7 @@ class GreetFunction extends \$GreetFunction {
   }) => throw UnimplementedError();
 }
 
-@A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_)
+@A2uiGenFunction('openUrl', returnType: A2uiFunctionReturn.void_())
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();
   static void call({
@@ -1143,12 +1011,6 @@ class OpenUrlFunction extends \$OpenUrlFunction {
 }
 ''';
 
-/// The annotation-metadata fixture: `@A2uiGenCatalog` carries the Step-2 optional
-/// `title` / `description` / `protocolVersion` fields (primary source).
-///
-/// This source DOES NOT COMPILE until Step 2 extends the annotation — the
-/// test fails (compile + behavior) until the implementation exists, which is
-/// the expected Step-1 state.
 String annotationMetadataCatalogSource() {
   return '''
 $_kMetadataDeclarations
@@ -1166,9 +1028,6 @@ class MetadataCatalogDefinition {}
 ''';
 }
 
-/// The literal-getter fixture: the annotation declares no metadata; the
-/// definition class carries literal `title`/`description`/`protocolVersion`
-/// getters the exporter reads through the AST/element model only.
 String literalGetterCatalogSource() {
   return '''
 $_kMetadataDeclarations
@@ -1189,8 +1048,6 @@ class LiteralMetadataCatalogDefinition {
 ''';
 }
 
-/// The non-literal-getter fixture: `title` is computed (not a literal), so the
-/// exporter must not guess it; the literal `description` still exports.
 String nonLiteralMetadataCatalogSource() {
   return '''
 $_kMetadataDeclarations
@@ -1212,18 +1069,9 @@ class NonLiteralMetadataCatalogDefinition {
 ''';
 }
 
-// -----------------------------------------------------------------------------
-// Helpers
-// -----------------------------------------------------------------------------
-
-/// The first export entry (the single-catalog fixtures).
 CatalogJsonExportEntry entry0(CatalogJsonExportResult result) =>
     result.exports.first;
 
-/// A canonical, order-normalized copy of a decoded JSON value: object keys
-/// sorted, `required` lists sorted, everything else kept as-is. Two documents
-/// that differ only in key order or `required` order compare equal
-/// (`Catalog.toJson` documents this round-trip guarantee).
 Object? canonical(Object? value) {
   if (value is Map) {
     final Map<String, Object?> map = value.cast<String, Object?>();

@@ -122,7 +122,7 @@ class $StartTimerFunction extends FunctionImplementation {
       'required': <Object?>['name'],
       'unevaluatedProperties': false,
     },
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Starts a named timer. Each second it writes the remaining seconds to the data path "/timers/<name>" and their mm:ss clock to "/timers/<name>-clock", so bind a Text prop to those paths to show the countdown. Give "seconds" to count down from them and stop at zero; omit it for a stopwatch that counts up until stopTimer. Starting a running timer resets it. This function has no return value.',
   );
 
@@ -227,7 +227,7 @@ class $StopTimerFunction extends FunctionImplementation {
       'required': <Object?>['name'],
       'unevaluatedProperties': false,
     },
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Stops the named timer started by startTimer. The last value stays at "/timers/<name>". This function has no return value.',
   );
 
@@ -324,7 +324,7 @@ class $FormatTimeFunction extends FunctionImplementation {
       'required': <Object?>['seconds'],
       'unevaluatedProperties': false,
     },
-    returnType: A2uiReturnType.string,
+    returnType: A2uiFunctionReturn.string(),
     description: 'Formats a whole number of seconds as an mm:ss clock, e.g. 65 gives "01:05". Pass the seconds a timer ticks into "/timers/<name>" to show a clock. This function returns a string.',
   );
 

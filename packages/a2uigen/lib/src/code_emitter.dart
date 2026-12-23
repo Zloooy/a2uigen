@@ -713,6 +713,34 @@ class CodeEmitter {
     return '$enumName.$member';
   }
 
+  static String _emitFunctionReturnLiteral(FunctionModel model) {
+    final String variant = model.declaredReturnVariant ?? model.returnType.name;
+    switch (variant) {
+      case 'string':
+        return 'A2uiFunctionReturn.string()';
+      case 'number':
+        return 'A2uiFunctionReturn.number()';
+      case 'boolean':
+        return 'A2uiFunctionReturn.boolean()';
+      case 'array':
+        return 'A2uiFunctionReturn.array()';
+      case 'any':
+        return 'A2uiFunctionReturn.any()';
+      case 'void_':
+        return 'A2uiFunctionReturn.void_()';
+      case 'validationResult':
+        return 'A2uiFunctionReturn.validationResult()';
+      case 'object':
+        final CodecRef? codec = model.returnCodec;
+        if (codec != null) {
+          return 'A2uiFunctionReturn.object(codec: ${codec.runtimeExpression})';
+        }
+        return 'A2uiFunctionReturn.object()';
+      default:
+        return 'A2uiFunctionReturn.any()';
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // FunctionApi
   // ---------------------------------------------------------------------------
@@ -884,7 +912,7 @@ class CodeEmitter {
       "    '${_escape(model.functionName)}',",
       '    ${_dartLiteral(SchemaAssembler().emitArgs(model, traits: model.traits), inline: true)},',
       if (model.returnTypeDeclared)
-        '    returnType: ${_sdkEnumLiteral('A2uiReturnType', model.returnType.name)},',
+        '    returnType: ${_emitFunctionReturnLiteral(model)},',
       if (model.description case final String description)
         "    description: '${_escape(description)}',",
       if (model.allowedCallers case final AllowedCallers allowedCallers)
@@ -918,17 +946,29 @@ class CodeEmitter {
   }
 
   List<String> _emitDirectFunctionExecuteBody(FunctionModel model) {
+    final CodecRef? returnCodec = model.resolvedReturnCodec;
+    final bool nullableReturn =
+        model.bodyReturnType.endsWith('?') ||
+        model.bodyReturnType == 'dynamic' ||
+        model.bodyReturnType == 'Object?' ||
+        model.bodyReturnType == 'Null';
     if (!model.directParams) {
+      final String callExpr =
+          '${model.functionClassName}.${model.bodyName}('
+          '${_argsDecoderName(model)}(args, context), context)';
       if (model.bodyReturnsVoid) {
-        return <String>[
-          '    ${model.functionClassName}.${model.bodyName}('
-              '${_argsDecoderName(model)}(args, context), context);',
-          '    return null;',
-        ];
+        return <String>['    $callExpr;', '    return null;'];
+      }
+      if (returnCodec == null) {
+        return <String>['    return $callExpr;'];
       }
       return <String>[
-        '    return ${model.functionClassName}.${model.bodyName}('
-            '${_argsDecoderName(model)}(args, context), context);',
+        '    final __result = $callExpr;',
+        if (nullableReturn) '    if (__result == null) return null;',
+        '    return ${returnCodec.runtimeExpression}.encode(',
+        '      __result as ${returnCodec.typeArgument},',
+        "      A2uiFunctionCodecContext(key: 'return', args: args.cast<String, Object?>(), dataContext: context),",
+        '    );',
       ];
     }
 
@@ -957,9 +997,12 @@ class CodeEmitter {
       }
     }
 
-    final String call =
-        '    ${model.bodyReturnsVoid ? '' : 'return '}${model.functionClassName}.${model.bodyName}(';
-    out.add(call);
+    final String callPrefix = (!model.bodyReturnsVoid && returnCodec != null)
+        ? '    final __result = ${model.functionClassName}.${model.bodyName}('
+        : (model.bodyReturnsVoid
+              ? '    ${model.functionClassName}.${model.bodyName}('
+              : '    return ${model.functionClassName}.${model.bodyName}(');
+    out.add(callPrefix);
     for (final PropFieldEntry field in model.fields) {
       final String valueExpr = _argsFieldValueExpr(
         field,
@@ -983,7 +1026,17 @@ class CodeEmitter {
       }
     }
     out.add('    );');
-    if (model.bodyReturnsVoid) out.add('    return null;');
+    if (model.bodyReturnsVoid) {
+      out.add('    return null;');
+    } else if (returnCodec != null) {
+      if (nullableReturn) out.add('    if (__result == null) return null;');
+      out.add('    return ${returnCodec.runtimeExpression}.encode(');
+      out.add('      __result as ${returnCodec.typeArgument},');
+      out.add(
+        "      A2uiFunctionCodecContext(key: 'return', args: raw, dataContext: context),",
+      );
+      out.add('    );');
+    }
     return out;
   }
 

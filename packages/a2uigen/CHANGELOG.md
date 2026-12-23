@@ -2,6 +2,35 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.6.0
+
+### Added
+- Support for sealed `A2uiFunctionReturn` in function annotation reading, model,
+  validation, and code emission.
+- `FunctionModel` now carries `returnCodec`, `resolvedReturnCodec`, and
+  `declaredReturnVariant` while keeping wire `A2uiReturnType` for
+  `FunctionApi`/protocol emission.
+- Generated function `execute` encodes typed object returns via the resolved
+  return codec (`A2uiFunctionCodecContext(key: 'return', args: ..., dataContext: ...)`).
+- Validation for `@call` return-type compatibility with prop kinds.
+
+### Changed
+- **Breaking:** function `returnType` API follows sealed `A2uiFunctionReturn`
+  (`A2uiGenFunction` / `FunctionSpec`); generated `FunctionSpec` literals emit
+  sealed return types.
+- Strict return validation: `object()` without codec accepts only JSON-native
+  `Map<String, ...>` returns; `object(codec: ...)` requires codec/return type
+  match; inferred non-map interface object returns require an explicit codec,
+  JSON map, or `any()`. Bare `Object`/`dynamic` remain permissive for inferred
+  returns (backward compatibility).
+
+### Migration
+- Update function annotations to `A2uiFunctionReturn.*()` (e.g.
+  `A2uiReturnType.void_` -> `A2uiFunctionReturn.void_()`).
+- For typed DTO return values, declare
+  `returnType: A2uiFunctionReturn.object(codec: MyCodec())` (or register a
+  matching function-level codec).
+
 ## 0.5.0
 ### Changed
 - Allowed to pass classes without A2uiGenProps annotation to a codecs.

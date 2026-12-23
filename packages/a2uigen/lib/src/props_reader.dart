@@ -20,6 +20,10 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:source_gen/source_gen.dart';
 
 import 'annotation_checkers.dart';
+
+import 'package:a2uigen_annotation/annotations.dart'
+    show FunctionSpec, A2uiFunctionReturn;
+
 import 'annotation_reader.dart';
 import 'codec_registry.dart';
 import 'const_eval.dart';
@@ -101,6 +105,8 @@ class PropsReader {
         ),
       );
     }
+
+    _validateCallReturnCompatibility(componentClass, fields);
 
     final List<String>? allowedChildren = component.allowedChildren;
     final bool allowAnyChild = component.allowAnyChild;
@@ -200,9 +206,11 @@ class PropsReader {
 
     final bool bodyReturnsVoid = body.type.returnType is VoidType;
     final String bodyReturnType = body.type.returnType.getDisplayString();
-    final A2uiReturnType? declared = function.returnType;
-    final A2uiReturnType returnType =
-        declared ?? _validator.inferReturnType(body.type.returnType);
+    final ReturnAnnotation? declaredReturn = function.returnType;
+    final A2uiReturnType inferredWire = _validator.inferReturnType(
+      body.type.returnType,
+    );
+    final A2uiReturnType returnType = declaredReturn?.wireType ?? inferredWire;
 
     final List<PropFieldEntry> fields = <PropFieldEntry>[];
     for (final FormalParameterElement parameter in split.propParams) {
@@ -216,13 +224,7 @@ class PropsReader {
       );
     }
 
-    // Validate return type (keeps existing check behavior).
-    _validator.validateFunctionReturn(
-      body,
-      className,
-      body.type.returnType,
-      declared,
-    );
+    _validateCallReturnCompatibility(functionClass, fields);
 
     final List<CodecRef> codecs = _annotations.readCodecsList(
       functionClass,
@@ -239,6 +241,32 @@ class PropsReader {
       functionClass,
       annotationName: 'A2uiGenFunction',
       fieldName: 'traits',
+    );
+
+    CodecRef? resolvedReturnCodec = declaredReturn?.codec;
+    if (resolvedReturnCodec == null && (declaredReturn?.isObject ?? false)) {
+      // Optional fallback: function-level codec matching the return type key.
+      final String returnTypeKey = _returnTypeKey(body.type.returnType);
+      if (returnTypeKey != 'dynamic' && returnTypeKey != 'void') {
+        final List<CodecRef> matches = codecs
+            .where(
+              (CodecRef c) =>
+                  c.typeArgument.replaceAll('?', '') == returnTypeKey,
+            )
+            .toList();
+        if (matches.length == 1) {
+          resolvedReturnCodec = matches.single;
+        }
+      }
+    }
+
+    // Validate return type (keeps existing check behavior).
+    _validator.validateFunctionReturn(
+      body,
+      className,
+      body.type.returnType,
+      declaredReturn,
+      resolvedReturnCodec: resolvedReturnCodec,
     );
 
     return FunctionModel(
@@ -260,6 +288,9 @@ class PropsReader {
       codecs: codecs,
       serviceParams: split.services,
       directParams: true,
+      returnCodec: declaredReturn?.codec,
+      resolvedReturnCodec: resolvedReturnCodec,
+      declaredReturnVariant: declaredReturn?.variantName,
     );
   }
 
@@ -313,6 +344,8 @@ class PropsReader {
         ),
       );
     }
+
+    _validateCallReturnCompatibility(propsClass, fields);
 
     final List<String>? allowedChildren = component?.allowedChildren;
     final bool allowAnyChild = component?.allowAnyChild ?? false;
@@ -580,6 +613,76 @@ class PropsReader {
       }
     }
     return null;
+  }
+
+  void _validateCallReturnCompatibility(
+    InterfaceElement owner,
+    List<PropFieldEntry> fields,
+  ) {
+    for (final PropFieldEntry field in fields) {
+      final List<FunctionSpec>? calls = field.calls;
+      if (calls == null) continue;
+      for (final FunctionSpec spec in calls) {
+        final A2uiFunctionReturn? rt = spec.returnType;
+        if (rt == null) continue; // backward compat
+        final A2uiReturnType wire = rt.wireType;
+        final bool ok = switch (field.kind) {
+          PropFieldKind.string || PropFieldKind.enumerated =>
+            wire == A2uiReturnType.string || wire == A2uiReturnType.any,
+          PropFieldKind.number =>
+            wire == A2uiReturnType.number || wire == A2uiReturnType.any,
+          PropFieldKind.boolean =>
+            wire == A2uiReturnType.boolean || wire == A2uiReturnType.any,
+          PropFieldKind.stringList ||
+          PropFieldKind.booleanList ||
+          PropFieldKind.numberList ||
+          PropFieldKind.arrayOfNestedProps =>
+            wire == A2uiReturnType.array || wire == A2uiReturnType.any,
+          PropFieldKind.nestedProps =>
+            wire == A2uiReturnType.object || wire == A2uiReturnType.any,
+          PropFieldKind.writable =>
+            wire == A2uiReturnType.string ||
+                wire == A2uiReturnType.number ||
+                wire == A2uiReturnType.boolean ||
+                wire == A2uiReturnType.any,
+          PropFieldKind.any || PropFieldKind.dynamicValue => true,
+          PropFieldKind.child ||
+          PropFieldKind.childList ||
+          PropFieldKind.action => false,
+        };
+        if (ok) continue;
+        throw InvalidGenerationSourceError(
+          'Field "${field.name}" of "${owner.name}" declares @call to function '
+          '"${spec.name}" returning "${wire.name}", which is not compatible with '
+          'a ${field.kind.name} property.',
+          element: owner,
+        );
+      }
+    }
+  }
+
+  String _returnTypeKey(DartType type) {
+    if (type is VoidType) return 'void';
+    String display = type.getDisplayString();
+    // Normalize nullable to non-nullable key (as field keys do).
+    if (display.endsWith('?')) {
+      display = display.substring(0, display.length - 1);
+    }
+    // Normalize common aliases.
+    display = display.replaceAll(' ', '');
+    if (type is InterfaceType) {
+      final String name = type.element.name ?? display;
+      if (type.typeArguments.isEmpty) return name;
+      final String args = type.typeArguments
+          .map((DartType a) {
+            String d = a.getDisplayString();
+            if (d.endsWith('?')) d = d.substring(0, d.length - 1);
+            return d.replaceAll(' ', '');
+          })
+          .join(', ');
+      return '$name<$args>';
+    }
+    return display;
   }
 
   Map<String, Object?>? _readTraits(

@@ -1,21 +1,9 @@
-/// End-to-end tests for the NEW-MODE pipeline — `PropsGenerator.generateLibrary`
-/// and the `A2uiGenPropsGenerator` new-mode gate — driven over resolved synthetic
-/// libraries. Migrated from the former `generator_test.dart` new-mode groups.
-///
-/// Like the deleted file, this resolves host libraries with
-/// [AnalysisContextCollection] over the physical file system; the stand-in
-/// annotations and `a2ui_core` shells come from `synthetic_library.dart` and the
-/// host declares the SDK shells it mentions. No `BuildStep` is involved:
-/// `PropsGenerator.generateLibrary` is driven directly with the resolved element,
-/// and the gate tests pass a `_NoStep` to `A2uiGenPropsGenerator.generate`.
 library;
 
 import 'dart:io' as io;
 
 import 'package:a2uigen/src/props_generator.dart';
-// `LibraryReader` for the [A2uiGenPropsGenerator] gate tests (the gate
-// counts annotated *classes*); `InvalidGenerationSourceError` comes from the
-// barrel's `source_gen` re-export.
+
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
 import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/element/element.dart';
@@ -28,19 +16,6 @@ import 'package:source_gen/source_gen.dart'
 
 import 'synthetic_library.dart';
 
-// -----------------------------------------------------------------------------
-// Generator-wiring fixtures: components + functions + catalog in one
-// library, and a function-only library.
-//
-// The annotation and SDK stand-ins come from local Step 2 constants defined
-// below — the same shapes `code_emitter_test.dart` declares. The component-side
-// annotation set matches `code_emitter_test.dart`'s `_kAnnotations` (the
-// reader/generator match annotations by *declared class name*).
-// -----------------------------------------------------------------------------
-
-/// The `a2ui_core` enums the function fixtures spell on the annotation. They
-/// live in the HOST, not in the canonical annotation file, so these
-/// declarations are the only ones in scope.
 const String _kCoreEnums = '''
 /// The `a2ui_core` return-type enum stand-in (`catalog.dart:78`) with the
 /// published member order — the reader maps the annotation value by name.
@@ -68,18 +43,6 @@ enum AllowedCallers {
 }
 ''';
 
-/// The canonical `package:a2uigen_annotation/src/annotations.dart` stand-in in
-/// the **Step 2 carrier shape** every fixture below spells:
-///
-/// * one `@A2uiGenProp` per property; its ROLE rides a nested const carrier
-///   (`action:` / `call:` / `writable:` / `child:` / `children:`), never a second
-///   marker — the four role markers are gone from the recognized set;
-/// * `@A2uiGenProps(anyOf: ...)` — the class-level branch list sits on the props
-///   marker, not on a field `@A2uiGenProp`;
-/// * the flat `oneOf` / `anyOf` / `bindable` / `calls` / `contract` keys stay
-///   *declared* on `A2uiGenProp` only so the reader's migration rejections are
-///   reachable (a key the host cannot spell is an analyzer error the reader
-///   never sees). Nothing in the fixtures below uses them.
 const String _kStep2Annotations =
     '''
 $a2uiActionContractStandIn
@@ -267,8 +230,6 @@ class FunctionSpec {
 }
 ''';
 
-/// The barrel for [_kStep2Annotations]: the surviving annotations, the five
-/// carriers, both contracts, the spec carriers and the refs.
 const String _kStep2Barrel = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
@@ -290,8 +251,6 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-/// The `Table` header alignment vocabulary — a hand-written enum class
-/// recognized structurally.
 const String _kTextAlignEnum = '''
 enum TextAlign {
   left('left'),
@@ -312,9 +271,6 @@ enum TextAlign {
 }
 ''';
 
-/// The generated `$`-base shells the unified annotated implementation classes
-/// `extend` (the reader validates the declared superclass name against
-/// the `$<Pascal>Component` / `$<Pascal>Function` convention).
 const String _kBaseShells = '''
 abstract class \$TableComponent extends ComponentImplementation {}
 abstract class \$CardComponent extends ComponentImplementation {}
@@ -322,14 +278,10 @@ abstract class \$FormatPriceFunction extends FunctionImplementation {}
 abstract class \$GreetFunction extends FunctionImplementation {}
 ''';
 
-/// The SDK shells the generator fixtures' `build`/`call` signatures mention
-/// (empty shells: the reader matches names, not members). The
-/// `ComponentImplementation`/`FunctionImplementation` bases ride in
-/// [a2uiBaseStandIns] under the trusted `package:a2ui_core` URI (the host
-/// imports it); the host declares the remaining shells itself.
 const String _kSdkShells =
     '''
 import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 class BuildContext {}
 
@@ -351,8 +303,6 @@ class ValidationResult {
 $a2uiBaseStandIns
 ''';
 
-/// Resolves a generator-wiring host library beside the Step 2 canonical-URI
-/// annotation stand-ins ([_kStep2Annotations]) and the trusted core file.
 Future<LibraryElement> resolveGeneratorHost(String hostSource) {
   return resolveSyntheticLibraryWith(
     <SyntheticFile>[
@@ -380,14 +330,6 @@ Future<LibraryElement> resolveGeneratorHost(String hostSource) {
   );
 }
 
-/// The full-library fixture: a leaf `Table` component (with an enum field, so the
-/// component chunk carries the generated `textAlignCodec` constant — S2.4), the
-/// `formatPrice` function, and a catalog registering BOTH — the shape the
-/// Stage-3 wiring must emit into ONE part file. Each `@A2uiGenComponent` /
-/// `@A2uiGenFunction` sits on a class that `extend`s the generated `$`-base and
-/// carries the static `build` / `call` method with NAMED parameters (services
-/// injected by declared type), and the catalog lists those classes
-/// (`components: [TableComponent.spec]`, `functions: [FormatPriceFunction.spec]`).
 const String _kMixedSource =
     '''
 $_kCoreEnums
@@ -429,7 +371,7 @@ class FormatPriceArgs {
   final String? currency;
 }
 
-@A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string,
+@A2uiGenFunction('formatPrice', returnType: A2uiFunctionReturn.string(),
     description: 'Formats an amount as currency.')
 class FormatPriceFunction extends \$FormatPriceFunction {
   const FormatPriceFunction();
@@ -450,11 +392,6 @@ class FormatPriceFunction extends \$FormatPriceFunction {
 class TableCatalogDefinition {}
 ''';
 
-/// The function-only fixture: NO props/args carrier class, NO
-/// `@A2uiGenComponent`-annotated class, NO `@A2uiGenCatalog` — only an
-/// `@A2uiGenFunction`-annotated implementation class. Proves the
-/// `hasNewMode` gate counts `@A2uiGenFunction` and that
-/// [PropsGenerator.generateLibrary] emits the function chunk on its own.
 const String _kFunctionOnlySource =
     '''
 $_kCoreEnums
@@ -470,7 +407,7 @@ class GreetArgs {
   final String? name;
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string,
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string(),
     description: 'Greets someone.')
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
@@ -482,13 +419,6 @@ class GreetFunction extends \$GreetFunction {
 }
 ''';
 
-/// Resolves [source] as a standalone library and returns its **error- and
-/// warning-level** diagnostics — the compile-time boundary check for the
-/// marker-typed catalog: a wrong-kind catalog entry must show up as an analyzer
-/// diagnostic, not merely fail at generation time.
-///
-/// analyzer 14.x: `ErrorsResult.errors` is `List<Diagnostic>`, each carrying a
-/// `diagnosticCode` and a formatted `message`.
 Future<List<Diagnostic>> _diagnosticsFor(String source) async {
   final io.Directory temp = io.Directory.systemTemp.createTempSync(
     'a2uigen_diag_',
@@ -515,9 +445,6 @@ Future<List<Diagnostic>> _diagnosticsFor(String source) async {
       .toList();
 }
 
-/// Whether [diagnostics] contains an error- or warning-severity diagnostic naming
-/// [marker]: the wrong-kind catalog entry rejected at compile time by the marker
-/// typing.
 bool _hasStaticTypeErrorNaming(List<Diagnostic> diagnostics, String marker) {
   return diagnostics.any(
     (Diagnostic d) =>
@@ -526,14 +453,7 @@ bool _hasStaticTypeErrorNaming(List<Diagnostic> diagnostics, String marker) {
   );
 }
 
-/// The Dart SDK root the analyzer reads comes from the shared harness
-/// (`dartSdkPath`, via `synthetic_library.dart`); no SDK locator lives here.
 void main() {
-  // ---------------------------------------------------------------------------
-  // Generator wiring: functions indexed, paired, emitted, and
-  // registered beside components in one part file.
-  // ---------------------------------------------------------------------------
-
   group('PropsGenerator.generateLibrary: components + functions + catalog', () {
     late final String generated;
 
@@ -543,9 +463,6 @@ void main() {
     });
 
     test('emits the component chunks in the same part file', () {
-      // The Table component half is unchanged: generated api, decoder with the
-      // S2.4 enum codec, and the `$`-base whose builder forwards to
-      // `TableComponent.build`.
       expect(generated, contains('final ComponentApi tableComponentApi ='));
       expect(
         generated,
@@ -589,14 +506,12 @@ void main() {
     });
 
     test('emits the function chunks in the same part file', () {
-      // The generated FunctionApi literal, the raw-map args decoder, and the
-      // generated `$`-base whose execute forwards to `FormatPriceFunction.call`.
       expect(
         generated,
         contains('final FunctionApi formatPriceFunctionApi = FunctionApi('),
       );
       expect(generated, contains("name: 'formatPrice',"));
-      expect(generated, contains('returnType: A2uiReturnType.string,'));
+      expect(generated, contains('returnType: A2uiFunctionReturn.string(),'));
       expect(
         generated,
         contains('return FormatPriceFunction.call('),
@@ -613,7 +528,6 @@ void main() {
     });
 
     test('functions emit after the component chunks', () {
-      // Function chunks come after component chunks.
       final int component = generated.indexOf(
         r'class $TableComponent extends ComponentImplementation',
       );
@@ -625,10 +539,6 @@ void main() {
     });
 
     test('the catalog registers both the component and the function', () {
-      // emitCatalog with functions: the a2ui<Base>Components and
-      // a2ui<Base>Functions registries (the impl classes instantiated, final —
-      // DECIDED: Schema.fromMap is a non-const extension-type constructor) plus
-      // the functions: argument into CatalogImplementation.
       expect(
         generated,
         contains(
@@ -709,55 +619,41 @@ void main() {
   });
 
   group('hasNewMode gate counts @A2uiGenFunction', () {
-    test('a function-only library is new-mode and emits the function chunk', () async {
-      // No props/args carrier class, no @A2uiGenComponent-annotated class, no
-      // @A2uiGenCatalog — only an @A2uiGenFunction-annotated implementation
-      // class. The gate must treat it as new-mode and generateLibrary must emit
-      // the function chunk.
-      final LibraryElement library = await resolveGeneratorHost(
-        _kFunctionOnlySource,
-      );
-      final String generated = PropsGenerator().generateLibrary(library);
-      expect(
-        generated,
-        contains('final FunctionApi greetFunctionApi = FunctionApi('),
-      );
-      expect(generated, contains("name: 'greet',"));
-      expect(generated, contains('returnType: A2uiReturnType.string,'));
-      expect(
-        generated,
-        contains('return GreetFunction.call('),
-        reason: 'the execute forward calls the function with named args',
-      );
-      expect(
-        generated,
-        contains(r'class $GreetFunction extends FunctionImplementation'),
-        reason:
-            r'the `$`-base declares the static const FunctionSpec '
-            'spec carrier the catalog lists — pin the full header, not just '
-            'the extends',
-      );
-      // No components and no catalog in the library: no component or catalog chunk
-      // is invented.
-      expect(generated, isNot(contains('final ComponentApi ')));
-      expect(generated, isNot(contains('ComponentImplementation')));
-      expect(generated, isNot(contains('CatalogImplementation')));
-    });
+    test(
+      'a function-only library is new-mode and emits the function chunk',
+      () async {
+        final LibraryElement library = await resolveGeneratorHost(
+          _kFunctionOnlySource,
+        );
+        final String generated = PropsGenerator().generateLibrary(library);
+        expect(
+          generated,
+          contains('final FunctionApi greetFunctionApi = FunctionApi('),
+        );
+        expect(generated, contains("name: 'greet',"));
+        expect(generated, contains('returnType: A2uiFunctionReturn.string(),'));
+        expect(
+          generated,
+          contains('return GreetFunction.call('),
+          reason: 'the execute forward calls the function with named args',
+        );
+        expect(
+          generated,
+          contains(r'class $GreetFunction extends FunctionImplementation'),
+          reason:
+              r'the `$`-base declares the static const FunctionSpec '
+              'spec carrier the catalog lists — pin the full header, not just '
+              'the extends',
+        );
+
+        expect(generated, isNot(contains('final ComponentApi ')));
+        expect(generated, isNot(contains('ComponentImplementation')));
+        expect(generated, isNot(contains('CatalogImplementation')));
+      },
+    );
   });
 
   group('catalog function errors', () {
-    // The marker boundary, pinned three ways over one fixture family: a
-    // right-kind catalog compiles clean, and swapping an entry into the wrong
-    // slot is an error-severity diagnostic that names the slot's marker.
-    //
-    // The entries are the DECIDED `<Class>.spec` form: each impl class declares
-    // a `static const` field of the matching marker type (the generated `$`-base
-    // declares it and the impl class inherits it; a synthetic fixture has no
-    // generated part file to inherit from, so it declares the field directly).
-
-    /// Step 2 annotation stand-ins for the diagnostics-only fixtures. These
-    /// declare the markers needed by the catalog-typing tests without pulling in
-    /// the full generator host layout.
     const String kMarkerCatalogPrelude =
         '''
 $a2uiBaseStandIns
@@ -813,9 +709,6 @@ class ValidationResult {
 
     test('a stray component class in functions: is a compile-time boundary '
         '(marker typing)', () async {
-      // The catalog annotation is restricted by type — functions: is
-      // List<FunctionSpec>, so putting a component class's `static const
-      // ComponentSpec spec` there is a COMPILE error, not a runtime build failure.
       const String source =
           '''
 $kMarkerCatalogPrelude
@@ -837,9 +730,7 @@ class TableComponent extends ComponentImplementation {
 class WrongKindCatalogDefinition {}
 ''';
       final LibraryElement library = await resolveSyntheticLibrary(source);
-      // The marker classes exist and the catalog's functions field is typed
-      // with the function marker (not List<Object>, which would accept
-      // anything).
+
       expect(
         library.getClass('ComponentSpec'),
         isNotNull,
@@ -864,9 +755,7 @@ class WrongKindCatalogDefinition {}
             'A2uiGenCatalog.functions must be typed List<FunctionSpec> — '
             'the marker typing makes a stray component a compile error',
       );
-      // The marker is a const DATA CARRIER, not an empty marker: it carries a const
-      // `Map<String, Object?>` schema plus the contract name, which is what makes
-      // `<Class>.spec` a legal const annotation argument.
+
       final FieldElement schemaMapField = library
           .getClass('ComponentSpec')!
           .getField('schemaMap')!;
@@ -883,7 +772,7 @@ class WrongKindCatalogDefinition {}
         isNotNull,
         reason: 'the carrier carries the contract name beside the schema map',
       );
-      // And the analyzer rejects the wrong-kind entry at compile time.
+
       expect(
         _hasStaticTypeErrorNaming(
           await _diagnosticsFor(source),
@@ -899,9 +788,6 @@ class WrongKindCatalogDefinition {}
 
     test('a stray function class in components: is a compile-time boundary '
         '(marker typing)', () async {
-      // The mirror of the wrong-kind case: components: is List<ComponentSpec>, so
-      // an impl class whose static field is a FunctionSpec is rejected at compile
-      // time.
       const String source =
           '''
 $kMarkerCatalogPrelude
@@ -920,7 +806,7 @@ class AlertFunction extends FunctionImplementation {
 )
 class WrongKindCatalogDefinition {}
 ''';
-      // The diagnostic names the slot's marker (`ComponentSpec`).
+
       expect(
         _hasStaticTypeErrorNaming(
           await _diagnosticsFor(source),
@@ -934,8 +820,6 @@ class WrongKindCatalogDefinition {}
     });
 
     test('a correctly marker-typed catalog compiles clean', () async {
-      // The positive control for the two tests above: with each entry under the
-      // matching marker the same source reports no error diagnostics.
       const String source =
           '''
 $kMarkerCatalogPrelude
@@ -954,7 +838,7 @@ class AlertFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
     'alert',
     <String, Object?>{'type': 'object'},
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     requiresUserActivation: true,
   );
 }
@@ -975,9 +859,6 @@ class RightKindCatalogDefinition {}
 
     test('@A2uiGenCatalog(functions: [Unknown.spec]) fails the build naming '
         'the class', () async {
-      // Mirror of the unknown-component failure: an unknown functions: entry —
-      // a class neither declared nor imported, so no `spec` field to read —
-      // fails the build and names it.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1023,14 +904,11 @@ class BrokenCatalogDefinition {}
     });
 
     test('an @A2uiGenFunction with an unsupported param type fails naming the body', () async {
-      // A param whose declared type is not a supported scalar/enum/nested-props
-      // type (Set<String> is not recognized): the classifier rejects it and
-      // the error names the function and the offending field.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
 abstract class \$OrphanFunction extends FunctionImplementation {}
-@A2uiGenFunction('orphan', returnType: A2uiReturnType.string)
+@A2uiGenFunction('orphan', returnType: A2uiFunctionReturn.string())
 class OrphanFunction extends \$OrphanFunction {
   const OrphanFunction();
 
@@ -1051,18 +929,8 @@ class OrphanFunction extends \$OrphanFunction {
     });
   });
 
-  // ===========================================================================
-  // A library with TWO props classes and a NESTED class generates
-  // without name collisions.
-  // ===========================================================================
-
   group('two props classes and a nested class generate without '
       'name collisions', () {
-    // The generated identifiers per component are the concrete `_<Props>`,
-    // `<camel>ComponentApi`, `<camel>PropsFrom`, and `<camel>Component`; the
-    // nested class adds its own concrete/`From` sub-decoders. Every name derives
-    // from a distinct class name, so one library with TableProps(+ TableTab
-    // nested) and CardProps declares each once.
     const String kTwoPropsSource =
         '''
 $_kCoreEnums
@@ -1195,9 +1063,6 @@ class TwoCatalogDefinition {}
 
     test('the nested class contributes its sub-decoder without colliding with '
         'the second component', () {
-      // The nested TableTab's decode logic is inline in the builder; verify
-      // the tabs field decodes through the nested codec and doesn't collide
-      // with CardComponent's fields.
       expect(generated, contains("raw['tabs']"));
       expect(generated, isNot(contains('cardTab')));
     });
@@ -1230,27 +1095,7 @@ class TwoCatalogDefinition {}
     });
   });
 
-  // ===========================================================================
-  // Step 4 — the catalog annotation lists the impl class's `static const` spec
-  // FIELD (`<Class>.spec`). `components:`/`functions:` are typed
-  // `List<ComponentSpec>` / `List<FunctionSpec>`, and DECIDED: `Schema.fromMap`
-  // is non-const, so the impl-class constructor is non-const and no instance can
-  // appear in the `const @A2uiGenCatalog(...)` annotation. The generated `$`-base
-  // therefore declares `static const ComponentSpec spec = ...` (the function base
-  // a `static const FunctionSpec spec = ...`), the impl class inherits it, and the
-  // catalog lists `components: [TableComponent.spec, ...]` /
-  // `functions: [FormatPriceFunction.spec]`. `_readCatalogAst` must accept a
-  // `PrefixedIdentifier` / `PropertyAccess` entry whose property is `spec` and
-  // recover the TARGET of the selector, resolving it to the `PropsModel` /
-  // `FunctionModel` the generator indexed for that class.
-  // ===========================================================================
-
   group('Step 4: catalog entries resolve to the indexed impl-class models', () {
-    // A catalog whose `components:`/`functions:` list the impl classes' `static
-    // const` spec fields. The generator indexes those classes during emission and
-    // `_readCatalog` resolves each `<Class>.spec` entry to its `PropsModel` /
-    // `FunctionModel`, so the emitted registries instantiate exactly the classes
-    // the annotation names, in annotation order.
     const String kEntryResolutionSource =
         '''
 $_kCoreEnums
@@ -1306,7 +1151,7 @@ class FormatPriceArgs {
   final num value;
 }
 
-@A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string)
+@A2uiGenFunction('formatPrice', returnType: A2uiFunctionReturn.string())
 class FormatPriceFunction extends \$FormatPriceFunction {
   const FormatPriceFunction();
 
@@ -1325,7 +1170,7 @@ class GreetArgs {
   final String? name;
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string)
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string())
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
 
@@ -1355,10 +1200,6 @@ class EntryCatalogDefinition {}
 
     test('a components: `<Class>.spec` entry resolves to its model and emits '
         'that component chunk', () {
-      // Each entry is a `<Class>.spec` property access; the generator recovers
-      // `<Class>` from the selector target and resolves it to the PropsModel it
-      // indexed, so the component chunk (api + decoder + `$`-base) for BOTH
-      // entries exists.
       expect(generated, contains('final ComponentApi tableComponentApi ='));
       expect(generated, contains('final ComponentApi panelComponentApi ='));
       expect(
@@ -1431,63 +1272,47 @@ class EntryCatalogDefinition {}
       final String registry = generated.substring(start, end);
       expect(registry, contains('PanelComponent()'));
       expect(registry, contains('TableComponent()'));
-      // Annotation order (`components: [PanelComponent.spec,
-      // TableComponent.spec]`) is preserved, not the library's declaration
-      // order.
+
       expect(
         registry.indexOf('PanelComponent()'),
         lessThan(registry.indexOf('TableComponent()')),
       );
     });
 
-    test('the functions registry instantiates the class the annotation names', () {
-      final int start = generated.indexOf('a2uiEntryCatalogFunctions');
-      expect(start, greaterThanOrEqualTo(0));
-      expect(
-        generated.substring(
-          generated.lastIndexOf('final', start),
-          start + 'a2uiEntryCatalogFunctions'.length,
-        ),
-        contains('final List<FunctionImplementation>'),
-        reason:
-            'DECIDED: the functions registry is final (Schema.fromMap is '
-            'a non-const extension-type constructor)',
-      );
-      expect(
-        generated.substring(
-          generated.lastIndexOf('final', start),
-          start + 'a2uiEntryCatalogFunctions'.length,
-        ),
-        isNot(contains('const List<FunctionImplementation>')),
-        reason: 'the functions registry must not be const',
-      );
-      final int end = generated.indexOf(']', start);
-      final String registry = generated.substring(start, end);
-      expect(registry, contains('FormatPriceFunction()'));
-      // The catalog names one function; the library declares another. An entry
-      // resolving to the wrong model would leak it into the registry.
-      expect(registry, isNot(contains('GreetFunction()')));
-    });
-  });
+    test(
+      'the functions registry instantiates the class the annotation names',
+      () {
+        final int start = generated.indexOf('a2uiEntryCatalogFunctions');
+        expect(start, greaterThanOrEqualTo(0));
+        expect(
+          generated.substring(
+            generated.lastIndexOf('final', start),
+            start + 'a2uiEntryCatalogFunctions'.length,
+          ),
+          contains('final List<FunctionImplementation>'),
+          reason:
+              'DECIDED: the functions registry is final (Schema.fromMap is '
+              'a non-const extension-type constructor)',
+        );
+        expect(
+          generated.substring(
+            generated.lastIndexOf('final', start),
+            start + 'a2uiEntryCatalogFunctions'.length,
+          ),
+          isNot(contains('const List<FunctionImplementation>')),
+          reason: 'the functions registry must not be const',
+        );
+        final int end = generated.indexOf(']', start);
+        final String registry = generated.substring(start, end);
+        expect(registry, contains('FormatPriceFunction()'));
 
-  // ===========================================================================
-  // DECIDED: "static const spec field" — the SAME `.spec` spelling exercised over
-  // a second library shape, pinning that the reader recovers the class from the
-  // `.spec` selector target and preserves annotation order for both registries.
-  // `components: [TableComponent.spec, ...]` / `functions: [AlertFunction.spec]`
-  // is the only accepted developer-facing spelling (`Schema.fromMap` is non-const,
-  // so no instance can appear in the `const @A2uiGenCatalog(...)` annotation).
-  // `_readCatalogAst` must accept a `PrefixedIdentifier` / `PropertyAccess` entry
-  // whose property is `spec` and recover the TARGET of the selector.
-  // ===========================================================================
+        expect(registry, isNot(contains('GreetFunction()')));
+      },
+    );
+  });
 
   group('Step 4: catalog `.spec` entries resolve to the indexed impl-class '
       'models', () {
-    // Byte-for-byte the same library shape as `kEntryResolutionSource` above —
-    // same `@A2uiGenComponent` / `@A2uiGenFunction` classes, same props/args
-    // classes, same annotation order — with the DECIDED catalog spelling:
-    // `components: [TableComponent.spec, PanelComponent.spec]` /
-    // `functions: [FormatPriceFunction.spec]`.
     const String kSchemaEntrySource =
         '''
 $_kCoreEnums
@@ -1543,7 +1368,7 @@ class FormatPriceArgs {
   final num value;
 }
 
-@A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string)
+@A2uiGenFunction('formatPrice', returnType: A2uiFunctionReturn.string())
 class FormatPriceFunction extends \$FormatPriceFunction {
   const FormatPriceFunction();
 
@@ -1562,7 +1387,7 @@ class GreetArgs {
   final String? name;
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string)
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string())
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
 
@@ -1592,8 +1417,6 @@ class SchemaCatalogDefinition {}
 
     test('`.spec` entries resolve to their models and emit the component and '
         'function chunks', () {
-      // Each `<Class>.spec` entry resolves to the model indexed for `<Class>`:
-      // the full artifact set for BOTH components and the named function emits.
       expect(generated, contains('final ComponentApi tableComponentApi ='));
       expect(generated, contains('final ComponentApi panelComponentApi ='));
       expect(
@@ -1674,9 +1497,7 @@ class SchemaCatalogDefinition {}
             'a `PanelComponent.spec` catalog entry resolves to the '
             'PanelComponent model and the registry instantiates it',
       );
-      // Annotation order (`components: [TableComponent.spec,
-      // PanelComponent.spec]`) is preserved, not the library's declaration
-      // order.
+
       expect(
         registry.indexOf('TableComponent()'),
         lessThan(registry.indexOf('PanelComponent()')),
@@ -1714,8 +1535,7 @@ class SchemaCatalogDefinition {}
             'a `FormatPriceFunction.spec` catalog entry resolves '
             'to the FormatPriceFunction model and the registry instantiates it',
       );
-      // The catalog names one function; the library declares another. An entry
-      // resolving to the wrong model would leak it into the registry.
+
       expect(registry, isNot(contains('GreetFunction()')));
     });
   });
@@ -1723,9 +1543,6 @@ class SchemaCatalogDefinition {}
   group('Step 4: an unresolvable catalog entry fails the build', () {
     test('a components: `<Class>.spec` entry naming no @A2uiGenComponent class '
         'fails naming it', () async {
-      // `GhostComponent` is neither declared nor imported and carries no
-      // @A2uiGenComponent: `_readCatalog` cannot resolve the `GhostComponent.spec`
-      // entry to a model, so the build fails naming the entry.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1771,9 +1588,6 @@ class GhostCatalogDefinition {}
 
     test('a components: `<Class>.spec` entry naming a declared class that is '
         'not an @A2uiGenComponent fails naming it', () async {
-      // `PlainWidget` IS declared — but it carries no @A2uiGenComponent, so it is
-      // not a model the generator indexes and the `PlainWidget.spec` entry is
-      // unresolvable.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1827,8 +1641,6 @@ class StrayCatalogDefinition {}
 
     test('a functions: `<Class>.spec` entry naming no @A2uiGenFunction class '
         'fails naming it', () async {
-      // The mirror of the component case for `functions:` — `GhostFunction`
-      // names no annotated function class the library declares or imports.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1843,7 +1655,7 @@ class GreetArgs {
   final String? name;
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string)
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string())
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
 
@@ -1875,9 +1687,6 @@ class GhostFunctionCatalogDefinition {}
 
   group('Step 4: annotated classes are indexed, top-level functions are not', () {
     test('a library whose components are class-anchored generates', () async {
-      // Only class-anchored components (each `@A2uiGenComponent` sits on a class
-      // with a static `build` extending the `$`-base): the whole artifact set
-      // emits, so the class route is the live one.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1930,9 +1739,6 @@ class ClassOnlyCatalogDefinition {}
     test(
       'a stray top-level @A2uiGenComponent function is not indexed',
       () async {
-        // The old route is gone: `generateLibrary` indexes `library.classes`, so a
-        // top-level `@A2uiGenComponent` function is invisible to it. The class route
-        // runs and emits nothing for the stray function.
         final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1964,8 +1770,6 @@ Widget buildOrphan({
     test(
       'a stray top-level @A2uiGenFunction function is not indexed',
       () async {
-        // The function mirror: a top-level `@A2uiGenFunction` body is invisible to
-        // the class-indexing generator, so no function chunk is emitted for it.
         final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -1979,7 +1783,7 @@ class OrphanArgs {
   final String? name;
 }
 
-@A2uiGenFunction('orphan', returnType: A2uiReturnType.string)
+@A2uiGenFunction('orphan', returnType: A2uiFunctionReturn.string())
 String greetOrphan({required String? name, required DataContext context}) =>
     throw UnimplementedError();
 ''');
@@ -1993,10 +1797,6 @@ String greetOrphan({required String? name, required DataContext context}) =>
     test(
       'the new-mode gate counts an @A2uiGenComponent-annotated class',
       () async {
-        // A2uiGenPropsGenerator.generate decides whether PartBuilder emits output by
-        // scanning library.classes for new-mode declarations. A library whose only
-        // new-mode declaration is an @A2uiGenComponent-annotated CLASS must be treated
-        // as new-mode.
         final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -2039,8 +1839,6 @@ class PanelComponent extends \$PanelComponent {
     test(
       'the new-mode gate counts an @A2uiGenFunction-annotated class',
       () async {
-        // The function mirror: the only new-mode declaration is an
-        // @A2uiGenFunction-annotated CLASS.
         final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -2055,7 +1853,7 @@ class GreetArgs {
   final String? name;
 }
 
-@A2uiGenFunction('greet', returnType: A2uiReturnType.string)
+@A2uiGenFunction('greet', returnType: A2uiFunctionReturn.string())
 class GreetFunction extends \$GreetFunction {
   const GreetFunction();
 
@@ -2082,13 +1880,10 @@ class GreetFunction extends \$GreetFunction {
     test(
       'the new-mode gate ignores a stray top-level @A2uiGenFunction function',
       () async {
-        // The old top-level-function route is gone from the gate too: a library with
-        // NO new-mode class declaration and only a top-level @A2uiGenFunction function
-        // is NOT new-mode, so the generator returns the empty string.
         final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
-@A2uiGenFunction('orphan', returnType: A2uiReturnType.string)
+@A2uiGenFunction('orphan', returnType: A2uiFunctionReturn.string())
 String greetOrphan({required String? name, required DataContext context}) =>
     throw UnimplementedError();
 ''');
@@ -2108,10 +1903,6 @@ String greetOrphan({required String? name, required DataContext context}) =>
 
     test('the new-mode gate still counts an @A2uiGenComponent-annotated class '
         '(positive control)', () async {
-      // Positive control for the gate test above: a library whose only new-mode
-      // declaration is an @A2uiGenComponent-annotated CLASS returns non-empty output,
-      // so the empty result above is the gate rejecting the top-level function, not
-      // a broken harness.
       final LibraryElement library = await resolveGeneratorHost('''
 $_kCoreEnums
 $_kSdkShells
@@ -2152,9 +1943,6 @@ class PanelComponent extends \$PanelComponent {
   });
 }
 
-/// A [BuildStep] that is never touched: [A2uiGenPropsGenerator.generate] reads
-/// only the [LibraryReader]'s element, so the gate tests need a non-null
-/// argument and nothing more.
 class _NoStep implements BuildStep {
   @override
   dynamic noSuchMethod(Invocation invocation) =>

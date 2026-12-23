@@ -1,25 +1,3 @@
-/// The executable half of the validation contract: a malformed payload hard-fails
-/// (or asserts, for the debug-only length check) and renders the fallback when
-/// validation is off.
-///
-/// The generator-side pins (`code_emitter_test.dart`, `enum_round_trip_test.dart`)
-/// pin the emitted *text* of the decoder checks; this file *runs* the compiled
-/// decoders from `decoder_validation_fixture.a2ui.g.dart` and asserts they fire
-/// (or stay silent, for the opted-out component/field).
-///
-/// An unknown enum wire value is a contract violation the app cannot recover
-/// from, so it must fail in release too: the emitted check is a
-/// `throw FormatException`, and `throwsA(isA<FormatException>())` holds whether
-/// or not the VM runs in debug mode. The list-length check is still a plain
-/// `assert`, so it is pinned as an `AssertionError` — which only fires because
-/// Flutter tests run in debug mode.
-///
-/// In the new directParams API, there are no standalone `xxxPropsFrom` decoder
-/// functions — validation is inlined into each component's `$XComponent` adapter
-/// builder. These tests exercise the validation behavior through the widget
-/// pump path (catalog → renderer → component build), which triggers the inline
-/// decoder. The lenient twin harness remains for testing opted-out components
-/// whose permissive schema lets malformed payloads reach the builder.
 library;
 
 import 'package:a2ui_core/a2ui_core.dart';
@@ -32,33 +10,27 @@ import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 import 'decoder_validation_fixture.dart';
 
-/// The catalog id the pumped surfaces name.
 const String _fixtureCatalogId =
     'https://example.com/catalogs/decoder-validation-fixture/v1/catalog.json';
 
-/// The malformed payloads, one per emitted check, plus the control.
 class _Payloads {
-  /// Trips the `minItems` assert: `tags` shorter than `minItems: 1`.
   static Map<String, Object?> emptyTags() => <String, Object?>{
     'tags': <Object?>[],
     'tone': 'info',
     'label': 'hello',
   };
 
-  /// Trips the enum hard-fail: `tone` outside the vocabulary.
   static Map<String, Object?> unknownTone() => <String, Object?>{
     'tags': <Object?>['a'],
     'tone': 'purple',
     'label': 'hello',
   };
 
-  /// Omits `label`: the DynamicString field falls back to `''`.
   static Map<String, Object?> missingLabel() => <String, Object?>{
     'tags': <Object?>['a'],
     'tone': 'info',
   };
 
-  /// Passes every check.
   static Map<String, Object?> wellFormed() => <String, Object?>{
     'tags': <Object?>['a', 'b'],
     'tone': 'warn',
@@ -66,8 +38,6 @@ class _Payloads {
   };
 }
 
-/// Lenient twin of [QuietBadgeComponent]: same generated builder (no assert),
-/// a permissive schema so a schema-invalid payload reaches the builder.
 final ComponentImplementation _lenientQuietBadgeComponent =
     ComponentImplementation(
       name: QuietBadgeComponent().name,
@@ -88,7 +58,6 @@ final CatalogImplementation _fixtureCatalog = CatalogImplementation(
   protocolVersion: A2uiProtocolVersion.v1_0,
 );
 
-/// Pumps a QuietBadge surface from [props] through the lenient component.
 Future<void> _pumpQuietBadge(
   WidgetTester tester,
   Map<String, Object?> props,
@@ -121,16 +90,6 @@ Future<void> _pumpQuietBadge(
 }
 
 void main() {
-  // NOTE: Sections (a)-(c) from the old API tested standalone xxxPropsFrom
-  // decoder functions directly. In the new directParams API, those functions
-  // do not exist — validation is inlined into each component's $XComponent
-  // adapter builder. The validation behavior is now tested end-to-end through
-  // widget pumps below, which exercise the full composition path including the
-  // inline decoder.
-
-  // (d) The widget pump: the opted-out component RENDERS the fallback for a
-  // malformed payload (via the lenient twin — see the file header).
-
   group('the opted-out QuietBadge renders the fallback for a malformed '
       'payload', () {
     testWidgets('empty tags renders the no-tags fallback', (
@@ -169,9 +128,6 @@ void main() {
       expect(find.text('Badge: hello'), findsOneWidget);
     });
   });
-
-  // The annotation mirror carries the validate switch: a Dart-only switch,
-  // never in the schema (the fixture's generated ComponentApis prove it).
 
   group('the annotation mirror exposes validate', () {
     test('A2uiGenComponent.validate is a nullable bool tri-state', () {

@@ -1,53 +1,3 @@
-/// S2.4 — codec decoding acceptance tests (`CodeEmitter` + the shipped codecs).
-///
-/// D11 (verbatim, binding): "Shipped codecs. Every value kind
-/// `prop_classifier.dart` recognizes today has exactly one shipped codec
-/// constant, and its wire shape is identical to today's output, pinned by the
-/// goldens of S0.2. Structural enums and nested `@A2uiGenProps` classes get a
-/// generated codec constant in the part file, named `<lowerCamelTypeName>Codec`.
-/// The role carriers `action`, `child`, `children` and `call` keep their current
-/// form; they count as shipped codecs, cannot be combined with `codec:`, and are
-/// not `A2uiCodec` instances."
-///
-/// D8: the `raw` a codec receives is recursively unwrapped, so a codec sees
-/// plain JSON-shaped data and never a `ResolvedBinding`.
-/// D14: when `decode` returns null — nullable gets null; required non-nullable
-/// gets its Dart default, then the codec `fallback`, then the shipped per-kind
-/// fallback; if none exists it is a build error naming the field.
-/// D15: a writable field with a codec writes `codec.encode(value, ctx)` through
-/// `WritableBinding.set`; an `A2uiDataError` is caught and dispatched to the
-/// surface as an `A2uiRendererError` obtained from `node.context`.
-///
-/// ## What this file adds beside the existing pins
-///
-/// `code_emitter_test.dart` already pins the emitted decode call for string /
-/// number / boolean / stringList / enumerated / nestedProps /
-/// arrayOfNestedProps / writable and the role carriers, on both routes, plus the
-/// D14 chain text and the D15 closure text. This file closes the remaining gaps:
-///
-/// * **decode parity, executed.** For every shipped kind the test runs the
-///   *actual* shipped `A2uiCodec` constant from
-///   `package:a2uigen_annotation/a2uigen_annotation.dart` over a real
-///   `ComponentProps` payload and compares the D14 result with the pre-S2.4 read
-///   recipe (`CodeEmitter._readExpression`), evaluated against the same payload.
-///   This is the behavioural form of "its wire shape is identical to today's
-///   output": the generated part file calls exactly these constants, so what
-///   they decode is what the app runs.
-/// * the same parity for the two GENERATED codec bodies (`_emitEnumCodec` /
-///   `_emitNestedPropsCodec`, transcribed here; the emission group pins their
-///   text).
-/// * the shipped kinds no existing pin covers: `booleanList`, the `int`
-///   spelling of `number`, `dynamicValue`, and the three plain-scalar carriers.
-/// * D11's name/type contract on the shipped registry.
-/// * D8's recursive unwrap, executed.
-/// * D15 executed against the real SDK surface: a `WritableBinding.set` that
-///   rejects with an `A2uiDataError` reaches the `SurfaceModel` as an
-///   `A2uiRendererError`.
-/// * D14's per-kind fallback chain, and the build error for a required
-///   non-nullable field that has no fallback at all.
-///
-/// Deterministic throughout: models are built directly (no reader), the codecs
-/// are `const`, and no test depends on wall-clock or filesystem state.
 library;
 
 import 'dart:async';
@@ -69,14 +19,6 @@ import 'package:a2uigen_annotation/a2uigen_annotation.dart' as shipped;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
-// -----------------------------------------------------------------------------
-// The decode oracle
-// -----------------------------------------------------------------------------
-
-/// One parity case: the codec constant the generated code resolves a kind to,
-/// the pre-S2.4 read recipe for the same kind, the wire fixtures, and (for the
-/// required non-nullable shape) the shipped per-kind fallback the generated code
-/// appends last.
 class _DecodeCase {
   const _DecodeCase({
     required this.label,
@@ -88,38 +30,23 @@ class _DecodeCase {
     this.roundsToInt = false,
   });
 
-  /// The kind's name, as the test titles spell it.
   final String label;
 
-  /// The codec constant `CodeEmitter` resolves the kind to (D11).
   final shipped.A2uiCodec<Object?> codec;
 
-  /// The pre-S2.4 read recipe, evaluated against the same
-  /// [flutter.ComponentProps] built from the fixture map.
   final Object? Function(flutter.ComponentProps props) legacy;
 
-  /// The wire fixtures, keyed by a human-readable name.
   final Map<String, Object?> fixtures;
 
-  /// The shipped per-kind fallback the generated code appends last (D14) — the
-  /// literal `_shippedFallback` emits for this kind.
   final Object? kindFallback;
 
-  /// Whether the field is the required non-nullable shape (its decoded local
-  /// flows through the D14 chain) or the nullable shape (the constructor
-  /// argument receives the local straight).
   final bool requiredField;
 
-  /// Whether the field's declared element type is `int` (a `List<int>` number
-  /// list), so the constructor argument rounds what the shipped codec read.
   final bool roundsToInt;
 
-  /// The value the generated constructor argument carries for [decoded].
   Object? resolved(Object? decoded) {
     Object? value = decoded;
-    // The emitter types the decode local with the SHIPPED codec's type argument
-    // (`numberList` is an `A2uiCodec<List<num>>` even for a `List<int>` field), so
-    // a `List<int>` field's argument rounds the decoded elements.
+
     if (roundsToInt && value is List) {
       value = value.map((Object? item) => (item as num).round()).toList();
     }
@@ -133,9 +60,6 @@ class _DecodeCase {
   }
 }
 
-/// The D14 chain applied to a decode result: decoded value, then the codec
-/// `fallback`, then the shipped per-kind fallback. (The Dart default sits ahead of
-/// these; the emission group pins it by text.)
 Object? d14Result(
   Object? decoded, {
   required Object? codecFallback,
@@ -146,14 +70,6 @@ Object? d14Result(
   return shippedFallback;
 }
 
-/// The parity matcher for one decode result.
-///
-/// Lists compare element by element in order (order is part of the wire
-/// contract); everything else compares with `==`. The static element types
-/// differ by design — the shipped `numberList` codec is an
-/// `A2uiCodec<List<num>>` while the old recipe spelled a `List<int>` /
-/// `List<double>` — so a plain `==` on the two lists would fail on their types;
-/// elements still compare with `==`, where `1 == 1.0`.
 Matcher structural(Object? value) => value is List
     ? allOf(
         isA<List<Object?>>(),
@@ -161,9 +77,6 @@ Matcher structural(Object? value) => value is List
       )
     : equals(value);
 
-/// The plain scalar / odd-shape fixtures every scalar kind shares. Neither
-/// `ComponentProps.asString`/`asNumber`/`asBoolean` nor the shipped codecs depend
-/// on anything but the unwrapped value, so both halves must agree on all of them.
 const Map<String, Object?> _kScalarFixtures = <String, Object?>{
   'string': 'Alpha',
   'empty string': '',
@@ -177,7 +90,6 @@ const Map<String, Object?> _kScalarFixtures = <String, Object?>{
   'object': <String, Object?>{'a': 1},
 };
 
-/// The string-list fixtures.
 const Map<String, Object?> _kStringListFixtures = <String, Object?>{
   'mixed': <Object?>['a', 'b', 1, true],
   'ordered': <Object?>['z', 'a', 'm'],
@@ -190,7 +102,6 @@ const Map<String, Object?> _kStringListFixtures = <String, Object?>{
   ],
 };
 
-/// The number-list fixtures.
 const Map<String, Object?> _kNumberListFixtures = <String, Object?>{
   'mixed': <Object?>[1, 2.5, 'x', null],
   'whole': <Object?>[4, 5],
@@ -199,7 +110,6 @@ const Map<String, Object?> _kNumberListFixtures = <String, Object?>{
   'not a list': 7,
 };
 
-/// The boolean-list fixtures.
 const Map<String, Object?> _kBooleanListFixtures = <String, Object?>{
   'mixed': <Object?>[true, false, 'x', 1],
   'all true': <Object?>[true, true],
@@ -208,44 +118,36 @@ const Map<String, Object?> _kBooleanListFixtures = <String, Object?>{
   'not a list': 7,
 };
 
-/// The shipped-codec parity table: one row per kind whose decode the generated
-/// part file routes through a shipped constant.
-///
-/// The list rows use the required non-nullable shape, because that is the shape
-/// whose result the props constructor consumes without a presence branch (the old
-/// recipe was `base`, not `raw.value(k) == null ? null : base`); the nullable
-/// shape is pinned in text by `code_emitter_test.dart`.
 final List<_DecodeCase> _kDecodeCases = <_DecodeCase>[
-  // ---- scalars -------------------------------------------------------------
   _DecodeCase(
     label: 'string',
     codec: shipped.string,
-    // Pre-S2.4 component recipe: `raw.string('v')`.
+
     legacy: (flutter.ComponentProps p) => p.string('v'),
     fixtures: _kScalarFixtures,
   ),
   _DecodeCase(
     label: 'boolean',
     codec: shipped.boolean,
-    // Pre-S2.4 component recipe: `raw.boolean('v')`.
+
     legacy: (flutter.ComponentProps p) => p.boolean('v'),
     fixtures: _kScalarFixtures,
   ),
   _DecodeCase(
     label: 'number (num)',
     codec: shipped.number,
-    // Pre-S2.4 component recipe: `raw.number('v')`.
+
     legacy: (flutter.ComponentProps p) => p.number('v'),
     fixtures: _kScalarFixtures,
   ),
   _DecodeCase(
     label: 'number (int spelling)',
     codec: shipped.integer,
-    // Pre-S2.4 component recipe for an `int` field: `raw.number('v')?.round()`.
+
     legacy: (flutter.ComponentProps p) => p.number('v')?.round(),
     fixtures: _kScalarFixtures,
   ),
-  // ---- plain carriers (the `@A2uiGenProp(type:)` override) ------------------
+
   _DecodeCase(
     label: 'plain string',
     codec: shipped.plainString,
@@ -264,11 +166,11 @@ final List<_DecodeCase> _kDecodeCases = <_DecodeCase>[
     legacy: (flutter.ComponentProps p) => p.boolean('v'),
     fixtures: _kScalarFixtures,
   ),
-  // ---- lists ---------------------------------------------------------------
+
   _DecodeCase(
     label: 'stringList',
     codec: shipped.stringList,
-    // Pre-S2.4 component recipe: `raw.list('v').whereType<String>().toList()`.
+
     legacy: (flutter.ComponentProps p) =>
         p.list('v').whereType<String>().toList(),
     fixtures: _kStringListFixtures,
@@ -278,8 +180,7 @@ final List<_DecodeCase> _kDecodeCases = <_DecodeCase>[
   _DecodeCase(
     label: 'numberList (num)',
     codec: shipped.numberList,
-    // Pre-S2.4 component recipe: `raw.list('v').map(ComponentProps.asNumber)`
-    // `.whereType<num>().toList()`.
+
     legacy: (flutter.ComponentProps p) => p
         .list('v')
         .map(flutter.ComponentProps.asNumber)
@@ -292,10 +193,7 @@ final List<_DecodeCase> _kDecodeCases = <_DecodeCase>[
   _DecodeCase(
     label: 'numberList (int spelling)',
     codec: shipped.numberList,
-    // Pre-S2.4 component recipe for a `List<int>` field: the same read, then
-    // `.map((num n) => n.round())`. The decode local carries the SHIPPED codec's
-    // type argument (`A2uiCodec<List<num>>`) even for a `List<int>` field, so the
-    // constructor argument applies the rounding the local type does not.
+
     legacy: (flutter.ComponentProps p) => p
         .list('v')
         .map(flutter.ComponentProps.asNumber)
@@ -310,51 +208,39 @@ final List<_DecodeCase> _kDecodeCases = <_DecodeCase>[
   _DecodeCase(
     label: 'booleanList',
     codec: shipped.booleanList,
-    // Pre-S2.4 args recipe: `raw.list('v').whereType<bool>().toList()`;
-    // `ComponentProps.list` is the same unwrap-and-default-to-empty read.
+
     legacy: (flutter.ComponentProps p) =>
         p.list('v').whereType<bool>().toList(),
     fixtures: _kBooleanListFixtures,
     kindFallback: <bool>[],
     requiredField: true,
   ),
-  // ---- untyped carriers ----------------------------------------------------
+
   _DecodeCase(
     label: 'any',
     codec: shipped.any,
-    // Pre-S2.4 component recipe: `raw.value('v')`.
+
     legacy: (flutter.ComponentProps p) => p.value('v'),
     fixtures: _kScalarFixtures,
   ),
   _DecodeCase(
     label: 'dynamicValue',
     codec: shipped.dynamicValue,
-    // Pre-S2.4 args recipe: `raw['v'] as Object?`, whose value half is the same
-    // unwrap `ComponentProps.value` performs.
+
     legacy: (flutter.ComponentProps p) => p['v'] == null ? null : p.value('v'),
     fixtures: _kScalarFixtures,
   ),
 ];
 
-// -----------------------------------------------------------------------------
-// The generated codecs, transcribed from the emitter
-// -----------------------------------------------------------------------------
-
-/// The `TextAlign` vocabulary the structural rows reuse: two members, the first
-/// (`left`) the shipped per-kind fallback resolves to.
 const List<String> _kAlignMembers = <String>['left', 'right'];
 const List<String> _kAlignWires = <String>['left', 'right'];
 
-/// The test's stand-in for the app's enum class: a `wire` field, a
-/// `String toJson()`, and a `static <EnumType>? fromJson(String?)` — the
-/// structural contract the reader recognises.
 enum _TextAlign {
   left('left'),
   right('right');
 
   const _TextAlign(this.wire);
 
-  /// The wire spelling this member encodes to and decodes from.
   final String wire;
 
   String toJson() => wire;
@@ -366,12 +252,6 @@ enum _TextAlign {
   };
 }
 
-/// The generated enum codec, transcribed from `_emitEnumCodec` — the emission
-/// group pins this exact text. `A2uiCodec` is an `abstract base class`, so the
-/// generated class (and this stand-in) is `final ... extends`. It overrides
-/// `schema`/`decode`/`encode` only, so its `fallback` stays `A2uiCodec`'s default
-/// (`null`): a required field's chain must still end in the shipped per-kind
-/// fallback.
 final class _GeneratedTextAlignCodec extends shipped.A2uiCodec<_TextAlign> {
   const _GeneratedTextAlignCodec();
 
@@ -390,7 +270,6 @@ final class _GeneratedTextAlignCodec extends shipped.A2uiCodec<_TextAlign> {
       value.toJson();
 }
 
-/// The test's stand-in for the app's nested props class.
 class _MetaProps {
   const _MetaProps({this.id, this.span});
 
@@ -408,10 +287,6 @@ class _MetaProps {
   String toString() => '_MetaProps(id: $id, span: $span)';
 }
 
-/// The generated nested-props codec, transcribed from `_emitNestedPropsCodec`:
-/// the codec routes through the generated sub-decoder ([metaPropsFrom]) and
-/// encodes each field as its own entry. No `fallback` override, as in the
-/// emitted class.
 final class _GeneratedMetaPropsCodec extends shipped.A2uiCodec<_MetaProps> {
   const _GeneratedMetaPropsCodec();
 
@@ -434,9 +309,6 @@ final class _GeneratedMetaPropsCodec extends shipped.A2uiCodec<_MetaProps> {
       <String, Object?>{'id': value.id, 'span': value.span};
 }
 
-/// The generated sub-decoder body (`_emitNestedDecoder`, single-nested form):
-/// `unwrapDeep(value)` matches a map, the entries read through the component
-/// statics; anything else is null. The emitted name is `<propsClass>From`.
 _MetaProps? _metaPropsFrom(Object? value) {
   if (shipped.A2uiCodec.unwrapDeep(value)
       case final Map<Object?, Object?> map) {
@@ -448,13 +320,11 @@ _MetaProps? _metaPropsFrom(Object? value) {
   return null;
 }
 
-/// The structural parity rows: the generated codecs against the pre-S2.4 recipes.
 final List<_DecodeCase> _kGeneratedCases = <_DecodeCase>[
   _DecodeCase(
     label: 'generated enum codec',
     codec: const _GeneratedTextAlignCodec(),
-    // Pre-S2.4 component recipe for a required non-nullable enum
-    // (`_enumFallback`): `<Enum>.fromJson(raw.string('v')) ?? <Enum>.<first>`.
+
     legacy: (flutter.ComponentProps p) =>
         _TextAlign.fromJson(p.string('v')) ?? _TextAlign.left,
     fixtures: const <String, Object?>{
@@ -471,8 +341,7 @@ final List<_DecodeCase> _kGeneratedCases = <_DecodeCase>[
   _DecodeCase(
     label: 'generated nested-props codec',
     codec: const _GeneratedMetaPropsCodec(),
-    // Pre-S2.4 component recipe: `metaPropsFrom(raw.value('v'))` — the old
-    // sub-decoder read the nested map's fields with the same statics.
+
     legacy: (flutter.ComponentProps p) => _metaPropsFrom(p.value('v')),
     fixtures: const <String, Object?>{
       'full object': <String, Object?>{'id': 'a', 'span': 2},
@@ -487,9 +356,6 @@ final List<_DecodeCase> _kGeneratedCases = <_DecodeCase>[
   ),
 ];
 
-/// Runs one parity case: the recipe against the payload, then the codec against
-/// the same payload exactly as the generated decoder calls it (D8 unwrap, then
-/// the route's context, then the D14 chain), and compares.
 void _expectDecodeParity(_DecodeCase d) {
   for (final MapEntry<String, Object?> fixture in d.fixtures.entries) {
     final Map<String, Object?> raw = <String, Object?>{'v': fixture.value};
@@ -512,11 +378,6 @@ void _expectDecodeParity(_DecodeCase d) {
   }
 }
 
-// -----------------------------------------------------------------------------
-// Model builders for the emission group
-// -----------------------------------------------------------------------------
-
-/// A component model named after [propsClassName] (`<X>Props` → component `<X>`).
 PropsModel probeModel(String propsClassName, List<PropFieldEntry> fields) {
   final String component = propsClassName.substring(
     0,
@@ -533,13 +394,9 @@ PropsModel probeModel(String propsClassName, List<PropFieldEntry> fields) {
   );
 }
 
-/// A props model carrying exactly one field.
 PropsModel oneField(PropFieldEntry field) =>
     probeModel('CodecProbeProps', <PropFieldEntry>[field]);
 
-/// A hand-built args model for the function route. `returnTypeDeclared: false`
-/// keeps the emitted `FunctionApi` free of a `returnType:` key; the decoder half
-/// is what this file reads.
 FunctionModel probeArgs(List<PropFieldEntry> fields) => FunctionModel(
   functionName: 'probeValues',
   argsClassName: 'ProbeArgs',
@@ -553,13 +410,9 @@ FunctionModel probeArgs(List<PropFieldEntry> fields) => FunctionModel(
   fields: fields,
 );
 
-/// An args model carrying exactly one field.
 FunctionModel oneArg(PropFieldEntry field) =>
     probeArgs(<PropFieldEntry>[field]);
 
-/// A nested `@A2uiGenProps` model for the structural kinds: two optional fields,
-/// matching `metaPropsFrom` above (a required inner field would add the D14 chain
-/// inside the sub-decoder, which the top-level pins already cover).
 PropsModel nestedModel([List<PropFieldEntry>? fields]) => PropsModel(
   componentName: 'Meta',
   propsClassName: 'MetaProps',
@@ -585,7 +438,6 @@ PropsModel nestedModel([List<PropFieldEntry>? fields]) => PropsModel(
       ],
 );
 
-/// A codec reference standing in for `@A2uiGenProp(codec:)` (D9 level 4).
 CodecRef codecRef(String typeArgument, String runtimeExpression) => CodecRef(
   kind: CodecRefKind.userLeaf,
   schema: const <String, Object?>{'type': 'string'},
@@ -594,11 +446,6 @@ CodecRef codecRef(String typeArgument, String runtimeExpression) => CodecRef(
   codecClassName: 'ProbeCodec',
 );
 
-/// The exact decode block `CodeEmitter` hoists for one codec-decoded field
-/// (`_codecDecodeLocalsForComponent` / `_codecDecodeLocalsForFunction`).
-///
-/// [type] is the local's declared type *including* the trailing `?` the emitter
-/// always adds (the decode result is nullable per D14).
 String decodeBlock(
   String type,
   String field,
@@ -615,8 +462,6 @@ String decodeBlock(
       '  );';
 }
 
-/// Asserts [source] hoists exactly one decode block for [field] through [codec]
-/// (D11's "one decode call per value field") and reads the local back.
 void expectDecodeCall(
   String source, {
   required String field,
@@ -645,8 +490,6 @@ void expectDecodeCall(
   );
 }
 
-/// Runs [body], requires an [InvalidGenerationSourceError], and returns it — so
-/// the assertion can check what the error NAMES (the offending class/field).
 InvalidGenerationSourceError expectThrows(void Function() body, String why) {
   Object? thrown;
   try {
@@ -662,9 +505,6 @@ InvalidGenerationSourceError expectThrows(void Function() body, String why) {
   return thrown! as InvalidGenerationSourceError;
 }
 
-/// The generated `onWrite<Pascal>` closure argument for [field] (D15), taken
-/// from [source] — everything from the closure's parameter list to the end of
-/// its statement.
 String onWriteClosure(String source, String field) {
   final String pascal = '${field[0].toUpperCase()}${field.substring(1)}';
   final RegExpMatch? match = RegExp('onWrite$pascal: (.*value.*)')
@@ -677,7 +517,6 @@ String onWriteClosure(String source, String field) {
   return match![1]!;
 }
 
-/// The generated constructor argument expression for [field] (its D14 chain).
 String fieldValue(String source, String field) {
   final RegExpMatch? match = RegExp(
     '^ +${RegExp.escape(field)}: (${RegExp.escape(field)}Decoded.*),\$',
@@ -694,162 +533,158 @@ String fieldValue(String source, String field) {
 void main() {
   final CodeEmitter emitter = CodeEmitter();
 
-  // ===========================================================================
-  // D11 — the shipped codec registry
-  // ===========================================================================
-
-  group('S2.4 D11 — every value kind has exactly one shipped codec constant', () {
-    test('the shipped registry names one codec per recognized Dart type key', () {
-      // D10: the key is the declared type with nullability removed; the three
-      // list spellings share the leaf codec.
-      const Map<String, String> expected = <String, String>{
-        'String': 'string',
-        'bool': 'boolean',
-        'int': 'integer',
-        'num': 'number',
-        'double': 'number',
-        'List<String>': 'stringList',
-        'List<num>': 'numberList',
-        'List<int>': 'numberList',
-        'List<double>': 'numberList',
-        'List<bool>': 'booleanList',
-        'Object': 'dynamicValue',
-        'Object?': 'any',
-      };
-      for (final MapEntry<String, String> entry in expected.entries) {
-        expect(
-          CodecRegistry.shippedCodecNameForTypeKey(entry.key),
-          entry.value,
-          reason: 'type key "${entry.key}" resolves to exactly one codec',
-        );
-      }
-      // An unregistered key resolves to no shipped codec at all, so the caller
-      // falls through to the generated-constant or provided-ref route.
-      expect(
-        CodecRegistry.shippedCodecNameForTypeKey('Duration'),
-        isNull,
-        reason: 'a type with no shipped codec must not silently resolve',
-      );
-    });
-
-    test('the plain-scalar carriers resolve to the plain shipped codecs', () {
-      expect(CodecRegistry.shippedPlainCodecName('string'), 'plainString');
-      expect(CodecRegistry.shippedPlainCodecName('number'), 'plainNumber');
-      expect(CodecRegistry.shippedPlainCodecName('boolean'), 'plainBoolean');
-      expect(CodecRegistry.shippedPlainCodecName('integer'), 'plainNumber');
-      expect(CodecRegistry.shippedPlainCodecName('unknown'), isNull);
-    });
-
-    test('every named codec constant exists with the pinned type argument', () {
-      // Compile pins: a renamed or retyped shipped constant breaks here, which is
-      // what keeps the emitter's bare names (`string`, `numberList`, …) honest.
-      expect(shipped.string, isA<shipped.A2uiCodec<String>>());
-      expect(shipped.boolean, isA<shipped.A2uiCodec<bool>>());
-      expect(shipped.integer, isA<shipped.A2uiCodec<int>>());
-      expect(shipped.number, isA<shipped.A2uiCodec<num>>());
-      expect(shipped.stringList, isA<shipped.A2uiCodec<List<String>>>());
-      expect(shipped.numberList, isA<shipped.A2uiCodec<List<num>>>());
-      expect(shipped.booleanList, isA<shipped.A2uiCodec<List<bool>>>());
-      expect(shipped.any, isA<shipped.A2uiCodec<Object?>>());
-      expect(shipped.dynamicValue, isA<shipped.A2uiCodec<Object?>>());
-      expect(shipped.plainString, isA<shipped.A2uiCodec<String>>());
-      expect(shipped.plainNumber, isA<shipped.A2uiCodec<num>>());
-      expect(shipped.plainBoolean, isA<shipped.A2uiCodec<bool>>());
-    });
-
-    test('the generated codec name is <lowerCamelTypeName>Codec', () {
-      expect(CodecRegistry.generatedCodecName('TextAlign'), 'textAlignCodec');
-      expect(
-        CodecRegistry.generatedCodecName('MetaProps'),
-        'metaPropsCodec',
-        reason: 'a nested props class is named after ITS OWN class name',
-      );
-      expect(CodecRegistry.generatedCodecName(''), 'codec');
-    });
-
-    test('the role carriers are not codec kinds', () {
-      for (final PropFieldKind kind in <PropFieldKind>[
-        PropFieldKind.action,
-        PropFieldKind.child,
-        PropFieldKind.childList,
-      ]) {
-        expect(
-          CodecRegistry.isRoleCarrierKind(kind),
-          isTrue,
-          reason: '$kind keeps its current form and is not an A2uiCodec',
-        );
-      }
-      for (final PropFieldKind kind in <PropFieldKind>[
-        PropFieldKind.string,
-        PropFieldKind.booleanList,
-        PropFieldKind.enumerated,
-        PropFieldKind.nestedProps,
-        PropFieldKind.arrayOfNestedProps,
-        PropFieldKind.writable,
-      ]) {
-        expect(
-          CodecRegistry.isRoleCarrierKind(kind),
-          isFalse,
-          reason: '$kind is a value kind and decodes through a codec',
-        );
-      }
-    });
-  });
-
-  // ===========================================================================
-  // D11 — decode parity, executed
-  // ===========================================================================
-
-  group('S2.4 — a codec decodes the same fixtures as the recipe it replaced', () {
-    for (final _DecodeCase d in _kDecodeCases) {
+  group(
+    'S2.4 D11 — every value kind has exactly one shipped codec constant',
+    () {
       test(
-        '${d.label} decodes to the same result as the recipe it replaced',
-        () => _expectDecodeParity(d),
-      );
-    }
+        'the shipped registry names one codec per recognized Dart type key',
+        () {
+          const Map<String, String> expected = <String, String>{
+            'String': 'string',
+            'bool': 'boolean',
+            'int': 'integer',
+            'num': 'number',
+            'double': 'number',
+            'List<String>': 'stringList',
+            'List<num>': 'numberList',
+            'List<int>': 'numberList',
+            'List<double>': 'numberList',
+            'List<bool>': 'booleanList',
+            'Object': 'dynamicValue',
+            'Object?': 'any',
+          };
+          for (final MapEntry<String, String> entry in expected.entries) {
+            expect(
+              CodecRegistry.shippedCodecNameForTypeKey(entry.key),
+              entry.value,
+              reason: 'type key "${entry.key}" resolves to exactly one codec',
+            );
+          }
 
-    test('the shipped constants declare no fallback, so the chain needs the '
-        'shipped per-kind rung', () {
-      // `_emitCodecConstantsForModel` never overrides `fallback` and none of the
-      // shipped constants does either: `?? <codec>.fallback` in the generated
-      // code is always null, so D14's LAST rung (the shipped per-kind fallback)
-      // is the one that makes a required field safe.
-      for (final shipped.A2uiCodec<Object?> codec
-          in <shipped.A2uiCodec<Object?>>[
-            shipped.string,
-            shipped.boolean,
-            shipped.integer,
-            shipped.number,
-            shipped.stringList,
-            shipped.numberList,
-            shipped.booleanList,
-            shipped.any,
-            shipped.dynamicValue,
-            shipped.plainString,
-            shipped.plainNumber,
-            shipped.plainBoolean,
-            const _GeneratedTextAlignCodec(),
-            const _GeneratedMetaPropsCodec(),
-          ]) {
-        expect(codec.fallback, isNull);
+          expect(
+            CodecRegistry.shippedCodecNameForTypeKey('Duration'),
+            isNull,
+            reason: 'a type with no shipped codec must not silently resolve',
+          );
+        },
+      );
+
+      test('the plain-scalar carriers resolve to the plain shipped codecs', () {
+        expect(CodecRegistry.shippedPlainCodecName('string'), 'plainString');
+        expect(CodecRegistry.shippedPlainCodecName('number'), 'plainNumber');
+        expect(CodecRegistry.shippedPlainCodecName('boolean'), 'plainBoolean');
+        expect(CodecRegistry.shippedPlainCodecName('integer'), 'plainNumber');
+        expect(CodecRegistry.shippedPlainCodecName('unknown'), isNull);
+      });
+
+      test(
+        'every named codec constant exists with the pinned type argument',
+        () {
+          expect(shipped.string, isA<shipped.A2uiCodec<String>>());
+          expect(shipped.boolean, isA<shipped.A2uiCodec<bool>>());
+          expect(shipped.integer, isA<shipped.A2uiCodec<int>>());
+          expect(shipped.number, isA<shipped.A2uiCodec<num>>());
+          expect(shipped.stringList, isA<shipped.A2uiCodec<List<String>>>());
+          expect(shipped.numberList, isA<shipped.A2uiCodec<List<num>>>());
+          expect(shipped.booleanList, isA<shipped.A2uiCodec<List<bool>>>());
+          expect(shipped.any, isA<shipped.A2uiCodec<Object?>>());
+          expect(shipped.dynamicValue, isA<shipped.A2uiCodec<Object?>>());
+          expect(shipped.plainString, isA<shipped.A2uiCodec<String>>());
+          expect(shipped.plainNumber, isA<shipped.A2uiCodec<num>>());
+          expect(shipped.plainBoolean, isA<shipped.A2uiCodec<bool>>());
+        },
+      );
+
+      test('the generated codec name is <lowerCamelTypeName>Codec', () {
+        expect(CodecRegistry.generatedCodecName('TextAlign'), 'textAlignCodec');
+        expect(
+          CodecRegistry.generatedCodecName('MetaProps'),
+          'metaPropsCodec',
+          reason: 'a nested props class is named after ITS OWN class name',
+        );
+        expect(CodecRegistry.generatedCodecName(''), 'codec');
+      });
+
+      test('the role carriers are not codec kinds', () {
+        for (final PropFieldKind kind in <PropFieldKind>[
+          PropFieldKind.action,
+          PropFieldKind.child,
+          PropFieldKind.childList,
+        ]) {
+          expect(
+            CodecRegistry.isRoleCarrierKind(kind),
+            isTrue,
+            reason: '$kind keeps its current form and is not an A2uiCodec',
+          );
+        }
+        for (final PropFieldKind kind in <PropFieldKind>[
+          PropFieldKind.string,
+          PropFieldKind.booleanList,
+          PropFieldKind.enumerated,
+          PropFieldKind.nestedProps,
+          PropFieldKind.arrayOfNestedProps,
+          PropFieldKind.writable,
+        ]) {
+          expect(
+            CodecRegistry.isRoleCarrierKind(kind),
+            isFalse,
+            reason: '$kind is a value kind and decodes through a codec',
+          );
+        }
+      });
+    },
+  );
+
+  group(
+    'S2.4 — a codec decodes the same fixtures as the recipe it replaced',
+    () {
+      for (final _DecodeCase d in _kDecodeCases) {
+        test(
+          '${d.label} decodes to the same result as the recipe it replaced',
+          () => _expectDecodeParity(d),
+        );
       }
-    });
 
-    test('the generated enum codec writes the member back as its wire value', () {
-      // D15 / A2UIGEN_ISSUE #4: the data model holds the wire STRING, never the
-      // enum object.
-      final flutter.ComponentProps props = flutter.ComponentProps(
-        <String, Object?>{'align': 'left'},
+      test('the shipped constants declare no fallback, so the chain needs the '
+          'shipped per-kind rung', () {
+        for (final shipped.A2uiCodec<Object?> codec
+            in <shipped.A2uiCodec<Object?>>[
+              shipped.string,
+              shipped.boolean,
+              shipped.integer,
+              shipped.number,
+              shipped.stringList,
+              shipped.numberList,
+              shipped.booleanList,
+              shipped.any,
+              shipped.dynamicValue,
+              shipped.plainString,
+              shipped.plainNumber,
+              shipped.plainBoolean,
+              const _GeneratedTextAlignCodec(),
+              const _GeneratedMetaPropsCodec(),
+            ]) {
+          expect(codec.fallback, isNull);
+        }
+      });
+
+      test(
+        'the generated enum codec writes the member back as its wire value',
+        () {
+          final flutter.ComponentProps props = flutter.ComponentProps(
+            <String, Object?>{'align': 'left'},
+          );
+          expect(
+            const _GeneratedTextAlignCodec().encode(
+              _TextAlign.right,
+              shipped.A2uiComponentCodecContext(key: 'align', props: props),
+            ),
+            'right',
+          );
+        },
       );
-      expect(
-        const _GeneratedTextAlignCodec().encode(
-          _TextAlign.right,
-          shipped.A2uiComponentCodecContext(key: 'align', props: props),
-        ),
-        'right',
-      );
-    });
-  });
+    },
+  );
 
   group('S2.4 — the generated codecs decode the same fixtures as the recipes '
       'they replaced', () {
@@ -863,8 +698,6 @@ void main() {
     test(
       'the nested codec routes through the sub-decoder for the same value',
       () {
-        // `_emitNestedPropsCodec` emits `decode(...) => metaPropsFrom(raw)`, so the
-        // codec and the standalone sub-decoder cannot disagree.
         const Map<String, Object?> map = <String, Object?>{
           'id': 'a',
           'span': 2,
@@ -882,10 +715,6 @@ void main() {
       },
     );
   });
-
-  // ===========================================================================
-  // D8 — the raw value is recursively unwrapped
-  // ===========================================================================
 
   group('S2.4 D8 — a codec sees plain JSON-shaped data, never a binding', () {
     test('unwrapDeep collapses a binding chain to the plain value', () {
@@ -942,9 +771,6 @@ void main() {
     });
 
     test('a binding nested inside a list still decodes', () {
-      // The old `raw.list(k).whereType<String>()` dropped a bound element (it is
-      // not a `String`); `unwrapDeep` strips it first, and the list rows above
-      // pin that both halves keep dropping it. This pins the unwrap itself.
       final List<Object?> bound = <Object?>[
         core.ResolvedBinding<Object?>('a'),
         'b',
@@ -977,10 +803,6 @@ void main() {
       }
     });
   });
-
-  // ===========================================================================
-  // The generated decode call — the kinds the existing recipe pins omit
-  // ===========================================================================
 
   group('S2.4 — one decode call for the shipped kinds the recipe pins omit', () {
     test('booleanList decodes through the shipped booleanList codec', () {
@@ -1226,9 +1048,6 @@ void main() {
     test(
       'a writable field on an args class is a build error naming the field',
       () {
-        // The writer needs the node's resolved props (and the builder), which a
-        // function's raw args map does not have: the emitter rejects the shape
-        // rather than emitting a decode the route cannot write.
         final PropFieldEntry field = PropFieldEntry(
           name: 'query',
           kind: PropFieldKind.writable,
@@ -1251,7 +1070,7 @@ void main() {
               'the build error names the offending field and its args class:\n'
               '${error.message}',
         );
-        // The component route accepts the same field and decodes it.
+
         expectDecodeCall(
           emitter.emitComponent(oneField(field)),
           field: 'query',
@@ -1264,9 +1083,6 @@ void main() {
 
     test('a field-level codec (D9 level 4) overrides the shipped constant in '
         'the decode call', () {
-      // The field codec's type argument must equal the field's D10 type key
-      // (`CodecRegistry.typeKeyOfField`), so a `List<String>` field carries a
-      // `List<String>` codec.
       final PropFieldEntry field = PropFieldEntry(
         name: 'tags',
         kind: PropFieldKind.stringList,
@@ -1300,7 +1116,7 @@ void main() {
         ),
         reason: 'the args route resolves the same level-4 codec',
       );
-      // The scalar spelling: a `String` field carrying a `String` codec.
+
       final PropFieldEntry scalar = PropFieldEntry(
         name: 'title',
         kind: PropFieldKind.string,
@@ -1325,10 +1141,6 @@ void main() {
     });
   });
 
-  // ===========================================================================
-  // D15 — a rejected write reaches the surface as an A2uiRendererError
-  // ===========================================================================
-
   group('S2.4 D15 — an A2uiDataError from a write reaches the surface as an '
       'A2uiRendererError', () {
     test('the generated onWrite closure encodes through the codec, catches '
@@ -1341,9 +1153,7 @@ void main() {
         scalar: ScalarType.string,
       );
       final String source = emitter.emitComponent(oneField(field));
-      // The whole closure, in order: the writer guard, the null-guarded codec
-      // encode, the catch, and the dispatch — the statement sequence the runtime
-      // half of this group then executes against the real SDK.
+
       expect(
         source,
         contains(
@@ -1374,13 +1184,69 @@ void main() {
       );
     });
 
-    test('a writable over an enum writes the member back as its WIRE VALUE', () {
-      // A2UIGEN_ISSUE #4: the data model holds the wire STRING, never the enum
-      // object — so the closure encodes through the GENERATED enum codec, and the
-      // closure's parameter is the enum type the builder hands it.
-      final String source = emitter.emitComponent(
-        oneField(
-          PropFieldEntry(
+    test(
+      'a writable over an enum writes the member back as its WIRE VALUE',
+      () {
+        final String source = emitter.emitComponent(
+          oneField(
+            PropFieldEntry(
+              name: 'side',
+              kind: PropFieldKind.writable,
+              required: false,
+              nullable: true,
+              scalar: ScalarType.string,
+              enumTypeName: 'TextAlign',
+              enumWireValues: _kAlignWires,
+              enumMemberNames: _kAlignMembers,
+            ),
+          ),
+        );
+        final String closure = onWriteClosure(source, 'side');
+        expect(
+          closure,
+          contains('(TextAlign? value)'),
+          reason: 'the writer takes the enum value the two-way builder exposes',
+        );
+        expect(
+          closure,
+
+          contains('value == null ? null : textAlignCodec.encode(value'),
+          reason:
+              'the member is encoded through the generated enum codec, whose '
+              'encode returns `value.toJson()` — the wire string',
+        );
+        expect(
+          closure,
+          contains("A2uiComponentCodecContext(key: 'side', props: raw))"),
+          reason: 'the encode carries the field\'s component codec context',
+        );
+        expect(
+          closure,
+          isNot(contains('.set(value)')),
+          reason: 'the enum OBJECT must never reach the data model',
+        );
+        expect(closure, contains('on A2uiDataError catch (error)'));
+        expect(closure, contains('node.context!.surface.dispatchError('));
+      },
+    );
+
+    test(
+      'a nullable write-back guards the null BEFORE encoding, or the emitted '
+      'part will not compile',
+      () {
+        final Map<String, String> codecs = <String, String>{
+          'query': 'string',
+          'side': 'textAlignCodec',
+        };
+        final Map<String, PropFieldEntry> nullable = <String, PropFieldEntry>{
+          'query': PropFieldEntry(
+            name: 'query',
+            kind: PropFieldKind.writable,
+            required: false,
+            nullable: true,
+            scalar: ScalarType.string,
+          ),
+          'side': PropFieldEntry(
             name: 'side',
             kind: PropFieldKind.writable,
             required: false,
@@ -1390,133 +1256,63 @@ void main() {
             enumWireValues: _kAlignWires,
             enumMemberNames: _kAlignMembers,
           ),
-        ),
-      );
-      final String closure = onWriteClosure(source, 'side');
-      expect(
-        closure,
-        contains('(TextAlign? value)'),
-        reason: 'the writer takes the enum value the two-way builder exposes',
-      );
-      expect(
-        closure,
-        // A null is written as null; only a non-null value reaches `encode`
-        // (the next test owns that null-safety criterion — this one pins the
-        // ROUTE through the generated enum codec).
-        contains('value == null ? null : textAlignCodec.encode(value'),
-        reason:
-            'the member is encoded through the generated enum codec, whose '
-            'encode returns `value.toJson()` — the wire string',
-      );
-      expect(
-        closure,
-        contains("A2uiComponentCodecContext(key: 'side', props: raw))"),
-        reason: 'the encode carries the field\'s component codec context',
-      );
-      expect(
-        closure,
-        isNot(contains('.set(value)')),
-        reason: 'the enum OBJECT must never reach the data model',
-      );
-      expect(closure, contains('on A2uiDataError catch (error)'));
-      expect(closure, contains('node.context!.surface.dispatchError('));
-    });
+        };
+        for (final MapEntry<String, PropFieldEntry> entry in nullable.entries) {
+          final String closure = onWriteClosure(
+            emitter.emitComponent(oneField(entry.value)),
+            entry.key,
+          );
+          final String codec = codecs[entry.key]!;
+          expect(
+            closure,
+            contains('.set(value == null ? null : $codec.encode(value, '),
+            reason:
+                'a null must reach the data model as null and only a non-null '
+                'value may be encoded (D15):\n    $closure',
+          );
+          expect(
+            closure,
+            isNot(contains('.set($codec.encode(value, ')),
+            reason:
+                'the bare nullable parameter must never be handed to an '
+                '`encode` whose parameter is non-nullable:\n    $closure',
+          );
+        }
 
-    test('a nullable write-back guards the null BEFORE encoding, or the emitted '
-        'part will not compile', () {
-      // The two-way builder's parameter is the field's DECLARED Dart type, which
-      // for a nullable writable is `(String? value)` / `(TextAlign? value)`, while
-      // the codec it writes through is `A2uiCodec<String>` / `A2uiCodec<TextAlign>`
-      // whose `encode` takes a NON-NULL value. Handing the bare parameter to
-      // `encode` is a static error in the GENERATED part — and the example has
-      // exactly this shape three times over (`TextField.value`, `CheckBox.value`,
-      // `DurationPicker.value`), so both the goldens and the example build depend
-      // on the emitted closure. Guarding (`value == null ? null : …`) is required,
-      // not just forcing: `encode` returns `Object?`, so a `value!` would compile
-      // and then throw on a null write instead of clearing the path.
-      final Map<String, String> codecs = <String, String>{
-        'query': 'string',
-        'side': 'textAlignCodec',
-      };
-      final Map<String, PropFieldEntry> nullable = <String, PropFieldEntry>{
-        'query': PropFieldEntry(
-          name: 'query',
-          kind: PropFieldKind.writable,
-          required: false,
-          nullable: true,
-          scalar: ScalarType.string,
-        ),
-        'side': PropFieldEntry(
-          name: 'side',
-          kind: PropFieldKind.writable,
-          required: false,
-          nullable: true,
-          scalar: ScalarType.string,
-          enumTypeName: 'TextAlign',
-          enumWireValues: _kAlignWires,
-          enumMemberNames: _kAlignMembers,
-        ),
-      };
-      for (final MapEntry<String, PropFieldEntry> entry in nullable.entries) {
-        final String closure = onWriteClosure(
-          emitter.emitComponent(oneField(entry.value)),
-          entry.key,
-        );
-        final String codec = codecs[entry.key]!;
-        expect(
-          closure,
-          contains('.set(value == null ? null : $codec.encode(value, '),
-          reason:
-              'a null must reach the data model as null and only a non-null '
-              'value may be encoded (D15):\n    $closure',
-        );
-        expect(
-          closure,
-          isNot(contains('.set($codec.encode(value, ')),
-          reason:
-              'the bare nullable parameter must never be handed to an '
-              '`encode` whose parameter is non-nullable:\n    $closure',
-        );
-      }
-      // The control: a NON-nullable writable needs nothing — the parameter is
-      // already the codec's argument type.
-      final String plain = onWriteClosure(
-        emitter.emitComponent(
-          oneField(
-            PropFieldEntry(
-              name: 'query',
-              kind: PropFieldKind.writable,
-              required: true,
-              nullable: false,
-              scalar: ScalarType.string,
+        final String plain = onWriteClosure(
+          emitter.emitComponent(
+            oneField(
+              PropFieldEntry(
+                name: 'query',
+                kind: PropFieldKind.writable,
+                required: true,
+                nullable: false,
+                scalar: ScalarType.string,
+              ),
             ),
           ),
-        ),
-        'query',
-      );
-      expect(
-        plain,
-        contains('(String value) { try { '),
-        reason: 'the non-nullable closure takes the plain declared type',
-      );
-      expect(
-        plain,
-        contains('.set(string.encode(value, '),
-        reason: 'a non-nullable writable encodes the value directly',
-      );
-      expect(
-        plain,
-        isNot(contains('value == null')),
-        reason: 'there is no null to guard on a non-nullable writable',
-      );
-    });
+          'query',
+        );
+        expect(
+          plain,
+          contains('(String value) { try { '),
+          reason: 'the non-nullable closure takes the plain declared type',
+        );
+        expect(
+          plain,
+          contains('.set(string.encode(value, '),
+          reason: 'a non-nullable writable encodes the value directly',
+        );
+        expect(
+          plain,
+          isNot(contains('value == null')),
+          reason: 'there is no null to guard on a non-nullable writable',
+        );
+      },
+    );
 
     test('executing the generated statement sequence delivers the error on the '
         'real surface', () async {
-      // The surface the generated closure resolves through
-      // `node.context!.surface` is a real `SurfaceModel`; only the node hop is
-      // replaced by the surface itself, so everything past `set` is the SDK's own
-      // path (dispatchError → microtask → onError).
       final core.SurfaceModel<core.ComponentApi> surface =
           core.SurfaceModel<core.ComponentApi>('surface-d15');
       addTearDown(surface.dispose);
@@ -1526,9 +1322,6 @@ void main() {
       );
       addTearDown(subscription.unsubscribe);
 
-      // A genuine data-model rejection: `DataModel.set` refuses a write whose
-      // parent resolved to a primitive, with an `A2uiDataError` that names the
-      // path — exactly what a `WritableBinding.set` throws on a rejected write.
       surface.dataModel.set('/blocked', 'primitive');
       final core.WritableBinding<Object?> binding =
           core.WritableBinding<Object?>(
@@ -1540,11 +1333,6 @@ void main() {
         <String, Object?>{'query': binding},
       );
 
-      // The generated closure body, transcribed — the shape D15 emits.
-      // `A2uiCodec<T>.encode` takes a NON-NULL `T` while the builder's parameter
-      // for a nullable writable is `String?`, so a null is written as null and only
-      // a non-null value is encoded (handing the bare `String?` to `encode` is a
-      // static error in the generated part — see the closure-shape test above).
       final void Function(String?)? onWrite = raw.writable('query') == null
           ? null
           : (String? value) {
@@ -1579,7 +1367,6 @@ void main() {
       expect(onWrite, isNotNull, reason: 'a bound key yields a writer');
       onWrite!('new value');
 
-      // `dispatchError` emits in a microtask; a timer turn drains it.
       await Future<void>.delayed(Duration.zero);
 
       expect(
@@ -1613,7 +1400,7 @@ void main() {
       final flutter.ComponentProps raw = flutter.ComponentProps(
         <String, Object?>{'query': binding},
       );
-      // The generated write: `raw.writable(key)!.set(codec.encode(value, ctx))`.
+
       raw
           .writable('query')!
           .set(
@@ -1631,9 +1418,6 @@ void main() {
       );
       expect(surface.dataModel.get('/query'), 'typed');
 
-      // The null branch of the generated guard: a cleared value is written as
-      // plain null and never reaches `encode`, so nothing throws and nothing
-      // reaches the surface.
       final void Function(String?)? onWrite = raw.writable('query') == null
           ? null
           : (String? value) {
@@ -1680,8 +1464,6 @@ void main() {
     });
 
     test('a key with no writer path yields no closure at all', () {
-      // The generated `raw.writable(key) == null ? null : ...` guard: an
-      // unbound literal cannot be written, so no closure and no dispatch.
       final flutter.ComponentProps raw = flutter.ComponentProps(
         <String, Object?>{'query': 'literal'},
       );
@@ -1689,16 +1471,9 @@ void main() {
     });
   });
 
-  // ===========================================================================
-  // D14 — the fallback chain, and the build error when there is none
-  // ===========================================================================
-
   group('S2.4 D14 — a required non-nullable field resolves through the '
       'fallback chain or fails the build', () {
     test('the kinds with a shipped per-kind fallback resolve through it', () {
-      // Every control here is required AND non-nullable with no Dart default, so
-      // the chain's last rung must be the shipped per-kind fallback — and the
-      // build must NOT fail.
       final Map<String, PropFieldEntry> controls = <String, PropFieldEntry>{
         'string': PropFieldEntry(
           name: 'title',
@@ -1782,11 +1557,6 @@ void main() {
         ),
       };
 
-      // D14 (as implemented): the chain is the Dart default, then a USER codec's
-      // `.fallback` (only a level-4 codec can carry one we cannot prove null), then
-      // the shipped per-kind fallback. A generated enum/nested codec's `.fallback`
-      // and a shipped constant's `.fallback` are provably null, so they are NOT
-      // counted as rungs — appending them would mask the missing-fallback error.
       final Map<String, String> chains = <String, String>{
         'string': "titleDecoded ?? ''",
         'number': 'amountDecoded ?? 0',
@@ -1831,8 +1601,6 @@ void main() {
     });
 
     test('a Dart default sits ahead of the shipped fallback', () {
-      // D14's first rung: `@A2uiGenProp(defaultValue:)` comes before the shipped
-      // per-kind fallback.
       final PropFieldEntry field = PropFieldEntry(
         name: 'title',
         kind: PropFieldKind.string,
@@ -1848,10 +1616,6 @@ void main() {
     });
 
     test('a field-level codec supplies the codec-fallback rung', () {
-      // D14's "then the codec fallback" rung: a required field carrying a
-      // `codec:` whose type argument is the property type falls back to it, and
-      // the shipped per-kind fallback still trails it. This is the ONLY spelling
-      // of a `.fallback` rung the emitter produces (D9 level 4).
       final PropFieldEntry field = PropFieldEntry(
         name: 'title',
         kind: PropFieldKind.string,
@@ -1865,39 +1629,34 @@ void main() {
       );
     });
 
-    test('a nullable or optional field is passed the decoded local straight', () {
-      // D14's first clause: "nullable gets null" — no fallback may trail it, or
-      // an absent value would invent one the agent never sent.
-      for (final PropFieldKind kind in <PropFieldKind>[
-        PropFieldKind.string,
-        PropFieldKind.number,
-        PropFieldKind.boolean,
-        PropFieldKind.stringList,
-        PropFieldKind.numberList,
-        PropFieldKind.booleanList,
-      ]) {
-        final PropFieldEntry field = PropFieldEntry(
-          name: 'value',
-          kind: kind,
-          required: true,
-          nullable: true,
-        );
-        expect(
-          fieldValue(emitter.emitComponent(oneField(field)), 'value'),
-          'valueDecoded',
-          reason: '$kind: a required NULLABLE field carries no fallback',
-        );
-      }
-    });
+    test(
+      'a nullable or optional field is passed the decoded local straight',
+      () {
+        for (final PropFieldKind kind in <PropFieldKind>[
+          PropFieldKind.string,
+          PropFieldKind.number,
+          PropFieldKind.boolean,
+          PropFieldKind.stringList,
+          PropFieldKind.numberList,
+          PropFieldKind.booleanList,
+        ]) {
+          final PropFieldEntry field = PropFieldEntry(
+            name: 'value',
+            kind: kind,
+            required: true,
+            nullable: true,
+          );
+          expect(
+            fieldValue(emitter.emitComponent(oneField(field)), 'value'),
+            'valueDecoded',
+            reason: '$kind: a required NULLABLE field carries no fallback',
+          );
+        }
+      },
+    );
 
     test('a required non-nullable field whose only rung is a codec with no '
         'fallback is a build error naming the field', () {
-      // D14's LAST clause: "if none exists it is a build error naming the field".
-      // A required, non-nullable, SINGLE nested-props field with no Dart default
-      // and no field-level codec has exactly that shape: the generated
-      // `_MetaPropsCodec` declares no `fallback` (pinned above) and no shipped
-      // per-kind fallback exists for the nested object kind, so no rung can
-      // produce a non-null `MetaProps`.
       final PropsModel model = oneField(
         PropFieldEntry(
           name: 'meta',
@@ -1927,9 +1686,6 @@ void main() {
       'a required non-nullable dynamicValue with no default is a build error '
       'naming the field',
       () {
-        // The other truly-fallback-less shape: `dynamicValue` has no shipped per-kind
-        // fallback either, so a required non-nullable one with no Dart default has no
-        // rung at all.
         final InvalidGenerationSourceError error = expectThrows(
           () => emitter.emitComponent(
             oneField(

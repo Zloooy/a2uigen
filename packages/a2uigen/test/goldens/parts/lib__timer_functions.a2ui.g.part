@@ -9,7 +9,7 @@ class $StartTimerFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
     'startTimer',
     <String, Object?>{'type': 'object', 'properties': <String, Object?>{'name': <String, Object?>{'oneOf': <Object?>[<String, Object?>{'type': 'string'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@path': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@path'], 'commonTypesRef': 'common_types.json#/\$defs/DataBinding'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@call': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@call'], 'commonTypesRef': 'common_types.json#/\$defs/FunctionCall'}], 'commonTypesRef': 'common_types.json#/\$defs/DynamicString', 'description': 'The timer name; its ticks write `/timers/<name>`'}, 'seconds': <String, Object?>{'oneOf': <Object?>[<String, Object?>{'type': 'number'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@path': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@path'], 'commonTypesRef': 'common_types.json#/\$defs/DataBinding'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@call': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@call'], 'commonTypesRef': 'common_types.json#/\$defs/FunctionCall'}], 'commonTypesRef': 'common_types.json#/\$defs/DynamicNumber', 'description': 'The whole seconds to count down from; the timer stops at zero.\n\nOmit it for a stopwatch that counts up and runs until stopTimer.'}}, 'required': <Object?>['name'], 'unevaluatedProperties': false},
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Starts a named timer. Each second it writes the remaining seconds to the data path "/timers/<name>" and their mm:ss clock to "/timers/<name>-clock", so bind a Text prop to those paths to show the countdown. Give "seconds" to count down from them and stop at zero; omit it for a stopwatch that counts up until stopTimer. Starting a running timer resets it. This function has no return value.',
   );
 
@@ -55,7 +55,7 @@ class $StopTimerFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
     'stopTimer',
     <String, Object?>{'type': 'object', 'properties': <String, Object?>{'name': <String, Object?>{'oneOf': <Object?>[<String, Object?>{'type': 'string'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@path': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@path'], 'commonTypesRef': 'common_types.json#/\$defs/DataBinding'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@call': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@call'], 'commonTypesRef': 'common_types.json#/\$defs/FunctionCall'}], 'commonTypesRef': 'common_types.json#/\$defs/DynamicString', 'description': 'The timer name to stop'}}, 'required': <Object?>['name'], 'unevaluatedProperties': false},
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Stops the named timer started by startTimer. The last value stays at "/timers/<name>". This function has no return value.',
   );
 
@@ -95,7 +95,7 @@ class $FormatTimeFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
     'formatTime',
     <String, Object?>{'type': 'object', 'properties': <String, Object?>{'seconds': <String, Object?>{'oneOf': <Object?>[<String, Object?>{'type': 'number'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@path': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@path'], 'commonTypesRef': 'common_types.json#/\$defs/DataBinding'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@call': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@call'], 'commonTypesRef': 'common_types.json#/\$defs/FunctionCall'}], 'commonTypesRef': 'common_types.json#/\$defs/DynamicNumber', 'description': 'The whole seconds to format, e.g. the data path a timer ticks into'}}, 'required': <Object?>['seconds'], 'unevaluatedProperties': false},
-    returnType: A2uiReturnType.string,
+    returnType: A2uiFunctionReturn.string(),
     description: 'Formats a whole number of seconds as an mm:ss clock, e.g. 65 gives "01:05". Pass the seconds a timer ticks into "/timers/<name>" to show a clock. This function returns a string.',
   );
 

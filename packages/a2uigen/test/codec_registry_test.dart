@@ -1,42 +1,3 @@
-/// S2.2 — contract tests for the codec registry (`lib/src/codec_registry.dart`).
-///
-/// D9 (verbatim, binding): "Registration levels. From widest to narrowest:
-/// (1) codecs shipped by a2uigen, (2) codecs of the catalog, declared in
-/// `@A2uiGenCatalog(codecs:)`, (3) codecs of the props class, declared in
-/// `@A2uiGenProps(codecs:)`, (4) the codec of one field, declared as
-/// `@A2uiGenProp(codec:)`. A narrower level overrides a wider one. Two codecs
-/// for the same type inside one level are a build error. A props class that
-/// resolves a type differently in two catalogs it is registered in is a build
-/// error naming the type and both catalogs. A type with no codec at any level is
-/// a build error asking for `codec:`."
-///
-/// D10 (verbatim, binding): "Type matching. A codec matches the declared type
-/// exactly after removing nullability. For `List<T>` the codec is looked up for
-/// `T` and the generator assembles the array schema and the per-element
-/// decoding. The shipped list codecs are leaves and match `List<String>` and the
-/// other shipped list types directly."
-///
-/// D11 (verbatim, binding): "Shipped codecs. Every value kind
-/// `prop_classifier.dart` recognizes today has exactly one shipped codec
-/// constant, and its wire shape is identical to today's output, pinned by the
-/// goldens of S0.2. `(new)` Structural enums and nested `@A2uiGenProps` classes
-/// get a generated codec constant in the part file, named
-/// `<lowerCamelTypeName>Codec`. The role carriers `action`, `child`, `children`
-/// and `call` keep their current form; they count as shipped codecs, cannot be
-/// combined with `codec:`, and are not `A2uiCodec` instances."
-///
-/// Per-field resolution is NOT yet wired into generation (the code writer's
-/// binding note — wiring it would risk output drift), so the suite drives the
-/// registry API directly: `resolveField` / `resolveFieldByTypeKey`, the
-/// duplicate checks, `checkCatalogConsistency(ByTypeKey)`, and the static
-/// helpers. The two D9 duplicate errors ARE wired into generation today
-/// (`PropsReader._read` validates `@A2uiGenProps(codecs:)`, `PropsGenerator._readCatalog`
-/// validates `@A2uiGenCatalog(codecs:)`), so those two get end-to-end reads
-/// through the real-package harness in addition to the direct-API pins.
-///
-/// Every message assertion requires the error to NAME the participants (type,
-/// owner, both codec expressions, both catalogs) — not merely that a build
-/// error was thrown.
 library;
 
 import 'dart:io' as io;
@@ -56,24 +17,6 @@ import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'support/analyzer_harness.dart';
 
-// -----------------------------------------------------------------------------
-// The fixture source (real-package resolution, for the D10 DartType keys and
-// the two duplicate-check wirings)
-// -----------------------------------------------------------------------------
-
-/// The fixture library:
-///
-/// * `RegistryTypesProps` supplies the real `DartType`s `resolveField` and
-///   `checkCatalogConsistency` are driven with (`String?`, `List<String>`,
-///   `List<Money>`, `Money`, `List<Money>?`, `Map<String, int?>?`).
-/// * `colorString` / `spanListCodec` are D13-legal user leaf codecs (final const
-///   schema field) whose `A2uiCodec<T>` type arguments are `String` /
-///   `List<int>` — read by `readCodecsList` for the wiring tests.
-/// * `PropsLevelDupCodecProps` registers TWO `String` codecs at the props level;
-///   `PropsLevelDistinctCodecProps` registers two codecs of DIFFERENT types;
-///   `DupCodecCatalogDefinition` registers two `String` codecs at the catalog
-///   level. All three exercise the checks `PropsReader` / `PropsGenerator`
-///   already call.
 const String kFixtureSource = r'''
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
@@ -156,12 +99,6 @@ abstract class PropsLevelDistinctCodecProps({
 abstract class DupCodecCatalogDefinition {}
 ''';
 
-// -----------------------------------------------------------------------------
-// Helpers
-// -----------------------------------------------------------------------------
-
-/// A hand-built codec reference for the direct-API pins: only `typeArgument`
-/// and `runtimeExpression` drive registry matching / messages.
 CodecRef codecRef(
   String typeArgument,
   String runtimeExpression, {
@@ -176,7 +113,6 @@ CodecRef codecRef(
   );
 }
 
-/// A minimal classified field for the string-keyed registry routes.
 PropFieldEntry entry(
   String name,
   PropFieldKind kind, {
@@ -205,7 +141,6 @@ PropFieldEntry entry(
   );
 }
 
-/// A nested model carrying only the props class NAME the registry keys on.
 PropsModel nestedModel(String className) {
   return PropsModel(
     componentName: className,
@@ -217,7 +152,6 @@ PropsModel nestedModel(String className) {
   );
 }
 
-/// Runs [body], requires an [InvalidGenerationSourceError], and returns it.
 InvalidGenerationSourceError expectRegistryError(
   void Function() body, {
   String? expecting,
@@ -237,7 +171,6 @@ InvalidGenerationSourceError expectRegistryError(
   return thrown! as InvalidGenerationSourceError;
 }
 
-/// Asserts [error]'s message contains every fragment in [fragments].
 void expectMessage(InvalidGenerationSourceError error, List<String> fragments) {
   for (final String fragment in fragments) {
     expect(
@@ -280,10 +213,6 @@ void main() {
     return field!.type;
   }
 
-  // =========================================================================
-  // 1. D11 reserved naming: `<lowerCamelTypeName>Codec`.
-  // =========================================================================
-
   group('generatedCodecName reserves the D11 constant name', () {
     test('PascalCase types lowercase only the first character', () {
       expect(CodecRegistry.generatedCodecName('Money'), 'moneyCodec');
@@ -296,14 +225,8 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 2. D9 level 1 / D11: the shipped codecs resolve for every recognized kind.
-  // =========================================================================
-
   group('shipped codecs (D9 level 1, D11)', () {
     test('every shipped type key resolves to a shipped leaf with no ref', () {
-      // D11: every value kind prop_classifier recognizes today has exactly one
-      // shipped codec constant; the keys are the D10 non-nullable type keys.
       const Map<String, String> nameByKey = <String, String>{
         'String': 'string',
         'bool': 'boolean',
@@ -359,10 +282,6 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 3. D9 override ordering: narrower level wins.
-  // =========================================================================
-
   group('registration levels override wider ones (D9)', () {
     test('the catalog level overrides the shipped codec', () {
       final CodecRef catalog = codecRef('String', 'catalogStringCodec');
@@ -411,8 +330,6 @@ void main() {
     });
 
     test('matching removes nullability from the codec type (D10)', () {
-      // A codec declared `A2uiCodec<String?>` matches the declared type
-      // `String` — nullability is stripped before the comparison.
       final CodecRef fieldCodec = codecRef('String?', 'nullableStringCodec');
       final ResolvedCodec resolved = registry.resolveFieldByTypeKey(
         field: entry('title', PropFieldKind.string, codec: fieldCodec),
@@ -425,8 +342,6 @@ void main() {
     });
 
     test('a field codec of a DIFFERENT type does not shadow the levels', () {
-      // The field registers a codec for Money but the declared type is String:
-      // level 4 does not match, so the catalog's String codec still resolves.
       final CodecRef mismatched = codecRef('Money', 'moneyCodec');
       final CodecRef catalog = codecRef('String', 'catalogStringCodec');
       final ResolvedCodec resolved = registry.resolveFieldByTypeKey(
@@ -440,10 +355,6 @@ void main() {
       expect(resolved.codec, same(catalog));
     });
   });
-
-  // =========================================================================
-  // 4. D10 array assembly for List<T>.
-  // =========================================================================
 
   group('array assembly for List<T> (D10)', () {
     test('List<Money> resolves through the props-level codec for Money', () {
@@ -484,9 +395,6 @@ void main() {
     test(
       'a field codec for the WHOLE list type matches directly (no assembly)',
       () {
-        // D9: the field codec applies to the property's declared type. A codec
-        // for `List<Money>` matches List<Money> exactly — the generator uses it
-        // verbatim instead of assembling per element.
         final CodecRef whole = codecRef('List<Money>', 'moneyListCodec');
         final ResolvedCodec resolved = registry.resolveFieldByTypeKey(
           field: entry('prices', PropFieldKind.string, codec: whole),
@@ -503,9 +411,6 @@ void main() {
 
     test('shipped list codecs match directly as leaves; an element-level '
         'catalog codec does not hijack them', () {
-      // D10 (verbatim): "The shipped list codecs are leaves and match
-      // List<String> and the other shipped list types directly." A String codec
-      // registered by the catalog applies to `String`, not to `List<String>`.
       final ResolvedCodec plain = registry.resolveFieldByTypeKey(
         field: entry('labels', PropFieldKind.stringList),
         typeKey: 'List<String>',
@@ -558,10 +463,6 @@ void main() {
       expect(CodecRegistry.listElementTypeKeyOf('List<>'), isNull);
     });
   });
-
-  // =========================================================================
-  // 5. D11 generated-codec cases (structural enums, nested props classes).
-  // =========================================================================
 
   group('generated codecs (D11)', () {
     test('a structural enum resolves to a generated codec', () {
@@ -645,8 +546,6 @@ void main() {
     });
 
     test('the consistency record reserves the <lowerCamel>Codec name', () {
-      // The generated kind's resolution identity must name the D11 constant,
-      // so the cross-catalog error messages point at the reserved name.
       final Map<String, CatalogResolution> seen = <String, CatalogResolution>{};
       registry.checkCatalogConsistencyByTypeKey(
         field: entry(
@@ -670,10 +569,6 @@ void main() {
       );
     });
   });
-
-  // =========================================================================
-  // 6. D11 role carriers: shipped-as-they-are, never combined with codec:.
-  // =========================================================================
 
   group('role carriers (D11)', () {
     test('isRoleCarrierKind covers exactly action, child and children', () {
@@ -780,10 +675,6 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 7. D9 missing-codec error.
-  // =========================================================================
-
   group('a type with no codec at any level (D9)', () {
     test('the error names the field, the props class and the type, and asks '
         'for codec:', () {
@@ -850,10 +741,6 @@ void main() {
     );
   });
 
-  // =========================================================================
-  // 8. D9 duplicate-codec-in-one-level error.
-  // =========================================================================
-
   group('two codecs for the same type in one level (D9)', () {
     test('checkDuplicateCodecsInLevel names the level, owner, type and both '
         'codec expressions', () {
@@ -878,8 +765,6 @@ void main() {
     });
 
     test('nullability does not dodge the duplicate check', () {
-      // 'Money' and 'Money?' are the same D10 type key once nullability is
-      // removed, so they collide inside one level.
       final InvalidGenerationSourceError error = expectRegistryError(
         () => CodecRegistry.checkDuplicateCodecsInLevel(
           codecs: <CodecRef>[
@@ -943,10 +828,6 @@ void main() {
     });
   });
 
-  // =========================================================================
-  // 9. D9 duplicate checks as WIRED into generation.
-  // =========================================================================
-
   group('the duplicate checks are wired into generation (D9)', () {
     test('reading a props class with two String codecs fails naming both', () {
       final InterfaceElement dupClass = fixtureLib.getClass(
@@ -1002,10 +883,6 @@ void main() {
       ]);
     });
   });
-
-  // =========================================================================
-  // 10. D9 cross-catalog consistency.
-  // =========================================================================
 
   group('cross-catalog consistency (D9)', () {
     test('resolving a type differently in two catalogs throws naming the '
@@ -1156,7 +1033,7 @@ void main() {
           PropFieldKind.arrayOfNestedProps,
           nested: nestedModel('Money'),
         );
-        final DartType listType = fieldType('prices'); // List<Money>
+        final DartType listType = fieldType('prices');
         registry.checkCatalogConsistency(
           field: prices,
           dartType: listType,
@@ -1188,13 +1065,8 @@ void main() {
     );
   });
 
-  // =========================================================================
-  // 11. resolveField with real DartTypes (D10 key derivation).
-  // =========================================================================
-
   group('resolveField derives the D10 key from the declared DartType', () {
     test('a nullable String field matches the shipped String leaf', () {
-      // `String?` — nullability is removed before matching (D10).
       final ResolvedCodec resolved = registry.resolveField(
         field: entry('title', PropFieldKind.string),
         dartType: fieldType('title'),
@@ -1237,8 +1109,6 @@ void main() {
     );
 
     test('a nullable list field derives a non-nullable element key', () {
-      // `List<Money>?` — the top-level `?` and the element type both reach
-      // the registry without nullability markers.
       final CodecRef money = codecRef('Money', 'catalogMoneyCodec');
       final ResolvedCodec resolved = registry.resolveField(
         field: entry('maybePrices', PropFieldKind.arrayOfNestedProps),
@@ -1266,8 +1136,6 @@ void main() {
     });
 
     test('the key helpers strip nullability at different depths', () {
-      // nonNullableTypeKey removes only the TOP-LEVEL marker (so `List<Money>?`
-      // becomes `List<Money>`); typeKeyOf removes every marker.
       expect(CodecRegistry.nonNullableTypeKey(fieldType('title')), 'String');
       expect(
         CodecRegistry.nonNullableTypeKey(fieldType('maybePrices')),
@@ -1293,10 +1161,6 @@ void main() {
       );
     });
   });
-
-  // =========================================================================
-  // 12. typeKeyOfField: the model-side D10 key for every recognized kind.
-  // =========================================================================
 
   group('typeKeyOfField maps every classifier kind to its type key', () {
     test('scalars, lists and carriers map to their D10 keys', () {

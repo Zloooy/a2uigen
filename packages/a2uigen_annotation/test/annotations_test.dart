@@ -1,35 +1,19 @@
-/// Pins the published annotation surface: types exist, are const-constructible,
-/// and carry the field names the reader hard-wires.
-///
-/// Step 2 hard switch: a property's role is no longer a marker annotation on the
-/// field. It is a nested const carrier held by `@A2uiGenProp` -- `action`,
-/// `call`, `writable`, `child`, `children`. The removed markers
-/// (`A2uiGenAction`, `A2uiGenWritable`, `A2uiGenChild`, `A2uiGenChildList`)
-/// and the removed flat `@A2uiGenProp` keys (`bindable`, `oneOf`, `anyOf`,
-/// `calls`, `contract`) are gone from the surface; nothing here names them.
 library;
 
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 import 'package:test/test.dart';
 
-/// A const args spec usable as an `A2uiCall.calls` entry.
 const FunctionSpec alertSpec = FunctionSpec('alert', <String, Object?>{
   'type': 'object',
 });
 
-/// A const codec usable in the S1.2 registration positions:
-/// `A2uiGenProps.codecs`, `A2uiGenCatalog.codecs` (D9 level 2), and
-/// `A2uiGenProp.codec` (D9 level 4).
 const A2uiCodec<Object?> stringCodec = _ConstStringCodec();
 
-/// A const traits map usable in the S1.2 traits positions (D16, D19).
 const Map<String, Object?> exampleTraits = <String, Object?>{
   'examples': <Object?>['value'],
 };
 
-/// Minimal const-constructible [A2uiCodec] stand-in: the annotation surface only
-/// stores codecs, so the decode/encode bodies are never exercised here.
 final class _ConstStringCodec extends A2uiCodec<Object?> {
   const _ConstStringCodec();
 
@@ -169,13 +153,13 @@ void main() {
     test('@A2uiGenFunction carries its contract', () {
       const annotation = A2uiGenFunction(
         'alert',
-        returnType: A2uiReturnType.void_,
+        returnType: A2uiFunctionReturn.void_(),
         description: 'Shows a modal alert.',
         allowedCallers: AllowedCallers.rendererOnly,
         requiresUserActivation: true,
       );
       expect(annotation.name, 'alert');
-      expect(annotation.returnType, A2uiReturnType.void_);
+      expect(annotation.returnType, const A2uiFunctionReturn.void_());
       expect(annotation.description, 'Shows a modal alert.');
       expect(annotation.allowedCallers, AllowedCallers.rendererOnly);
       expect(annotation.requiresUserActivation, isTrue);
@@ -188,11 +172,11 @@ void main() {
     test('@A2uiGenFunction carries traits const-ly (S1.2, D19)', () {
       const A2uiGenFunction annotation = A2uiGenFunction(
         'alert',
-        returnType: A2uiReturnType.void_,
+        returnType: A2uiFunctionReturn.void_(),
         traits: exampleTraits,
       );
       expect(annotation.name, 'alert');
-      expect(annotation.returnType, A2uiReturnType.void_);
+      expect(annotation.returnType, const A2uiFunctionReturn.void_());
       expect(annotation.traits, same(exampleTraits));
       expect(annotation.traits!['examples'], <Object?>['value']);
     });
@@ -376,14 +360,14 @@ void main() {
       const spec = FunctionSpec(
         'alert',
         <String, Object?>{'type': 'object'},
-        returnType: A2uiReturnType.void_,
+        returnType: A2uiFunctionReturn.void_(),
         description: 'Shows a modal alert.',
         allowedCallers: AllowedCallers.rendererOnly,
         requiresUserActivation: true,
       );
       expect(spec.name, 'alert');
       expect(spec.argumentSchemaMap, {'type': 'object'});
-      expect(spec.returnType, A2uiReturnType.void_);
+      expect(spec.returnType, const A2uiFunctionReturn.void_());
       expect(spec.description, 'Shows a modal alert.');
       expect(spec.allowedCallers, AllowedCallers.rendererOnly);
       expect(spec.requiresUserActivation, isTrue);
@@ -404,7 +388,7 @@ void main() {
       expect(catalog.codecs.single, same(stringCodec));
       expect(props.codecs.single, same(stringCodec));
       expect(prop.codec, same(stringCodec));
-      // The prop-level codec is independent of the wider levels.
+
       expect(prop.codec, isNotNull);
     });
   });

@@ -320,7 +320,7 @@ arguments. There is no separate args class (`lib/alert_function.dart`):
 ```dart
 @A2uiGenFunction(
   'alert',
-  returnType: A2uiReturnType.void_,
+  returnType: A2uiFunctionReturn.void_(),
   description:
       'Shows the given text in a modal alert dialog. Requires a user '
       'activation, so call it from a component action such as a Button\'s '
@@ -343,9 +343,15 @@ class AlertFunction extends $AlertFunction {
 ```
 
 `returnType` may be omitted — the reader then infers it from the `call`
-method's Dart return type. `requiresUserActivation` means the function runs
-only from a user-triggered action, so a streamed surface cannot pop a modal
-on its own.
+method's Dart return type. When declared, use the sealed
+`A2uiFunctionReturn` (`.string()`, `.number()`, `.boolean()`, `.array()`,
+`.any()`, `.void_()`, `.validationResult()`, `.object(...)`). For a typed
+object result, `A2uiFunctionReturn.object(codec: ...)` lets the generator
+encode the Dart return value in `execute`; `object()` without a codec accepts
+only a JSON-native `Map<String, Object?>` return.
+
+`requiresUserActivation` means the function runs only from a user-triggered
+action, so a streamed surface cannot pop a modal on its own.
 
 A function that needs the session's data model declares `DataContext` among
 its parameters and the runtime injects it (`lib/set_data_function.dart`):

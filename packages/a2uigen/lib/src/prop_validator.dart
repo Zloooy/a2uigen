@@ -14,7 +14,8 @@ import 'package:source_gen/source_gen.dart';
 
 import 'annotation_checkers.dart' show a2uiNodeClassName;
 import 'element_reader.dart';
-import 'props_model.dart' show PropFieldEntry, PropFieldKind, PropsModel;
+import 'props_model.dart'
+    show PropFieldEntry, PropFieldKind, PropsModel, ReturnAnnotation, CodecRef;
 import 'sdk_contract.dart' show dataContextNames, validationResultName;
 
 /// Validates the hand-written implementation class's business-logic method
@@ -265,27 +266,145 @@ class PropValidator {
       );
     }
 
-    validateFunctionReturn(body, className, type.returnType, returnType);
+    validateFunctionReturn(
+      body,
+      className,
+      type.returnType,
+      returnType == null
+          ? null
+          : ReturnAnnotation(
+              wireType: returnType,
+              variantName: returnType.name,
+            ),
+    );
   }
 
-  /// The lenient return check: `any` accepts every return type; otherwise the
-  /// Dart return type must belong to the declared family. A null [returnType]
-  /// (annotation omitted `returnType:`) is checked against [inferReturnType]'s
-  /// inference, which always passes.
+  /// Validates a function return contract against the declared sealed return
+  /// annotation (or inferred contract when [declared] is null).
   void validateFunctionReturn(
     MethodElement body,
     String className,
     DartType returned,
-    A2uiReturnType? returnType,
-  ) {
-    if (returnType == null || returnType == A2uiReturnType.any) return;
-    if (_returnTypeAccepts(returnType, returned)) return;
+    ReturnAnnotation? declared, {
+    CodecRef? resolvedReturnCodec,
+  }) {
+    final A2uiReturnType wire = declared?.wireType ?? inferReturnType(returned);
+
+    // Codec is only meaningful for object returns.
+    if (declared != null && !declared.isObject && declared.codec != null) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction "$className" declares returnType '
+        '${declared.variantName} with a codec, but codecs are only supported '
+        'for object() returns.',
+        element: body,
+      );
+    }
+
+    if (declared == null) {
+      // Inferred: keep existing family behavior, but unknown non-map object
+      // types require an explicit codec or JSON-map/any escape hatch.
+      if (wire == A2uiReturnType.object) {
+        if (_isJsonNativeMap(returned)) return;
+        if (returned is VoidType) return;
+        if (resolvedReturnCodec != null) {
+          _validateReturnCodecType(
+            body,
+            className,
+            returned,
+            resolvedReturnCodec,
+          );
+          return;
+        }
+        // Bare Object/dynamic remain permissive for backward compat.
+        final String dn = returned.getDisplayString();
+        if (dn == 'dynamic' || dn == 'Object' || dn == 'Object?') return;
+        // Unknown non-map interface type requires explicit codec/map/any.
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenFunction "$className.${PropValidator.callMethodName}" returns '
+          '"$returned", which cannot be auto-serialized as an object return. '
+          'Declare `returnType: A2uiFunctionReturn.object(codec: <codec>)`, '
+          'register/resolve a matching codec, return a JSON-native '
+          '`Map<String, Object?>`, or use `A2uiFunctionReturn.any()`.',
+          element: body,
+        );
+      }
+      return;
+    }
+
+    if (declared.isAny) return;
+
+    if (declared.isVoid) {
+      if (returned is! VoidType) {
+        throw InvalidGenerationSourceError(
+          'The @A2uiGenFunction body "$className.$callMethodName" returns '
+          '"$returned", which is not assignable to the declared returnType "void_".',
+          element: body,
+        );
+      }
+      return;
+    }
+
+    if (declared.isObject) {
+      final CodecRef? codec = resolvedReturnCodec ?? declared.codec;
+      if (codec != null) {
+        _validateReturnCodecType(body, className, returned, codec);
+        return;
+      }
+      // object() without codec: only JSON-native map.
+      if (_isJsonNativeMap(returned)) return;
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction body "$className.$callMethodName" returns '
+        '"$returned", but returnType object() without a codec only allows a '
+        'JSON-native Map return (for example Map<String, Object?>). '
+        'Use `A2uiFunctionReturn.object(codec: <codec>)` for typed DTOs, '
+        'return a JSON map, or use `A2uiFunctionReturn.any()`.',
+        element: body,
+      );
+    }
+
+    // Scalar/array/validationResult family checks.
+    if (_returnTypeAccepts(wire, returned)) return;
     throw InvalidGenerationSourceError(
       'The @A2uiGenFunction body "$className.$callMethodName" returns "$returned", '
-      'which is not '
-      'assignable to the declared returnType "${returnType.name}".',
+      'which is not assignable to the declared returnType "${declared.variantName}".',
       element: body,
     );
+  }
+
+  void _validateReturnCodecType(
+    MethodElement body,
+    String className,
+    DartType returned,
+    CodecRef codec,
+  ) {
+    final String actual = _normalizedTypeDisplay(returned);
+    final String expected = codec.typeArgument.replaceAll('?', '').trim();
+    if (actual == expected) return;
+    // allow nullable actual matching non-nullable codec type argument
+    if (actual == '$expected?' || actual.replaceAll('?', '') == expected) {
+      return;
+    }
+    throw InvalidGenerationSourceError(
+      'The @A2uiGenFunction "$className" declares an object() return codec for '
+      '"$expected", but the call() method returns "$returned". The codec type '
+      'must match the Dart return type.',
+      element: body,
+    );
+  }
+
+  String _normalizedTypeDisplay(DartType type) {
+    final String display = type.getDisplayString();
+    return display;
+  }
+
+  bool _isJsonNativeMap(DartType type) {
+    if (type is! InterfaceType) return false;
+    if (!type.isDartCoreMap) return false;
+    // Accept Map<String, ...> (json-native object). Reject raw Map<dynamic,dynamic> only?
+    // Be permissive for Map<String, Object?> / Map<String, dynamic>.
+    if (type.typeArguments.length != 2) return true;
+    final DartType key = type.typeArguments[0];
+    return key.isDartCoreString;
   }
 
   /// Infers the [A2uiReturnType] a body returning [returned] publishes — the
@@ -308,6 +427,12 @@ class PropValidator {
       return A2uiReturnType.validationResult;
     }
     if (returned is VoidType) return A2uiReturnType.void_;
+    if (_isJsonNativeMap(returned)) return A2uiReturnType.object;
+    // Bare Object/dynamic: inferred as object (legacy permissive).
+    final String dn = returned.getDisplayString();
+    if (dn == 'dynamic' || dn == 'Object' || dn == 'Object?') {
+      return A2uiReturnType.object;
+    }
     return A2uiReturnType.object;
   }
 
@@ -324,9 +449,7 @@ class PropValidator {
       A2uiReturnType.array =>
         returned is InterfaceType && _isListType(returned),
       A2uiReturnType.object =>
-        returned.isDartCoreObject ||
-            (returned is InterfaceType &&
-                returned.element.name == validationResultName),
+        _isJsonNativeMap(returned) || returned.isDartCoreObject,
       A2uiReturnType.validationResult =>
         returned is InterfaceType &&
             returned.element.name == validationResultName,

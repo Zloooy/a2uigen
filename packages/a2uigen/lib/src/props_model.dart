@@ -10,6 +10,28 @@ import 'common_schema.dart';
 
 export 'package:a2ui_core/a2ui_core.dart' show A2uiReturnType, AllowedCallers;
 
+/// The parsed `@A2uiGenFunction(returnType:)` annotation payload.
+class ReturnAnnotation {
+  const ReturnAnnotation({
+    required this.wireType,
+    required this.variantName,
+    this.codec,
+  });
+
+  /// The wire return type for FunctionApi/protocol.
+  final A2uiReturnType wireType;
+
+  /// The sealed variant name (`string`, `object`, ...).
+  final String variantName;
+
+  /// Explicit return codec for `object(codec: ...)`, if declared.
+  final CodecRef? codec;
+
+  bool get isObject => variantName == 'object';
+  bool get isAny => variantName == 'any';
+  bool get isVoid => variantName == 'void_';
+}
+
 /// How a component's children reach its builder, decided from the schema.
 enum ChildMode {
   /// `allowedChildren` is the empty list: no children, no `buildChild` param.
@@ -480,6 +502,9 @@ class FunctionModel {
     this.traits,
     this.serviceParams = const <ServiceParam>[],
     this.directParams = false,
+    this.returnCodec,
+    this.resolvedReturnCodec,
+    this.declaredReturnVariant,
   });
 
   /// The function's contract name, from the required `@A2uiGenFunction(name)`
@@ -519,6 +544,17 @@ class FunctionModel {
   /// signature. Only a model read without a body reports false, and the emitter
   /// then omits the key. Hand-built models default to true.
   final bool returnTypeDeclared;
+
+  /// The explicit codec declared on `A2uiFunctionReturn.object(codec: ...)`,
+  /// or null when no explicit return codec was declared.
+  final CodecRef? returnCodec;
+
+  /// The effective return codec after resolution (explicit or inferred by type).
+  final CodecRef? resolvedReturnCodec;
+
+  /// Declared return variant name (`string`, `object`, `any`, ...), or null when
+  /// return type was inferred.
+  final String? declaredReturnVariant;
 
   /// Whether the hand-written `call` method's Dart return type is `void`. The
   /// generated `execute` cannot `return` a void call, so a void body is forwarded

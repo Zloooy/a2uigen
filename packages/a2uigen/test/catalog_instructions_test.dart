@@ -1,61 +1,3 @@
-/// Section 1 (IMPROVEMENTS.md §1) — the catalog instructions are ASSEMBLED from
-/// the component/function contracts the catalog registers, instead of being a
-/// hand-written prompt the catalog keeps to itself.
-///
-/// ## The contract these tests pin (Step 5, implementation pending)
-///
-/// * `CatalogModel.instructions` (`lib/src/code_emitter.dart`), as produced by
-///   `PropsGenerator.resolveCatalog` / `generateLibrary`, is the **assembled
-///   text** — never the raw `@A2uiGenCatalog` field. The section order is
-///   stable:
-///   1. the optional human **preamble** (persona / tone / prohibitions — what
-///      the schema cannot say),
-///   2. the **generator-owned protocol fragment** (one text per protocol
-///      version, not a copy in each catalog): a binding is `@path`, not `path`;
-///      the `@call` form; a bound prop re-renders the component,
-///   3. one **block per registered component**, in `components:` order: contract
-///      name, `description`, each prop (name, requiredness, description, enum
-///      wire values, child / children, writable, action / call), plus
-///      `allowedChildren` / `allowedParents` when declared,
-///   4. one **block per registered function**, in `functions:` order: name,
-///      description, args, return type, `allowedCallers`,
-///      `requiresUserActivation`.
-/// * The SAME text reaches the generated Dart catalog and the catalog JSON (the
-///   JSON half is pinned in `catalog_json_export_test.dart`).
-/// * The definition-class `String get instructions` is **no longer read**.
-/// * `@A2uiGenCatalog(instructions:)` becomes the optional `preamble:`. The old
-///   spelling survives only as a legacy alias for the preamble, and a catalog
-///   that keeps BOTH a legacy `instructions:` value and an `instructions` getter
-///   fails the build naming the two sources — no silent priority, which is the
-///   bug that split the Dart catalog from the JSON once.
-///
-/// ## Why these assert structure, not a golden string
-///
-/// The exact wording of the assembled text belongs to the implementation; §1
-/// binds its *content* and *order*. Every test therefore pins which sections
-/// appear, in which order, and that each registered contract fact shows up. The
-/// one exception is the protocol fragment: it is generator-owned, so two
-/// catalogs of one version must embed the *identical* fragment.
-///
-/// ## Harness
-///
-/// The synthetic-library harness (`synthetic_library.dart`), the same layout
-/// `catalog_metadata_test.dart` uses: the annotation stand-ins under
-/// [kA2uiAnnotationCanonicalUri] (so the canonical URL checkers match), the
-/// barrel, the trusted `package:a2ui_core` file for the child/action refs, and a
-/// `package:my_app` host.
-///
-/// `synthetic_library.dart`'s `A2uiGenCatalog` stand-ins carry the §1 shape
-/// (`preamble:`, with `instructions:` kept as an optional legacy alias). This
-/// file nevertheless declares its OWN annotation stand-in, because the shared
-/// [kCanonicalAnnotationStandIns] still carries the PRE-§2 prop surface
-/// (`bindable:`, separate `@A2uiGenChild`/`@A2uiGenAction` markers) while these
-/// fixtures need the §2 carriers (`child: A2uiChild()`, `action: A2uiAction()`,
-/// `call: A2uiCall(...)`) — and its own barrel, because the shared
-/// [kCanonicalAnnotationBarrel] does not re-export those carriers.
-///
-/// These tests FAIL until the implementation lands — that is the point. They
-/// are not weakened: the assertions are the acceptance criteria.
 library;
 
 import 'package:a2uigen/src/code_emitter.dart';
@@ -68,15 +10,6 @@ import 'package:source_gen/source_gen.dart' show InvalidGenerationSourceError;
 
 import 'synthetic_library.dart';
 
-// -----------------------------------------------------------------------------
-// The Section-1 annotation stand-in (canonical URI) + barrel
-// -----------------------------------------------------------------------------
-
-/// The Step 2/3 role carriers and named-constructor annotation surface.
-/// Mirrors `package:a2uigen_annotation/lib/src/annotations.dart`: roles ride
-/// named constructors (`A2uiGenProp.action()`, `.call()`, `.child()`,
-/// `.children()`), never flat keys; `variants` carries `A2uiSchema` alternatives;
-/// `A2uiWritable<T>` is a typed parameter, not an annotation.
 const String _kCarriers = '''
 class A2uiAction {
   const A2uiAction({this.contract, this.oneOf});
@@ -146,9 +79,6 @@ class A2uiGenRef {
 }
 ''';
 
-/// The `static const spec` carriers the catalog entries and a `call:` whitelist
-/// hold (the same shape [a2uiSchemaMarkerStandIns] declares, restated here
-/// because that file also carries the OLD `A2uiGenCatalog`).
 const String _kSpecMarkers = '''
 class ComponentSpec {
   const ComponentSpec(
@@ -200,13 +130,6 @@ enum AllowedCallers {
 }
 ''';
 
-/// The Section-1 catalog annotation: `preamble:` is the new (optional) human
-/// text; `instructions:` stays spellable ONLY as a legacy alias so the build can
-/// name it in the conflict diagnostic. Neither is a component prompt any more.
-///
-/// The same shape `synthetic_library.dart`'s `A2uiGenCatalog` stand-ins carry;
-/// restated here because this file's fixture set is self-contained (it also
-/// carries the §2 role carriers the shared stand-ins do not).
 const String _kSection1CatalogStandIn = '''
 class A2uiGenCatalog {
   final String id;
@@ -230,8 +153,6 @@ class A2uiGenCatalog {
 }
 ''';
 
-/// The annotation stand-ins these fixtures resolve under
-/// [kA2uiAnnotationCanonicalUri].
 const String _kSection1AnnotationStandIns =
     '''
 $a2uiActionContractStandIn
@@ -298,8 +219,6 @@ class A2uiGenFunction {
 $_kSection1CatalogStandIn
 ''';
 
-/// The barrel for [_kSection1AnnotationStandIns] — the same re-export
-/// convention as [kCanonicalAnnotationBarrel].
 const String _kSection1Barrel = '''
 export 'src/a2ui_node.dart' show A2uiGenNode;
 export 'src/annotations.dart'
@@ -324,17 +243,10 @@ export 'src/annotations.dart'
         FunctionSpec;
 ''';
 
-// -----------------------------------------------------------------------------
-// The host fixtures
-// -----------------------------------------------------------------------------
-
-/// The SDK shells the `build`/`call` signatures mention. `A2uiGenNode` comes
-/// from the annotation barrel ([kCanonicalA2uiGenNodeStandIn]); the
-/// `ComponentImplementation` / `FunctionImplementation` bases ride in
-/// [a2uiBaseStandIns] under the trusted `package:a2ui_core` URI.
 const String _kSdkShells =
     '''
 import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2uigen_annotation/a2uigen_annotation.dart';
 
 class BuildContext {}
 
@@ -356,7 +268,6 @@ class ValidationResult {
 $a2uiBaseStandIns
 ''';
 
-/// The generated `$`-base shells the annotated implementation classes extend.
 const String _kBaseShells = '''
 abstract class \$TableComponent extends ComponentImplementation {}
 abstract class \$CardComponent extends ComponentImplementation {}
@@ -366,8 +277,6 @@ abstract class \$OpenUrlFunction extends FunctionImplementation {}
 abstract class \$ShowToastFunction extends FunctionImplementation {}
 ''';
 
-/// The hand-written enum the `align` prop carries: its **wire values** (`left`,
-/// `right`) must reach the assembled text, not just the Dart member names.
 const String _kTextAlignEnum = '''
 enum TextAlign {
   left('left'),
@@ -387,9 +296,6 @@ enum TextAlign {
 }
 ''';
 
-/// The two declarations the SIMPLE fixtures register (a leaf component and one
-/// function). Used by the groups that drive `generateLibrary`, so an emission
-/// assertion cannot fail for a reason unrelated to §1.
 const String _kSimpleDeclarations =
     '''
 $_kSdkShells
@@ -407,7 +313,7 @@ class PanelComponent extends \$PanelComponent {
   }) => throw UnimplementedError();
 }
 
-@A2uiGenFunction('showToast', returnType: A2uiReturnType.string,
+@A2uiGenFunction('showToast', returnType: A2uiFunctionReturn.string(),
     description: 'Shows a toast message.')
 class ShowToastFunction extends \$ShowToastFunction {
   const ShowToastFunction();
@@ -420,10 +326,6 @@ class ShowToastFunction extends \$ShowToastFunction {
 }
 ''';
 
-/// The full contract fixture: components covering every fact §1 says a block
-/// must carry (requiredness, enum wire values, `writable`, `child`, `children`,
-/// `action`, `call`, `allowedParents` / `allowedChildren`) and functions
-/// covering `returnType` / `allowedCallers` / `requiresUserActivation`.
 const String _kDeclarations =
     '''
 $_kSdkShells
@@ -497,7 +399,7 @@ class CallTargets {
   );
 }
 
-@A2uiGenFunction('formatPrice', returnType: A2uiReturnType.string,
+@A2uiGenFunction('formatPrice', returnType: A2uiFunctionReturn.string(),
     description: 'Formats an amount as currency.',
     allowedCallers: AllowedCallers.agentOnly)
 class FormatPriceFunction extends \$FormatPriceFunction {
@@ -512,7 +414,7 @@ class FormatPriceFunction extends \$FormatPriceFunction {
   }) => throw UnimplementedError();
 }
 
-@A2uiGenFunction('openUrl', returnType: A2uiReturnType.void_,
+@A2uiGenFunction('openUrl', returnType: A2uiFunctionReturn.void_(),
     description: 'Opens a URL in the browser.', requiresUserActivation: true)
 class OpenUrlFunction extends \$OpenUrlFunction {
   const OpenUrlFunction();
@@ -524,7 +426,7 @@ class OpenUrlFunction extends \$OpenUrlFunction {
   }) {}
 }
 
-@A2uiGenFunction('showToast', returnType: A2uiReturnType.string,
+@A2uiGenFunction('showToast', returnType: A2uiFunctionReturn.string(),
     description: 'Shows a toast message.')
 class ShowToastFunction extends \$ShowToastFunction {
   const ShowToastFunction();
@@ -537,10 +439,6 @@ class ShowToastFunction extends \$ShowToastFunction {
 }
 ''';
 
-/// The hand-written prompt the example catalog used to keep on its definition
-/// class: a multi-line retelling of the wire format the generator already
-/// derives. Fixtures use it as the "manual prompt" source — §1 stops reading it,
-/// and the assembled text must never carry it.
 const String _kManualPromptGetter = '''
   String get instructions => \'\'\'
 Build screens from these components:
@@ -554,8 +452,6 @@ when the path changes.
 \'\'\';
 ''';
 
-/// The `@A2uiGenCatalog` definition class named [className], with the §1
-/// metadata spelled through the annotation arguments only.
 String _definition(
   String className, {
   required String id,
@@ -584,8 +480,6 @@ $body
 ''';
 }
 
-/// Resolves [definitionSources] (one or more `@A2uiGenCatalog` definition
-/// classes) beside [declarations].
 Future<LibraryElement> _resolveHost(
   List<String> definitionSources, {
   String declarations = _kDeclarations,
@@ -619,8 +513,6 @@ Future<LibraryElement> _resolveHost(
   );
 }
 
-/// The class named [className] in [library], failing when the fixture declares
-/// no such class.
 InterfaceElement _class(LibraryElement library, String className) {
   final InterfaceElement? element = library.classes.firstWhereOrNull(
     (InterfaceElement klass) => klass.name == className,
@@ -629,16 +521,8 @@ InterfaceElement _class(LibraryElement library, String className) {
   return element!;
 }
 
-/// The assembled agent instructions for [model] — the text the generated Dart
-/// catalog and the catalog JSON must both carry.
-///
-/// §1 binds `CatalogModel.instructions` to be that assembled text (the JSON
-/// export reads the same field). If the implementation exposes the assembled
-/// text under another name, THIS one-line indirection is the only place to
-/// change.
 String _instructionsOf(CatalogModel model) => model.instructions;
 
-/// The assembled instructions for the single definition class [className].
 Future<String> _assembled(
   String className, {
   required List<String> definitions,
@@ -653,8 +537,6 @@ Future<String> _assembled(
   );
 }
 
-/// Asserts [markers] all appear in [text], in that order. A missing marker
-/// fails (its index is `-1`), and the reason carries the whole text.
 void _expectOrder(String text, List<String> markers) {
   int previous = -1;
   for (int i = 0; i < markers.length; i++) {
@@ -672,12 +554,6 @@ void _expectOrder(String text, List<String> markers) {
   }
 }
 
-/// The first line of [text] containing [needle] (empty when none does, which
-/// the caller's `contains` reports).
-///
-/// [after] restricts the scan to the text following that marker — the component
-/// block whose prop the assertion is about, so a word that also appears in an
-/// earlier block's description cannot be the line that comes back.
 String _lineNaming(String text, String needle, {String after = ''}) {
   final int start = after.isEmpty ? 0 : text.indexOf(after);
   expect(
@@ -691,10 +567,6 @@ String _lineNaming(String text, String needle, {String after = ''}) {
   return '';
 }
 
-/// The [width] characters of [text] from the first occurrence of [anchor];
-/// empty when the anchor is absent. [after] scopes the search to the text
-/// following that marker (a component block, so an earlier mention cannot be the
-/// window that comes back).
 String _window(
   String text,
   String anchor, {
@@ -713,9 +585,6 @@ String _window(
   return text.substring(at, end);
 }
 
-/// The generator-owned protocol fragment of [text]: everything between the end
-/// of the human [preamble] and the start of the first component block (marked by
-/// [firstContract]). Fails when the sections are out of that order.
 String _protocolFragment(
   String text, {
   required String preamble,
@@ -745,15 +614,6 @@ String _protocolFragment(
   return text.substring(start, block).trim();
 }
 
-/// The Dart string literal the generated catalog composition passes to
-/// `instructions:`, decoded back to the text the runtime catalog receives.
-///
-/// Accepts the spellings an emitter may choose for a long multi-line text:
-/// `r'''...'''`, `'''...'''`, `"""..."""`, `'...'`, `"..."` — raw prefixes and
-/// backslash escapes are undone, including `\$`. A named constant
-/// (`instructions: kEmbedCatalogInstructions` / a `const ... =` declaration) is
-/// followed to its literal, because folding the text into a constant is an
-/// equivalent emission and must not read as a failure.
 String _emittedInstructions(String source) {
   const String needle = 'instructions:';
   final int found = source.indexOf(needle);
@@ -780,7 +640,7 @@ String _emittedInstructions(String source) {
         'nor a name: ${rest.substring(0, rest.length < 40 ? rest.length : 40)}',
   );
   final String constant = name![0]!;
-  // The only regex-special character an identifier may hold is `$`.
+
   final RegExpMatch? assigned = RegExp(
     '${constant.replaceAll(r'$', r'\$')}'
     r'\s*=\s*',
@@ -795,8 +655,6 @@ String _emittedInstructions(String source) {
   return _decodeLiteral(source.substring(assigned!.end));
 }
 
-/// Decodes the Dart string literal [rest] starts with (see
-/// [_emittedInstructions]).
 String _decodeLiteral(String rest) {
   final bool raw = rest.startsWith('r');
   final int cursor = raw ? 1 : 0;
@@ -838,7 +696,6 @@ String _decodeLiteral(String rest) {
         case 'r':
           out.write('\r');
         default:
-          // `\\`, `\'`, `\"`, `\$` and friends: the escaped character itself.
           out.write(next);
       }
     } else {
@@ -848,20 +705,12 @@ String _decodeLiteral(String rest) {
   return out.toString();
 }
 
-/// [text] with the leading indentation of every line removed: the comparison
-/// form for the emitted literal, which may re-indent the assembled text when it
-/// writes it into the part file (Dart also strips a multi-line literal's base
-/// indentation, which this undoes too).
 String _dedented(String text) => text
     .split('\n')
     .map((String line) => line.replaceFirst(RegExp(r'^[ \t]+'), ''))
     .join('\n');
 
 void main() {
-  // ---------------------------------------------------------------------------
-  // 1. The annotation surface: `instructions:` is now an optional preamble.
-  // ---------------------------------------------------------------------------
-
   group('section 1 annotation surface: @A2uiGenCatalog', () {
     late LibraryElement annotationLibrary;
 
@@ -917,7 +766,7 @@ void main() {
         <String, bool>{
           'id': true,
           'components': true,
-          // §1: the old prompt is gone, so nothing may REQUIRE it.
+
           'instructions': false,
           'preamble': false,
           'functions': false,
@@ -932,10 +781,6 @@ void main() {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // 2. The assembled text: section order.
-  // ---------------------------------------------------------------------------
 
   group('assembled instructions: stable section order', () {
     late String text;
@@ -978,10 +823,6 @@ void main() {
         anyOf(contains('re-render'), contains('rerender')),
         reason: '§1.2: a bound prop re-renders the component',
       );
-      // NOTE: no assertion here that the plain `path` spelling is *contrasted*.
-      // §1.2 ("`@path`, а не `path`") binds which spelling the fragment teaches as
-      // the binding, not whether it also names the wrong one — and a fragment that
-      // shows `{"path": ...}` as a counter-example would trip any such check.
     });
 
     test(
@@ -996,10 +837,6 @@ void main() {
       },
     );
   });
-
-  // ---------------------------------------------------------------------------
-  // 3. The component blocks.
-  // ---------------------------------------------------------------------------
 
   group('assembled instructions: each component block carries its contract', () {
     late CatalogModel catalog;
@@ -1066,8 +903,6 @@ void main() {
         contains('child'),
       );
       expect(
-        // `cells` also sits inside the Table block's "How the cells align", so the
-        // scan starts at the Card block.
         _lineNaming(text, 'cells', after: 'A card container.').toLowerCase(),
         contains('child'),
       );
@@ -1078,8 +913,6 @@ void main() {
     });
 
     test('a component the catalog does not register is not described', () {
-      // The library also declares PanelComponent; the registry lists only Table
-      // and Card, so nothing about Panel may reach the text.
       expect(text, isNot(contains('A short heading')));
       expect(text, isNot(contains('PanelComponent')));
       expect(text, isNot(contains('PanelProps')));
@@ -1087,9 +920,7 @@ void main() {
 
     test('a call prop carries the whitelist', () {
       final String line = _lineNaming(text, 'command');
-      // The generator emits the callable name verbatim from the spec
-      // (`call: formatPrice`), so the needle must be matched case-sensitively —
-      // lowercasing the line would make `formatPrice` unreachable.
+
       expect(
         line,
         anyOf(contains('formatPrice'), contains('@call')),
@@ -1102,9 +933,6 @@ void main() {
 
     test('a whitelisted callable is named in its block AND gets a function '
         'block', () {
-      // `formatPrice` is both the whitelist target of `CardProps.command` and a
-      // registered function, so the assembly must mention it twice: the call
-      // slot needs the name, the function block needs the signature.
       int occurrences = 0;
       for (
         int at = text.indexOf('formatPrice');
@@ -1192,10 +1020,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 4. The function blocks.
-  // ---------------------------------------------------------------------------
-
   group('assembled instructions: each function block carries its contract', () {
     late String text;
 
@@ -1213,8 +1037,6 @@ void main() {
     });
 
     test('the function block names its return type', () {
-      // Case-insensitive: the block may spell the declared Dart type (`String`)
-      // or the wire one (`string`).
       expect(
         _window(text, 'Formats an amount as currency.').toLowerCase(),
         contains('string'),
@@ -1271,11 +1093,6 @@ void main() {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // 5. The protocol fragment belongs to the generator: one text per protocol
-  //    version, embedded identically in every catalog.
-  // ---------------------------------------------------------------------------
 
   group('the protocol fragment is shared, not copied per catalog', () {
     late String first;
@@ -1338,10 +1155,6 @@ void main() {
       expect(second, isNot(contains('Be terse.')));
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // 6. Assembly follows the registry.
-  // ---------------------------------------------------------------------------
 
   group('the assembly is per catalog, from the registered contracts', () {
     late String tablesOnly;
@@ -1413,9 +1226,7 @@ void main() {
             ),
           ],
         );
-        // The protocol fragment leads, then the component block, then the
-        // function block. (`A short heading` is Panel's prop line — the anchor,
-        // because the fragment itself may name no component.)
+
         _expectOrder(text, <String>['@path', 'showToast']);
         expect(text, contains('A short heading'));
       },
@@ -1447,10 +1258,6 @@ void main() {
       },
     );
   });
-
-  // ---------------------------------------------------------------------------
-  // 7. The definition-class `instructions` getter is not read.
-  // ---------------------------------------------------------------------------
 
   group('the definition-class instructions getter is no longer read', () {
     test('a getter value never reaches the assembled text', () async {
@@ -1507,10 +1314,6 @@ void main() {
     );
   });
 
-  // ---------------------------------------------------------------------------
-  // 8. D19: preamble vs instructions are mutually exclusive.
-  // ---------------------------------------------------------------------------
-
   group('catalog instructions/preamble conflicts (D19)', () {
     test('a `preamble:` value plus an `instructions:` value is a build error', () async {
       final LibraryElement library = await _resolveHost(<String>[
@@ -1544,28 +1347,26 @@ void main() {
       );
     });
 
-    test('an `instructions:` value alone is the exact catalog text (D19)', () async {
-      // D19: `instructions` is the exact catalog document text, not a preamble.
-      final String text = await _assembled(
-        'ExactInstructionsCatalogDefinition',
-        declarations: _kSimpleDeclarations,
-        definitions: <String>[
-          _definition(
-            'ExactInstructionsCatalogDefinition',
-            id: 'exact-instructions-catalog',
-            legacyInstructions: 'Exact catalog instructions.',
-            components: 'components: [PanelComponent.spec]',
-            functions: 'functions: [ShowToastFunction.spec]',
-          ),
-        ],
-      );
-      expect(text, equals('Exact catalog instructions.'));
-    });
+    test(
+      'an `instructions:` value alone is the exact catalog text (D19)',
+      () async {
+        final String text = await _assembled(
+          'ExactInstructionsCatalogDefinition',
+          declarations: _kSimpleDeclarations,
+          definitions: <String>[
+            _definition(
+              'ExactInstructionsCatalogDefinition',
+              id: 'exact-instructions-catalog',
+              legacyInstructions: 'Exact catalog instructions.',
+              components: 'components: [PanelComponent.spec]',
+              functions: 'functions: [ShowToastFunction.spec]',
+            ),
+          ],
+        );
+        expect(text, equals('Exact catalog instructions.'));
+      },
+    );
   });
-
-  // ---------------------------------------------------------------------------
-  // 9. The generated Dart catalog carries the assembled text.
-  // ---------------------------------------------------------------------------
 
   group('the generated catalog embeds the assembled text', () {
     late String generated;
@@ -1590,10 +1391,6 @@ void main() {
     });
 
     test('every assembled line reaches the part file', () {
-      // Read off the DECODED literal, so no escaping spelling (`\$`, `\'`, a raw
-      // literal) can make a present line look absent. The whole-text equality is
-      // pinned by the next test; this one only makes a partial emission name the
-      // line that got lost.
       final String emitted = _dedented(_emittedInstructions(generated));
       final List<String> lines = _dedented(assembled)
           .split('\n')
@@ -1639,11 +1436,6 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // 10. The §1 criterion: editing a prop description updates the catalog with
-  //     the catalog file itself unchanged.
-  // ---------------------------------------------------------------------------
-
   group('a prop description edit updates the catalog, not the catalog file', () {
     const String definition = 'DriftCatalogDefinition';
     final String before = _kSimpleDeclarations;
@@ -1661,8 +1453,7 @@ void main() {
         components: 'components: [PanelComponent.spec]',
         functions: 'functions: [ShowToastFunction.spec]',
       );
-      // The catalog source is the SAME string in both runs: nothing in the
-      // catalog changes, only the prop's `description:`.
+
       final LibraryElement oldLibrary = await _resolveHost(<String>[
         catalogSource,
       ], declarations: before);

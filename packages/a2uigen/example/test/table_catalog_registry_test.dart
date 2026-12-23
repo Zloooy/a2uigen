@@ -4,8 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:example/table_catalog.dart';
 
 void main() {
-  // The three arguments are REQUIRED: `Schema.fromMap` is non-const, so the
-  // generated registries cannot be defaults.
   test(
     'the generated catalog registry composes into a CatalogImplementation',
     () {

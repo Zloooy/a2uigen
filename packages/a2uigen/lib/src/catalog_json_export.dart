@@ -124,12 +124,10 @@ Future<CatalogJsonExportResult> generateCatalogJson({
       'Project directory does not exist: "$projectPath".',
     );
   }
-  final io.File packageConfig = io.File(
-    p.join(projectPath, '.dart_tool', 'package_config.json'),
-  );
+  final io.File packageConfig = _findPackageConfig(projectPath);
   if (!packageConfig.existsSync()) {
     throw CatalogJsonExportException(
-      'Missing package config: "${packageConfig.path}". '
+      'Missing package config: "${p.join(projectPath, '.dart_tool', 'package_config.json')}". '
       'Run `dart pub get` or `flutter pub get` in the project directory to '
       'generate .dart_tool/package_config.json.',
     );
@@ -948,11 +946,30 @@ void _mergeFunctionTraits(
   }
 }
 
+io.File _findPackageConfig(String projectPath) {
+  io.Directory dir = io.Directory(p.normalize(p.absolute(projectPath)));
+  for (int i = 0; i < 8; i++) {
+    final io.File candidate = io.File(
+      p.join(dir.path, '.dart_tool', 'package_config.json'),
+    );
+    if (candidate.existsSync()) return candidate;
+    final io.Directory parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  return io.File(p.join(projectPath, '.dart_tool', 'package_config.json'));
+}
+
 void _normalizePackageConfig(String projectPath) {
-  final io.File configFile = io.File(
-    p.join(projectPath, '.dart_tool', 'package_config.json'),
-  );
+  final io.File configFile = _findPackageConfig(projectPath);
   if (!configFile.existsSync()) return;
+  // Only normalize a config that belongs to the project itself; never mutate
+  // a workspace-root config discovered by walking up.
+  final String normalizedProject = p.normalize(p.absolute(projectPath));
+  final String normalizedConfig = p.normalize(configFile.path);
+  if (!p.isWithin(normalizedProject, normalizedConfig)) {
+    return;
+  }
   Map<String, Object?> decoded;
   try {
     decoded = jsonDecode(configFile.readAsStringSync()) as Map<String, Object?>;

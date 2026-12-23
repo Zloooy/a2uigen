@@ -71,7 +71,7 @@ void main() {
     expect(find.text('Name'), findsOneWidget);
     expect(find.text('Role'), findsOneWidget);
     expect(find.text('Team'), findsOneWidget);
-    expect(find.byType(DataRow), findsNothing); // body always empty: no DataRow
+    expect(find.byType(DataRow), findsNothing);
   });
 
   test('deleting every surface clears the model', () {
@@ -105,16 +105,12 @@ void main() {
 
   testWidgets('the Button renders its label and its onPress calls alert, '
       'showing the modal', (WidgetTester tester) async {
-    // Core behaviour: a Button draws its `label`; pressing it runs the
-    // `onPress` functionCall to `alert`, popping a modal that shows the text.
     final processor = MessageProcessor<ComponentImplementation>(
       catalogs: [tableCatalog],
       defaultVersion: A2uiProtocolVersion.v1_0,
     );
     addTearDown(processor.dispose);
 
-    // The app installs this in `main.dart`; a test points it at the pumped
-    // Navigator and resets it so it never leaks into another test.
     alertDialogHandler = (String text) {
       showDialog<void>(
         context: tester.element(find.byType(A2uiSurface)),
@@ -152,9 +148,8 @@ void main() {
       ),
     );
 
-    expect(find.text('Say hello'), findsOneWidget); // the button's own text
+    expect(find.text('Say hello'), findsOneWidget);
 
-    // Pressing it runs the action; the alert modal appears with the text.
     await tester.tap(find.text('Say hello'));
     await tester.pumpAndSettle();
     expect(find.text('Hello from the agent'), findsOneWidget);
@@ -189,7 +184,7 @@ void main() {
     );
 
     expect(find.text('Just a label'), findsOneWidget);
-    // No onPress: the OutlinedButton is drawn disabled (onPressed == null).
+
     final OutlinedButton button = tester.widget<OutlinedButton>(
       find.byType(OutlinedButton),
     );
@@ -198,8 +193,6 @@ void main() {
 
   testWidgets('a Column root holding a Table and a Button renders both and '
       'the Button still calls alert', (WidgetTester tester) async {
-    // The shape the graph validator accepts (no orphan): a Column root with a
-    // Table and Button as children — the reason the catalog declares a Column.
     final processor = MessageProcessor<ComponentImplementation>(
       catalogs: [tableCatalog],
       defaultVersion: A2uiProtocolVersion.v1_0,
@@ -253,12 +246,10 @@ void main() {
       ),
     );
 
-    // Both children render under the Column root.
     expect(find.text('Name'), findsOneWidget);
     expect(find.text('Role'), findsOneWidget);
     expect(find.text('Notify'), findsOneWidget);
 
-    // The nested Button's onPress still resolves and calls alert.
     await tester.tap(find.text('Notify'));
     await tester.pumpAndSettle();
     expect(find.text('Roster ready'), findsOneWidget);
@@ -304,7 +295,6 @@ void main() {
       ),
     );
 
-    // The body cells render (the DataTable draws one row per entry).
     expect(find.text('Ada'), findsOneWidget);
     expect(find.text('Eng'), findsOneWidget);
     expect(find.text('Grace'), findsOneWidget);
@@ -349,7 +339,7 @@ void main() {
     expect(find.text('Left'), findsOneWidget);
     expect(find.text('Inside'), findsOneWidget);
     expect(find.byType(Card), findsOneWidget);
-    // The Row lays the two children side by side: same vertical centre.
+
     final left = tester.getCenter(find.text('Left'));
     final inside = tester.getCenter(find.text('Inside'));
     expect(left.dy, closeTo(inside.dy, 1));
@@ -487,13 +477,11 @@ void main() {
       ),
     );
 
-    // The path is unset: the Text shows nothing yet.
     expect(find.text('Hello!'), findsNothing);
 
     await tester.tap(find.text('Greet'));
     await tester.pumpAndSettle();
 
-    // setData wrote the path and the bound Text re-rendered.
     expect(find.text('Hello!'), findsOneWidget);
   });
 
@@ -569,7 +557,7 @@ void main() {
     );
 
     expect(find.text('How long'), findsOneWidget);
-    // Tapping opens the Material time picker.
+
     await tester.tap(find.text('How long'), warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(find.text('Select time'), findsOneWidget);
@@ -578,9 +566,6 @@ void main() {
   testWidgets('a CheckBox with a literal value renders disabled', (
     WidgetTester tester,
   ) async {
-    // `value` is a literal, not an `@path` binding, so the SDK's binder gives
-    // a plain ResolvedBinding: raw.writable('value') is null, the generated
-    // canWriteValue is false, and the builder passes onChanged: null.
     final processor = MessageProcessor<ComponentImplementation>(
       catalogs: [tableCatalog],
       defaultVersion: A2uiProtocolVersion.v1_0,
@@ -612,14 +597,13 @@ void main() {
 
     expect(find.text('Locked'), findsOneWidget);
     final Checkbox box = tester.widget<Checkbox>(find.byType(Checkbox));
-    // The literal still reads through: the box shows it, disabled.
+
     expect(box.value, isTrue);
     expect(box.onChanged, isNull);
-    // Nothing to tap: with `onChanged: null` the Checkbox draws no ink response
-    // and the label's GestureDetector gets a null onTap, so a tap is inert.
+
     await tester.tap(find.text('Locked'), warnIfMissed: false);
     await tester.pumpAndSettle();
-    // The literal is not a data path, so there is nowhere for a write to land.
+
     expect(surface.dataModel.get('/locked'), isNull);
   });
 
@@ -658,20 +642,10 @@ void main() {
     final TextField field = tester.widget<TextField>(find.byType(TextField));
     expect(field.enabled, isFalse);
     expect(field.controller?.text, 'Ada');
-    // The literal renders as the field's own text, and with `enabled: false`
-    // there is no way for an edit to reach the writer.
+
     expect(find.text('Ada'), findsOneWidget);
     expect(surface.dataModel.get('/name'), isNull);
   });
-
-  // NOTE: The checkBoxPropsFrom / textFieldPropsFrom unit-test groups from the
-  // old API have been removed. In the new directParams API, there are no
-  // separate xxxPropsFrom functions or XxxProps classes — writable fields are
-  // A2uiWritable<T> parameters passed directly to the component's build method.
-  // The writable behavior (getter, setter, canWriteValue) is now tested through
-  // the widget tests above (CheckBox toggle, TextField edit) which exercise the
-  // full composition path: catalog → renderer → component build with
-  // A2uiWritable parameters.
 
   testWidgets('startTimer ticks into the data model and stopTimer stops it', (
     WidgetTester tester,
@@ -739,11 +713,10 @@ void main() {
 
     await tester.tap(find.text('Start'));
     await tester.pump();
-    // Starting resets the path to zero, with its clock beside it.
+
     expect(surface.dataModel.get('/timers/quiz'), 0);
     expect(surface.dataModel.get('/timers/quiz-clock'), '00:00');
 
-    // Let the periodic timer tick twice.
     await tester.pump(const Duration(seconds: 2));
     expect(surface.dataModel.get('/timers/quiz'), 1);
     expect(surface.dataModel.get('/timers/quiz-clock'), '00:01');
@@ -753,7 +726,7 @@ void main() {
     expect(appTimers, isEmpty);
     final int? stopped = surface.dataModel.get('/timers/quiz') as int?;
     await tester.pump(const Duration(seconds: 3));
-    // Stopped: the last value stays and no further tick lands.
+
     expect(surface.dataModel.get('/timers/quiz'), stopped);
   });
 
@@ -812,17 +785,14 @@ void main() {
 
     await tester.tap(find.text('Start'));
     await tester.pump();
-    // Starting shows the full duration, not zero.
+
     expect(surface.dataModel.get('/timers/quiz'), 3);
     expect(find.text('00:03'), findsOneWidget);
 
-    // Tick down: 2, then 1.
     await tester.pump(const Duration(seconds: 2));
     expect(surface.dataModel.get('/timers/quiz'), 1);
     expect(find.text('00:01'), findsOneWidget);
 
-    // The third tick reaches zero and the timer cancels itself: the Text
-    // shows 00:00 and no further tick lands.
     await tester.pump(const Duration(seconds: 1));
     expect(surface.dataModel.get('/timers/quiz'), 0);
     expect(find.text('00:00'), findsOneWidget);
@@ -891,10 +861,9 @@ void main() {
 
     await tester.tap(find.text('Start'));
     await tester.pump();
-    // 65 seconds renders as 01:05 before the first tick.
+
     expect(find.text('01:05'), findsOneWidget);
 
-    // Two ticks later the Text re-rendered with the new value.
     await tester.pump(const Duration(seconds: 2));
     expect(surface.dataModel.get('/timers/quiz'), 63);
     expect(find.text('01:03'), findsOneWidget);

@@ -1,41 +1,3 @@
-/// Contract tests for Step S3.3 — Check mode and determinism (D2 / D25), for
-/// the **export direction**: `generateCatalogJson(..., check: ...)` and
-/// `bin/generate_catalog_json.dart --check`.
-///
-/// D2 binds the equality the check mode compares under:
-///
-/// * parse, sort object keys recursively;
-/// * compare `allOf` arrays as **unordered sets** of their canonical members;
-/// * numbers compare **by value** (an integer-valued double is that integer).
-///
-/// D25 binds determinism: the exported document depends only on the source and
-/// the options, so two consecutive runs write identical files, and `--check`
-/// regenerates in memory, compares with the file on disk, and exits `1` on any
-/// difference — without writing.
-///
-/// ## Split of ownership
-///
-/// The props direction of the same step (`props_from_schema --check`, the
-/// coverage report, and the emitter-side `PropsCoverageReport` counters) is
-/// pinned in `props_from_schema_cli_test.dart` and
-/// `props_class_emitter_test.dart`. This file owns the export direction plus
-/// the D2 canonicalization primitives (`canonicalizeCatalogJson` /
-/// `catalogJsonEquals`) that both check modes share.
-///
-/// Every case in sections (1)–(3) is a **behavior** test: it runs the real
-/// exporter over a real on-disk fixture package (the same `writeProjectFixture`
-/// harness `catalog_json_export_test.dart` uses) and asserts the outcome — no
-/// golden text, no weakened assertion. Section (4) pins the `bin/` wiring,
-/// because that CLI cannot be spawned as a subprocess here: its import closure
-/// reaches `package:flutter` through `a2ui_core`, and the Flutter SDK's Dart
-/// sources are not compilable on the bare VM. The props CLI, which has no
-/// Flutter dependency, IS spawned for real, in
-/// `props_from_schema_cli_test.dart`.
-///
-/// Run:
-/// ```
-/// cd packages/a2uigen && fvm dart test test/catalog_json_check_test.dart
-/// ```
 @Timeout(Duration(minutes: 8))
 library;
 
@@ -47,26 +9,18 @@ import 'package:test/test.dart';
 
 import 'catalog_export_fixture.dart';
 
-/// The single-catalog fixture's exported document name inside an output dir.
 const String kSingleExportName = 'table_catalog_definition.json';
 
-/// A JSON-Schema pointer into the document's own `$defs`, spelled so the `$`
-/// survives outside a raw literal.
 final String _localRef = '#/\$defs/';
 
-/// `common_types.json#/$defs/<name>`.
 String _commonRef(String name) => 'common_types.json#/\$defs/$name';
 
-/// A deep copy of [document] through JSON.
 Map<String, Object?> _copy(Map<String, Object?> document) =>
     jsonDecode(jsonEncode(document)) as Map<String, Object?>;
 
-/// Encodes [value] as the pretty JSON text the exporter writes.
 String _pretty(Object? value) =>
     '${const JsonEncoder.withIndent('  ').convert(value)}\n';
 
-/// Writes a fresh single-catalog fixture project and runs the exporter into
-/// `<project>/out`. Returns the project directory.
 Future<io.Directory> exportSingle({
   bool pretty = true,
   List<String> selectors = const <String>[],
@@ -83,13 +37,11 @@ Future<io.Directory> exportSingle({
   return project;
 }
 
-/// The exported document of a fresh single-catalog run, decoded from disk.
 Future<Map<String, Object?>> exportedDocument({bool pretty = true}) async {
   final io.Directory project = await exportSingle(pretty: pretty);
   return readExportedJson('${project.path}/out/$kSingleExportName');
 }
 
-/// A single-catalog fixture project plus the document exported into its `out`.
 Future<({io.Directory project, Map<String, Object?> document})>
 projectWithExport() async {
   final io.Directory project = await exportSingle();
@@ -99,12 +51,10 @@ projectWithExport() async {
   );
 }
 
-/// The `components.<name>` schema of [document].
 Map<String, Object?> componentOf(Map<String, Object?> document, String name) =>
     (document['components']! as Map<String, Object?>)[name]!
         as Map<String, Object?>;
 
-/// Runs the exporter over [project] in check mode.
 Future<CatalogJsonExportResult> checkRun(
   io.Directory project, {
   String? checkFile,
@@ -122,10 +72,6 @@ Future<CatalogJsonExportResult> checkRun(
 );
 
 void main() {
-  // ---------------------------------------------------------------------------
-  // (1) D2: the canonical form itself
-  // ---------------------------------------------------------------------------
-
   group('canonicalizeCatalogJson: the D2 canonical form', () {
     test('object keys are sorted recursively, at every depth', () {
       final Object? out = canonicalizeCatalogJson(<String, Object?>{
@@ -432,10 +378,6 @@ void main() {
     );
   });
 
-  // ---------------------------------------------------------------------------
-  // (2) D25: two consecutive runs write identical files
-  // ---------------------------------------------------------------------------
-
   group('generateCatalogJson is deterministic (D25)', () {
     test('two consecutive runs write byte-identical documents', () async {
       final io.Directory first = await exportSingle();
@@ -491,10 +433,6 @@ void main() {
     );
   });
 
-  // ---------------------------------------------------------------------------
-  // (3) `generateCatalogJson --check <file>` — library level
-  // ---------------------------------------------------------------------------
-
   group('generateCatalogJson check mode', () {
     test(
       'a file that matches the export passes and is left untouched',
@@ -522,7 +460,7 @@ void main() {
       () async {
         final ({io.Directory project, Map<String, Object?> document}) fixture =
             await projectWithExport();
-        // Re-serialize with every object's keys in reverse order.
+
         Object? reverse(Object? value) {
           if (value is Map) {
             return <String, Object?>{
@@ -692,7 +630,7 @@ void main() {
         projectDirectory: project.path,
         outputDirectory: output,
       );
-      // Break exactly one of the two documents.
+
       final String cardPath = '$output/card_catalog_definition.json';
       final Map<String, Object?> card = _copy(
         jsonDecode(io.File(cardPath).readAsStringSync())
@@ -750,8 +688,6 @@ void main() {
     });
 
     test('an option change is a difference the check reports', () async {
-      // The document is a function of the source AND the options (D25), so a
-      // file exported under one option set must fail a check run under another.
       final io.Directory project = await exportSingle();
       await expectLater(
         checkRun(project, protocolVersionOverride: '1.0'),
@@ -768,19 +704,6 @@ void main() {
       );
     });
   });
-
-  // ---------------------------------------------------------------------------
-  // (4) The CLI surface: the `--check` argument form and the exit code it
-  //     produces
-  //
-  // The exit-code half of the contract is pinned by reading `bin/`'s source:
-  // the CLI cannot be spawned as a subprocess in this environment, because its
-  // import closure reaches `package:flutter` through `a2ui_core` /
-  // `a2ui_flutter` / `material_ui`, and the Flutter SDK's Dart sources are not
-  // compilable on the bare VM (`dart:ui` is untranslatable). The BEHAVIOR the
-  // CLI delegates to — compare under D2, exit 1 on a difference, never write —
-  // is pinned for real in section (3) above, against the exporter itself.
-  // ---------------------------------------------------------------------------
 
   group('the generate_catalog_json CLI wires --check through', () {
     late final String cliSource;
@@ -806,9 +729,6 @@ void main() {
     });
 
     test('a check difference is reported on stderr and exits 1', () {
-      // The acceptance criterion is an EXIT CODE, so the bin entry point is
-      // pinned to produce exactly 1 for the exception the library throws on a
-      // check difference — not a generic non-zero, and not a rethrow.
       final RegExp catches = RegExp(
         r'on CatalogJsonExportException catch \((\w+)\) \{',
       );
@@ -820,8 +740,7 @@ void main() {
             'the CLI must catch CatalogJsonExportException — the throw '
             'check mode produces on any difference',
       );
-      // The handler body, taken to its closing brace at the start of a line
-      // (a naive `[^}]*` stops at the first inner block's brace).
+
       final String body = cliSource.substring(match!.end);
       final int end = body.indexOf('\n  }');
       expect(end, isNonNegative, reason: 'unbalanced handler in the CLI');

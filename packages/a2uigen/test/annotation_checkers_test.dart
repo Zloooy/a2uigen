@@ -1,19 +1,3 @@
-/// Contract tests for the canonical-URI annotation checkers
-/// (`lib/src/annotation_checkers.dart`): one `const TypeChecker.fromUrl` per
-/// marker against `package:a2uigen_annotation`'s canonical declaring URI, never
-/// the barrel and never by name. The pipeline must recognize canonical-URI
-/// annotations (direct or via the barrel), reject same-named annotations from
-/// a FOREIGN library with `InvalidGenerationSourceError` naming both URIs plus
-/// "did you import `package:a2uigen_annotation`?", and fold arguments from the
-/// declaration AST ONLY when the URL checker matched but
-/// `computeConstantValue()` is null.
-///
-/// Harness: [resolveSyntheticLibraryWith] registers stand-ins on disk as a
-/// package tree so they can carry the canonical or a foreign URI.
-///
-/// Step 2/3 migration: all host fixtures use the new named-parameter API shape
-/// where props live directly on the build/call method's named parameters.
-/// Services are injected by declared type. No Props/Args carrier classes.
 library;
 
 import 'package:a2uigen/src/annotation_checkers.dart';
@@ -25,8 +9,6 @@ import 'package:source_gen/source_gen.dart';
 
 import 'synthetic_library.dart';
 
-/// The twelve markers with the checker constant each must expose, and the
-/// canonical URI fragment each checker must be spelled with.
 const Map<String, String> _kMarkerToCheckerName = <String, String>{
   'A2uiGenProps': 'a2uiPropsChecker',
   'A2uiGenProp': 'a2uiPropChecker',
@@ -42,16 +24,12 @@ const Map<String, String> _kMarkerToCheckerName = <String, String>{
   'FunctionSpec': 'functionSpecChecker',
 };
 
-/// The canonical declaring URI every checker's `fromUrl` must name.
 const String _kCanonical = kA2uiAnnotationCanonicalUri;
 
-/// The foreign URI the negative fixtures declare same-named annotations under.
 const String _kForeign = kForeignAnnotationUri;
 
-/// The phrase the foreign-annotation failure must contain (pinned verbatim).
 const String _kImportHint = 'did you import `package:a2uigen_annotation`?';
 
-/// SDK shells a component/function fixture needs, declared in the HOST library.
 const String _kHostSdkShells = '''
 class BuildContext {}
 
@@ -82,8 +60,6 @@ class FunctionImplementation extends FunctionApi {
 }
 ''';
 
-/// Resolves the canonical stand-ins (plus barrel) and returns the annotation
-/// library's [LibraryElement].
 Future<LibraryElement> _resolveCanonicalAnnotationLibrary() =>
     resolveSyntheticLibraryWith(const <SyntheticFile>[
       SyntheticFile(_kCanonical, kCanonicalAnnotationStandIns),
@@ -94,21 +70,15 @@ Future<LibraryElement> _resolveCanonicalAnnotationLibrary() =>
       ),
     ], entryUri: _kCanonical);
 
-/// The `TypeChecker` source-URI spelling [checker] reports (`toString()`).
 String _checkerUrl(TypeChecker checker) => checker.toString();
 
 void main() {
-  // =========================================================================
-  // URI-spelling pin on ONE marker.
-  // =========================================================================
-
   group('URI spelling pinned on one marker: A2uiGenComponent', () {
     setUpAll(() async {
       await _resolveCanonicalAnnotationLibrary();
     });
 
     test('the checker is spelled with the canonical URI, not the barrel', () {
-      // fromUrl normalizes `package:` to `asset:` form.
       expect(
         _checkerUrl(a2uiComponentChecker),
         'asset:a2uigen_annotation/lib/src/annotations.dart#A2uiGenComponent',
@@ -117,7 +87,7 @@ void main() {
             '$_kCanonical#A2uiGenComponent, never the barrel '
             'package:a2uigen_annotation/a2uigen_annotation.dart',
       );
-      // The barrel spelling must NOT be what the checker reports.
+
       expect(
         _checkerUrl(a2uiComponentChecker),
         isNot(contains('a2uigen_annotation.dart#A2uiGenComponent')),
@@ -127,7 +97,6 @@ void main() {
     test(
       'an element annotated via the barrel re-export still matches',
       () async {
-        // export redirects normalize to the declaring URI, so the checker hits.
         final LibraryElement host = await resolveSyntheticLibraryWith(
           <SyntheticFile>[
             const SyntheticFile(_kCanonical, kCanonicalAnnotationStandIns),
@@ -170,7 +139,6 @@ class TableComponent extends \$TableComponent {
 
     test('an element annotated by a same-named class in a different file does '
         'not match', () async {
-      // same name, DIFFERENT declaring file: the checker keys on the URI.
       final LibraryElement host = await resolveSyntheticLibraryWith(
         <SyntheticFile>[
           const SyntheticFile(_kForeign, kForeignAnnotationStandIns),
@@ -203,10 +171,6 @@ class TableComponent extends \$TableComponent {
     });
   });
 
-  // =========================================================================
-  // The full twelve-marker group.
-  // =========================================================================
-
   group('all twelve markers: canonical URI checker matches', () {
     late LibraryElement annotations;
 
@@ -214,7 +178,6 @@ class TableComponent extends \$TableComponent {
       annotations = await _resolveCanonicalAnnotationLibrary();
     });
 
-    // Keyed by marker so the loop can name an offending constant.
     final Map<String, TypeChecker> checkers = <String, TypeChecker>{
       'A2uiGenProps': a2uiPropsChecker,
       'A2uiGenProp': a2uiPropChecker,
@@ -282,15 +245,7 @@ class TableComponent extends \$TableComponent {
     });
   });
 
-  // =========================================================================
-  // Negative test per marker (12 total): foreign same-named annotation is
-  // rejected and FAILS the build naming both URIs + the import hint.
-  // =========================================================================
-
   group('foreign same-named annotations are rejected per marker', () {
-    /// Host fixture per marker: an element carrying the foreign annotation in
-    /// the position the pipeline reads it. Uses named params with services
-    /// injected by type (Step 2/3 shape).
     String hostWith(String annotationUse, {String extra = ''}) =>
         '''
 import 'package:my_app/annotations.dart';
@@ -309,7 +264,6 @@ class TableComponent extends \$TableComponent {
 }
 ''';
 
-    /// Resolves [source] as a host library importing the foreign stand-ins.
     Future<InterfaceElement> hostElement(
       String source,
       String className,
@@ -324,12 +278,6 @@ class TableComponent extends \$TableComponent {
       return classNamed(host, className);
     }
 
-    // Marker → (annotation use, extra source). Each use is spelled with
-    // the SAME name as the canonical marker but resolves to the foreign lib.
-    // In Step 2/3, field-level markers like @A2uiGenWritable/@A2uiGenChild etc.
-    // are removed; their checkers still exist for backward-compat detection.
-    // The fixtures place them on the component class itself since there is no
-    // separate Props carrier class anymore.
     const Map<String, ({String use, String extra})>
     fixtures = <String, ({String use, String extra})>{
       'A2uiGenProps': (use: '@A2uiGenProps()', extra: ''),
@@ -346,9 +294,7 @@ class TableComponent extends \$TableComponent {
         use: '@A2uiGenCatalog(id: \'c\', instructions: \'i\', components: [])',
         extra: '',
       ),
-      // Field-level markers: placed on the component class as metadata since
-      // there is no separate Props carrier. The checker should still reject
-      // them regardless of placement.
+
       'A2uiGenWritable': (
         use: '@A2uiGenComponent(\'Table\', allowedChildren: [])',
         extra: '@A2uiGenWritable()\n',
@@ -388,7 +334,6 @@ class TableComponent extends \$TableComponent {
           'TableComponent',
         );
 
-        // 1. The checker never matches the foreign annotation or declaration.
         final TypeChecker checker = switch (marker) {
           'A2uiGenProps' => a2uiPropsChecker,
           'A2uiGenProp' => a2uiPropChecker,
@@ -404,7 +349,7 @@ class TableComponent extends \$TableComponent {
           'FunctionSpec' => functionSpecChecker,
           _ => throw StateError('unknown marker $marker'),
         };
-        // The annotation TYPE resolves to the foreign declaration.
+
         for (final ElementAnnotation meta in element.metadata.annotations) {
           final Element? target = meta.element;
           final InterfaceElement? klass = switch (target) {
@@ -423,12 +368,9 @@ class TableComponent extends \$TableComponent {
           }
         }
 
-        // 2. The pipeline FAILS the build naming both URIs + the import hint.
         final PropsReader reader = PropsReader();
         Object? error;
         try {
-          // components/functions go through the reader; field markers ride the
-          // component route.
           switch (marker) {
             case 'A2uiGenFunction':
               reader.readFunction(element);
@@ -461,16 +403,10 @@ class TableComponent extends \$TableComponent {
     }
   });
 
-  // =========================================================================
-  // AST-fold fallback: URL checker matched but computeConstantValue() is null —
-  // the ONLY legitimate fallback.
-  // =========================================================================
-
   group('AST-fold fallback: checker matched, constant unresolvable', () {
     test(
       'the non-const stand-in annotation still matches the URL checker',
       () async {
-        // The trigger condition: element resolves but the constant does not.
         final LibraryElement annotations = await resolveSyntheticLibraryWith(
           const <SyntheticFile>[
             SyntheticFile(
@@ -490,11 +426,6 @@ class TableComponent extends \$TableComponent {
 
     test('the reader folds the annotation arguments from the AST when the '
         'constant cannot be computed', () async {
-      // Non-const A2uiGenComponent: the constant never folds, so the reader must
-      // read name/allowedChildren off the AST — never keyed on name. The
-      // harness fully resolves every synthetic file so ElementAnnotation.element
-      // is nameable; the constant stays unresolvable, preserving the trigger.
-      // Step 2/3 shape: props live directly on build() named params.
       final LibraryElement host = await resolveSyntheticLibraryWith(
         <SyntheticFile>[
           const SyntheticFile(
@@ -530,7 +461,6 @@ class TableComponent extends \$TableComponent {
         fullyResolveAllFiles: true,
       );
 
-      // Sanity: the annotation constant genuinely does not compute.
       final InterfaceElement component = classNamed(host, 'TableComponent');
       final bool anyConstantComputed = component.metadata.annotations
           .map((ElementAnnotation a) => a.computeConstantValue())
@@ -548,8 +478,7 @@ class TableComponent extends \$TableComponent {
       final PropsModel model = PropsReader().readProps(component);
       expect(model.componentName, 'Table');
       expect(model.allowedChildren, isEmpty);
-      // In Step 2/3, propsClassName equals the component class name since
-      // there is no separate Props carrier class.
+
       expect(model.propsClassName, 'TableComponent');
       expect(
         model.fields.map((PropFieldEntry f) => f.name),
@@ -559,8 +488,6 @@ class TableComponent extends \$TableComponent {
 
     test('a FOREIGN same-named annotation whose constant also cannot fold '
         'still fails the build (fold is never keyed on name alone)', () async {
-      // Negative twin: unresolvable constant + foreign URI = rejection, not a
-      // name-keyed AST fold.
       final LibraryElement host = await resolveSyntheticLibraryWith(
         <SyntheticFile>[
           const SyntheticFile(

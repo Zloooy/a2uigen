@@ -23,13 +23,19 @@ import 'package:meta/meta.dart' show internal;
 import 'package:source_gen/source_gen.dart';
 
 import 'package:a2uigen_annotation/annotations.dart'
-    show ActionContract, CallContract, FunctionSpec;
+    show ActionContract, CallContract, FunctionSpec, A2uiFunctionReturn;
 
 import 'annotation_checkers.dart';
 import 'const_eval.dart';
 import 'element_reader.dart';
 import 'props_model.dart'
-    show A2uiReturnType, AllowedCallers, CodecRef, CodecRefKind, FunctionModel;
+    show
+        A2uiReturnType,
+        AllowedCallers,
+        CodecRef,
+        CodecRefKind,
+        FunctionModel,
+        ReturnAnnotation;
 import 'props_reader.dart';
 import 'schema_assembler.dart';
 
@@ -95,10 +101,8 @@ class FunctionAnnotation {
   final String? name;
 
   /// The annotation's `returnType:` as spelled, or null when the argument is
-  /// absent (or folds to nothing: a member the published vocabulary does not
-  /// declare, or one spelled for a foreign enum class). `PropsReader` treats a
-  /// null as "infer it from the body's Dart signature".
-  final A2uiReturnType? returnType;
+  /// absent. `PropsReader` treats a null as "infer it from the body's Dart signature".
+  final ReturnAnnotation? returnType;
   final String? description;
   final AllowedCallers? allowedCallers;
   final bool? requiresUserActivation;
@@ -320,12 +324,17 @@ class AnnotationReader {
     // ambiguity.
     _functionConstant = value;
     try {
+      final String className = functionClass.name ?? '';
       if (value == null) {
         return FunctionAnnotation(
           name: args!.positional.isNotEmpty
               ? args.positional.first as String?
               : null,
-          returnType: _returnTypeFromExpression(args.named('returnType')),
+          returnType: _returnTypeFromExpression(
+            args.named('returnType'),
+            element: functionClass,
+            className: className,
+          ),
           description: args.fields['description'] as String?,
           allowedCallers: _allowedCallersFromExpression(
             args.named('allowedCallers'),
@@ -334,12 +343,19 @@ class AnnotationReader {
               args.fields['requiresUserActivation'] as bool?,
         );
       }
-      // The constant folds `returnType:` directly; when the same-named-enum
-      // ambiguity null-folds it, the AST expression recovers the member by
-      // declared class name. An absent argument reads as null.
-      final A2uiReturnType? returnType =
-          _returnTypeFromObject(value.getField('returnType')) ??
-          _returnTypeFromExpression(args?.named('returnType'));
+      final Expression? returnExpr = args?.named('returnType');
+      final ReturnAnnotation? returnType =
+          _returnTypeFromObject(
+            value.getField('returnType'),
+            expression: returnExpr,
+            element: functionClass,
+            className: className,
+          ) ??
+          _returnTypeFromExpression(
+            returnExpr,
+            element: functionClass,
+            className: className,
+          );
       return FunctionAnnotation(
         name: value.getField('name')?.toStringValue(),
         returnType: returnType,
@@ -1157,6 +1173,23 @@ class AnnotationReader {
     );
   }
 
+  A2uiFunctionReturn? _functionReturnFromModel(FunctionModel model) {
+    if (!model.returnTypeDeclared) return null;
+    final String? variant = model.declaredReturnVariant;
+    if (variant == null) return null;
+    return switch (variant) {
+      'string' => const A2uiFunctionReturn.string(),
+      'number' => const A2uiFunctionReturn.number(),
+      'boolean' => const A2uiFunctionReturn.boolean(),
+      'array' => const A2uiFunctionReturn.array(),
+      'any' => const A2uiFunctionReturn.any(),
+      'void_' => const A2uiFunctionReturn.void_(),
+      'validationResult' => const A2uiFunctionReturn.validationResult(),
+      'object' => const A2uiFunctionReturn.object(),
+      _ => null,
+    };
+  }
+
   /// The `FunctionSpec` the generator emits for the `@A2uiGenFunction` class
   /// [functionClass], rebuilt from its source the same way `emitFunction` builds
   /// its `static const spec`. Used for `$Class.spec` references whose generated
@@ -1169,7 +1202,7 @@ class AnnotationReader {
       return FunctionSpec(
         model.functionName,
         SchemaAssembler().emitArgs(model, traits: model.traits),
-        returnType: model.returnTypeDeclared ? model.returnType : null,
+        returnType: _functionReturnFromModel(model),
         description: model.description,
         allowedCallers: model.allowedCallers,
         requiresUserActivation: model.requiresUserActivation,
@@ -2787,32 +2820,224 @@ class AnnotationReader {
     );
   }
 
-  /// The [object] as an [A2uiReturnType], recognized structurally: the value's
-  /// declared type must be named `A2uiReturnType` and its member name must name one
-  /// of the published members. Null when the annotation omits the argument — the
-  /// reader then infers the return type from the body's Dart signature.
-  A2uiReturnType? _returnTypeFromObject(DartObject? object) {
+  /// The [object] as a [ReturnAnnotation], recognized structurally by the
+  /// sealed `A2uiFunctionReturn` subtype name. Null when omitted.
+  ReturnAnnotation? _returnTypeFromObject(
+    DartObject? object, {
+    Expression? expression,
+    required Element element,
+    required String className,
+  }) {
     if (object == null || object.isNull) return null;
-    final String? member = enumMemberName(object);
-    if (!_typeIsNamed(object.type, 'A2uiReturnType')) return null;
-    return A2uiReturnType.values
-        .where((A2uiReturnType value) => value.name == member)
-        .firstOrNull;
+    final DartType? type = object.type;
+    final String? typeName = type is InterfaceType ? type.element.name : null;
+    final String? variant = switch (typeName) {
+      'A2uiStringReturn' => 'string',
+      'A2uiNumberReturn' => 'number',
+      'A2uiBooleanReturn' => 'boolean',
+      'A2uiArrayReturn' => 'array',
+      'A2uiAnyReturn' => 'any',
+      'A2uiVoidReturn' => 'void_',
+      'A2uiValidationResultReturn' => 'validationResult',
+      'A2uiObjectReturn' => 'object',
+      _ => null,
+    };
+    if (variant == null) {
+      // Backward-ish tolerance: old enum form A2uiReturnType.x
+      final String? member = enumMemberName(object);
+      if (_typeIsNamed(object.type, 'A2uiReturnType') && member != null) {
+        final A2uiReturnType? wire = A2uiReturnType.values
+            .where((A2uiReturnType value) => value.name == member)
+            .firstOrNull;
+        if (wire != null) {
+          return ReturnAnnotation(wireType: wire, variantName: wire.name);
+        }
+      }
+      return null;
+    }
+    final A2uiReturnType wire = switch (variant) {
+      'string' => A2uiReturnType.string,
+      'number' => A2uiReturnType.number,
+      'boolean' => A2uiReturnType.boolean,
+      'array' => A2uiReturnType.array,
+      'any' => A2uiReturnType.any,
+      'void_' => A2uiReturnType.void_,
+      'validationResult' => A2uiReturnType.validationResult,
+      'object' => A2uiReturnType.object,
+      _ => A2uiReturnType.any,
+    };
+    CodecRef? codec;
+    if (variant == 'object') {
+      final DartObject? codecObj = object.getField('codec');
+      final Expression? codecExpr = _namedArgOfExpression(expression, 'codec');
+      if ((codecObj != null && !codecObj.isNull) || codecExpr != null) {
+        codec = _readCodecArgForReturn(
+          constant: codecObj,
+          expression: codecExpr,
+          className: className,
+          element: element,
+        );
+      }
+    }
+    return ReturnAnnotation(wireType: wire, variantName: variant, codec: codec);
   }
 
-  /// The [expression] as an [A2uiReturnType] on the AST fallback route: the
-  /// `Foo.bar` spelling, recognized by declared class name and member name. When
-  /// the parsed expression carries no resolved element — a second `A2uiReturnType`
-  /// makes the identifier ambiguous — the member is recovered by declared class
-  /// name through [declaredClass].
-  A2uiReturnType? _returnTypeFromExpression(Expression? expression) {
+  /// AST fallback for reading `A2uiFunctionReturn.*()` / old enum.
+  ReturnAnnotation? _returnTypeFromExpression(
+    Expression? expression, {
+    required Element element,
+    required String className,
+  }) {
+    if (expression == null) return null;
+    // New sealed factory form: A2uiFunctionReturn.object(codec: ...) / .string()
+    final _InvocationLike? inv = _invocationLike(expression);
+    if (inv != null && inv.receiverName == 'A2uiFunctionReturn') {
+      final String? variant = switch (inv.memberName) {
+        'string' => 'string',
+        'number' => 'number',
+        'boolean' => 'boolean',
+        'array' => 'array',
+        'any' => 'any',
+        'void_' => 'void_',
+        'validationResult' => 'validationResult',
+        'object' => 'object',
+        _ => null,
+      };
+      if (variant != null) {
+        final A2uiReturnType wire = switch (variant) {
+          'string' => A2uiReturnType.string,
+          'number' => A2uiReturnType.number,
+          'boolean' => A2uiReturnType.boolean,
+          'array' => A2uiReturnType.array,
+          'any' => A2uiReturnType.any,
+          'void_' => A2uiReturnType.void_,
+          'validationResult' => A2uiReturnType.validationResult,
+          'object' => A2uiReturnType.object,
+          _ => A2uiReturnType.any,
+        };
+        CodecRef? codec;
+        if (variant == 'object') {
+          final Expression? codecExpr = inv.named['codec'];
+          final DartObject? codecConst = codecExpr == null
+              ? null
+              : _constantValueOfExpression(codecExpr);
+          if ((codecConst != null && !codecConst.isNull) || codecExpr != null) {
+            codec = _readCodecArgForReturn(
+              constant: codecConst,
+              expression: codecExpr,
+              className: className,
+              element: element,
+            );
+          }
+        }
+        return ReturnAnnotation(
+          wireType: wire,
+          variantName: variant,
+          codec: codec,
+        );
+      }
+    }
+    // Backward-ish: old A2uiReturnType.name enum.
     final String? member =
         enumMemberFromExpression(expression, 'A2uiReturnType') ??
         _declaredEnumMember(expression, 'A2uiReturnType');
     if (member == null) return null;
-    return A2uiReturnType.values
+    final A2uiReturnType? wire = A2uiReturnType.values
         .where((A2uiReturnType value) => value.name == member)
         .firstOrNull;
+    if (wire == null) return null;
+    return ReturnAnnotation(wireType: wire, variantName: wire.name);
+  }
+
+  _InvocationLike? _invocationLike(Expression? expression) {
+    if (expression is MethodInvocation) {
+      final Expression? target = expression.target;
+      final String? receiver = target is SimpleIdentifier ? target.name : null;
+      final Map<String, Expression> named = <String, Expression>{};
+      _collectNamedArgs(expression.argumentList.arguments, named);
+      return _InvocationLike(receiver, expression.methodName.name, named);
+    }
+    if (expression is InstanceCreationExpression) {
+      final String typeName = expression.constructorName.type.name.lexeme;
+      final String? member = expression.constructorName.name?.name;
+      if (member == null) return null;
+      final Map<String, Expression> named = <String, Expression>{};
+      _collectNamedArgs(expression.argumentList.arguments, named);
+      return _InvocationLike(typeName, member, named);
+    }
+    return null;
+  }
+
+  void _collectNamedArgs(
+    Iterable<Object?> args,
+    Map<String, Expression> named,
+  ) {
+    for (final Object? arg in args) {
+      if (arg is NamedArgument) {
+        named[arg.name.lexeme] = arg.argumentExpression;
+      }
+    }
+  }
+
+  Expression? _namedArgOfExpression(Expression? expression, String name) {
+    final _InvocationLike? inv = _invocationLike(expression);
+    return inv?.named[name];
+  }
+
+  CodecRef? _readCodecArgForReturn({
+    required DartObject? constant,
+    required Expression? expression,
+    required String className,
+    required Element element,
+  }) {
+    final bool declared =
+        (constant != null && !constant.isNull) || expression != null;
+    if (!declared) return null;
+    final String runtimeExpression = expression == null
+        ? ''
+        : _reader.verbatimSource(expression);
+    if (runtimeExpression.isEmpty) {
+      // Constant exists but no source expression; try to recover from constant only
+      // by synthesizing nothing - can't emit. Fail clearly.
+      if (constant != null && !constant.isNull) {
+        // Try to derive a minimal expression from a simple identifier/constant? No.
+        // Require expression.
+      }
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction on "$className" declares returnType.object(codec: ...), '
+        'but the codec expression could not be read. Provide a const A2uiCodec '
+        'expression that resolves at the top level of the host library.',
+        element: element,
+      );
+    }
+    _checkTopLevelCodecExpression(
+      expression!,
+      className: className,
+      fieldName: 'returnType',
+      element: element,
+    );
+    DartObject? effective = constant;
+    if (effective == null || effective.isNull) {
+      effective = _constantValueOfExpression(expression);
+    }
+    if (effective == null || effective.isNull) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction on "$className" declares returnType.object(codec: '
+        '$runtimeExpression), but the codec is not a const value the generator '
+        'can evaluate. Make the codec a const expression (a top-level const or '
+        'a const constructor invocation) that resolves at the top level of the '
+        'host library.',
+        element: element,
+      );
+    }
+    return _codecRefFromConstant(
+      effective,
+      runtimeExpression: runtimeExpression,
+      expression: expression,
+      className: className,
+      fieldName: 'returnType',
+      element: element,
+    );
   }
 
   /// The [object] as an [AllowedCallers], recognized structurally the way
@@ -3615,4 +3840,11 @@ class AnnotationReader {
     final String? resolved = enumMemberFromExpression(expression, enumName);
     return resolved;
   }
+}
+
+class _InvocationLike {
+  const _InvocationLike(this.receiverName, this.memberName, this.named);
+  final String? receiverName;
+  final String memberName;
+  final Map<String, Expression> named;
 }

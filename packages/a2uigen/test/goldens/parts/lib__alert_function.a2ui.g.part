@@ -10,7 +10,7 @@ class $AlertFunction extends FunctionImplementation {
   static const FunctionSpec spec = FunctionSpec(
     'alert',
     <String, Object?>{'type': 'object', 'properties': <String, Object?>{'text': <String, Object?>{'oneOf': <Object?>[<String, Object?>{'type': 'string'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@path': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@path'], 'commonTypesRef': 'common_types.json#/\$defs/DataBinding'}, <String, Object?>{'type': 'object', 'properties': <String, Object?>{'@call': <String, Object?>{'type': 'string'}}, 'required': <Object?>['@call'], 'commonTypesRef': 'common_types.json#/\$defs/FunctionCall'}], 'commonTypesRef': 'common_types.json#/\$defs/DynamicString', 'description': 'The text to show in the alert'}}, 'required': <Object?>['text'], 'unevaluatedProperties': false},
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Shows the given text in a modal alert dialog. Requires a user activation, so call it from a component action such as a Button\'s onPress. This function has no return value.',
     requiresUserActivation: true,
   );

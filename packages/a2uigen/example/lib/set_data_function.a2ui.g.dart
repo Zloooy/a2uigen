@@ -82,7 +82,7 @@ class $SetDataFunction extends FunctionImplementation {
       'required': <Object?>['path', 'value'],
       'unevaluatedProperties': false,
     },
-    returnType: A2uiReturnType.void_,
+    returnType: A2uiFunctionReturn.void_(),
     description: 'Writes a value to a path in the surface data model. Every component bound to that path updates. Use it from a component action such as a Button\'s onPress to change what the surface shows. This function has no return value.',
   );
 

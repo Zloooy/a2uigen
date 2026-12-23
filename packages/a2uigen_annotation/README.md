@@ -45,7 +45,7 @@ directive (see [`a2uigen`](../a2uigen/README.md#regenerating) for the build step
 | Annotation | Goes on | Carries |
 |---|---|---|
 | [`@A2uiGenComponent`](lib/src/annotations.dart) | implementation class | contract `name`, `description`, `allowedParents`, `allowedChildren`, `allowAnyChild`, `validate`, `traits`, `codecs` |
-| [`@A2uiGenFunction`](lib/src/annotations.dart) | function implementation class | `name`, `returnType`, `description`, `allowedCallers`, `requiresUserActivation`, `traits`, `codecs` |
+| [`@A2uiGenFunction`](lib/src/annotations.dart) | function implementation class | `name`, `returnType` (`A2uiFunctionReturn?`), `description`, `allowedCallers`, `requiresUserActivation`, `traits`, `codecs` |
 | [`@A2uiGenProps`](lib/src/annotations.dart) | nested model class | `traits`, `codecs` (reusable nested object/value models only; not a component/function contract anchor) |
 | [`@A2uiGenCatalog`](lib/src/annotations.dart) | catalog definition class | `id`, `preamble` *or* `instructions`, `components`, `functions`, `title`, `description`, `protocolVersion`, `traits`, `codecs` |
 | [`@A2uiGenProp`](lib/src/annotations.dart) | `build` / `call` parameter (or nested-model field) | `validate`, `codec`, plus role-specific constructor settings |
@@ -233,6 +233,19 @@ exported as the catalog document's `title`, `description`, and
 `A2uiProtocolVersion`. These three come from the annotation only; there is no
 getter fallback on the definition class. See
 [`a2uigen`'s README](../a2uigen/README.md#generate-catalog-json).
+
+## Function return types
+
+`A2uiGenFunction.returnType` uses the sealed `A2uiFunctionReturn` (or `null` to
+infer from the `call` return type):
+
+- `A2uiFunctionReturn.string()` / `.number()` / `.boolean()` / `.array()` /
+  `.any()` / `.void_()` / `.validationResult()` — map to the corresponding wire
+  `A2uiReturnType`.
+- `A2uiFunctionReturn.object({A2uiCodec<Object?>? codec})` — wire type is
+  `object`. With `codec`, the generator encodes the typed Dart return value in
+  `execute` via `A2uiFunctionCodecContext(key: 'return', ...)`. Without a codec,
+  the return value must already be a JSON-native `Map<String, Object?>`.
 
 ## Recognition contract
 
