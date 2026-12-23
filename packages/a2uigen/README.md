@@ -163,10 +163,19 @@ type that no codec resolves for, are build errors; so is one declaration that
 resolves a type to different codecs in two catalogs.
 
 Decoding runs through the codec. When a required non-nullable field decodes to
-nothing, the fallback chain is the field's **Dart default**, then a
-**user-provided codec's `fallback`**, then the shipped per-kind fallback; a
-field with none of those is a build error naming it. A nullable or optional
-field simply stays `null` (a present empty list stays an empty list).
+nothing, the fallback depends on how the value is decoded:
+
+- a **user-provided codec** that owns the whole property type uses the field's
+  explicit **Dart default** when one is present; otherwise the generated decoder
+  throws `FormatException('<Owner>.<field>: missing required value')`. The
+  codec's `fallback` is not used as a required-value guarantee, and no shipped
+  per-kind default is invented.
+- for other required non-nullable fields, the fallback chain is the field's
+  **Dart default**, then the shipped per-kind fallback; a field with neither is
+  a build error naming it.
+
+A nullable or optional field simply stays `null` (a present empty list stays an
+empty list).
 
 Write-back does the same in reverse: an `onWrite<Pascal>` closure **encodes
 through the field's codec** before setting the data path, and an

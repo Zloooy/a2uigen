@@ -2021,9 +2021,13 @@ void main() {
       );
       expect(
         source,
-        contains('meta: metaDecoded ?? myMetaCodec.fallback,'),
+        contains(
+          "meta: metaDecoded ?? (throw FormatException('FormProps.meta: "
+          "missing required value')),",
+        ),
         reason:
-            'only a user-provided codec contributes a `.fallback` rung (D14)',
+            'a user-provided codec wins the whole read: its `T?` fallback is not '
+            'used, so a missing required value throws the presence error',
       );
       expect(
         source,

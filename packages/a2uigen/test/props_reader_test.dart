@@ -676,9 +676,8 @@ class Whitelist {
     'ping',
     <String, Object?>{'type': 'object'},
   );
-  /// A carrier whose `allowedCallers` is `rendererOnly`: the function may only
-  /// be invoked by the renderer, never by the model, so it must never sit in a
-  /// model-authored prop's `calls:` whitelist (Step 4, П10).
+  /// A carrier whose `allowedCallers` is `rendererOnly`: the renderer evaluates
+  /// it through a call prop's `calls:` whitelist, which is allowed.
   static const FunctionSpec rendererOnlyFn = FunctionSpec(
     'rendererOnlyFn',
     <String, Object?>{'type': 'object'},
@@ -815,11 +814,9 @@ class WhitelistDynamicComponent extends \$WhitelistDynamicComponent {
 
 // --- Step 4 (П10): AllowedCallers enforcement on the `calls:` whitelist ------
 //
-// A model-authored call prop whitelists the functions the model may emit as a
-// `@call`. A function whose `allowedCallers` is `rendererOnly` may only be
-// invoked by the renderer, never by the model, so it must never appear in a
-// prop's `calls:` — the reader must fail the build naming the prop, the props
-// class, and the offending function.
+// A call prop whitelists the functions it may evaluate as a `@call`. The
+// renderer evaluates call props through DataContext, which runs rendererOnly
+// functions, so a rendererOnly function in `calls:` reads without a diagnostic.
 
 @A2uiGenComponent('WhitelistRendererOnly', allowedChildren: [])
 class WhitelistRendererOnlyComponent extends \$WhitelistRendererOnlyComponent {
@@ -4746,41 +4743,18 @@ enum PartAlign {
       },
     );
 
-    test('a rendererOnly function in calls: fails the build naming the prop, '
-        'the props class, and the function', () {
+    test('a rendererOnly function in calls: reads without a diagnostic', () {
       expect(
         () => readContract('WhitelistRendererOnlyComponent'),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(
-              contains('command'),
-              contains('WhitelistRendererOnlyComponent'),
-              contains('rendererOnlyFn'),
-              contains('rendererOnly'),
-            ),
-          ),
-        ),
+        returnsNormally,
       );
     });
 
-    test('a rendererOnly function mixed with a valid one still fails naming '
-        'the offending function', () {
+    test('a rendererOnly function mixed with a valid one reads without a '
+        'diagnostic', () {
       expect(
         () => readContract('WhitelistRendererOnlyMixedComponent'),
-        throwsA(
-          isA<InvalidGenerationSourceError>().having(
-            (InvalidGenerationSourceError e) => e.message,
-            'message',
-            allOf(
-              contains('command'),
-              contains('WhitelistRendererOnlyMixedComponent'),
-              contains('rendererOnlyFn'),
-              contains('rendererOnly'),
-            ),
-          ),
-        ),
+        returnsNormally,
       );
     });
 

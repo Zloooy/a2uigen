@@ -41,13 +41,13 @@ Object? evaluateExpression(
       parameters: parameters,
     ),
     // A `{...}` literal: a map folds to `Map<String, Object?>`, a set to
-    // `Set<Object?>`.
+    // `Set<Object?>`. An empty `{}` with no set context is a map, as in Dart.
     final SetOrMapLiteral literal =>
       literal.isMap
           ? _evaluateMapLiteral(literal, parameters: parameters)
           : literal.isSet
           ? _evaluateSetLiteral(literal, parameters: parameters)
-          : literal.elements.isNotEmpty &&
+          : literal.elements.isEmpty ||
                 literal.elements.first is MapLiteralEntry
           ? _evaluateMapLiteral(literal, parameters: parameters)
           : _evaluateSetLiteral(literal, parameters: parameters),

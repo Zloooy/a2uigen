@@ -2,6 +2,30 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.6.1
+
+### Fixed
+- Constant evaluation: an empty `{}` literal is now folded as an empty
+  `Map<String, Object?>` instead of an empty `Set`, preventing a
+  `CodeEmitter._dartLiteral` crash
+  (`not a JSON-representable constant ... _Set len:0`) when emitting schemas or
+  catalog definitions that contain an empty map (for example, a function-call
+  variant with `args: {}`).
+- Call-prop whitelist validation now allows `rendererOnly` functions in
+  `@A2uiGenProp.call(..., variants: [A2uiSchema.functionCall(...)])`. Per the
+  A2UI spec, `rendererOnly` restricts agent-initiated `callRendererFunction`
+  calls; renderer/DataContext evaluation of call props is allowed.
+
+### Changed
+- Required non-nullable props decoded through a user-provided codec that owns
+  the whole property type no longer fall back to `codec.fallback` or shipped
+  per-kind defaults (`''` / `0` / `false`). If an explicit Dart `defaultValue`
+  is present, it is used; otherwise the generated decoder throws
+  `FormatException('<Owner>.<field>: missing required value')` when the decoded
+  value is missing. This avoids inventing data for absent required values and
+  keeps debug/release behavior consistent. (`A2uiCodec.fallback` is `T?` and is
+  not treated as a required-value guarantee.)
+
 ## 0.6.0
 
 ### Added

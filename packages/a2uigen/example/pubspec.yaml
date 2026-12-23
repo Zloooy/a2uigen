@@ -50,9 +50,9 @@ dependencies:
   bloc_signals_flutter: ^1.5.0
   equatable: ^3.0.0
   # Local code generator; its builder is registered by build.yaml for lib/**.
-  a2uigen: ^0.6.0
+  a2uigen: ^0.6.1
   # The annotation surface the app's components and functions are marked with.
-  a2uigen_annotation: ^0.6.0
+  a2uigen_annotation: ^0.6.1
 
 dev_dependencies:
   flutter_test:

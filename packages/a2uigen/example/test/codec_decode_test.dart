@@ -1615,19 +1615,27 @@ void main() {
       );
     });
 
-    test('a field-level codec supplies the codec-fallback rung', () {
-      final PropFieldEntry field = PropFieldEntry(
-        name: 'title',
-        kind: PropFieldKind.string,
-        required: true,
-        nullable: false,
-        codec: codecRef('String', 'myStringCodec'),
-      );
-      expect(
-        fieldValue(emitter.emitComponent(oneField(field)), 'title'),
-        "titleDecoded ?? myStringCodec.fallback ?? ''",
-      );
-    });
+    test(
+      'a field-level codec wins the read: no codec-fallback or shipped rung, '
+      'a missing required value throws',
+      () {
+        final PropFieldEntry field = PropFieldEntry(
+          name: 'title',
+          kind: PropFieldKind.string,
+          required: true,
+          nullable: false,
+          codec: codecRef('String', 'myStringCodec'),
+        );
+        expect(
+          fieldValue(emitter.emitComponent(oneField(field)), 'title'),
+          startsWith("titleDecoded ?? (throw FormatException("),
+        );
+        expect(
+          fieldValue(emitter.emitComponent(oneField(field)), 'title'),
+          isNot(contains('.fallback')),
+        );
+      },
+    );
 
     test(
       'a nullable or optional field is passed the decoded local straight',

@@ -1354,25 +1354,26 @@ class CodeEmitter {
     final List<String> fallbacks = <String>[];
     final String? dartDefault = _dartDefaultExpr(field);
     if (dartDefault != null) fallbacks.add(dartDefault);
-    final String? codecExpr = field.kind == PropFieldKind.arrayOfNestedProps
-        ? null
-        : _codecExpression(field);
-    // D14: dart default, then codec.fallback, then the shipped per-kind
-    // fallback that generated code uses today.
-    //
-    // Only a user-provided codec (D9 level 2/3/4) that wins for the whole
-    // property type may carry a runtime fallback we cannot prove null; append
-    // its `.fallback`. Generated codecs (enum / nested props) and shipped codec
-    // constants have no fallback by construction, so counting their `.fallback`
-    // would mask a missing-fallback build error (D14).
+    // A user-provided codec (D9 level 2/3/4) that wins for the whole property
+    // type decides the value itself: its `fallback` is `T?`, so it cannot
+    // guarantee a non-null value, and the shipped per-kind fallback would invent
+    // data the wire never sent. A required value must be present, so the only
+    // fallback is the explicit Dart default; without one, the read throws the
+    // same missing-value error the presence assert reports.
     final CodecRef? effective = field.resolvedCodec ?? field.codec;
     final bool codecMayHaveRuntimeFallback =
         effective != null &&
         effective.typeArgument.replaceAll('?', '') ==
             CodecRegistry.typeKeyOfField(field);
-    if (codecExpr != null && codecMayHaveRuntimeFallback) {
-      fallbacks.add('$codecExpr.fallback');
+    if (codecMayHaveRuntimeFallback) {
+      if (fallbacks.isEmpty) {
+        return "$decoded ?? (throw FormatException('$owner.$name: missing required value'))";
+      }
+      return '$decoded ?? ${fallbacks.join(' ?? ')}';
     }
+    // D14: dart default, then the shipped per-kind fallback that generated code
+    // uses today. Generated codecs (enum / nested props) and shipped codec
+    // constants have no fallback by construction, so the chain stays as before.
     final String? shipped = _shippedFallback(field);
     if (shipped != null) fallbacks.add(shipped);
     if (fallbacks.isEmpty) {

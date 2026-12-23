@@ -701,15 +701,6 @@ class PropClassifier {
     }
     final Set<String> seen = <String>{};
     for (final FunctionSpec spec in calls) {
-      if (spec.allowedCallers == AllowedCallers.rendererOnly) {
-        throw InvalidGenerationSourceError(
-          'Field "$fieldName" of @A2uiGenProps class "$propsName" declares '
-          'FunctionSpec "${spec.name}" in calls: but its allowedCallers is '
-          'rendererOnly, which is not allowed for a model-authored call prop '
-          '(rendererOnly functions may only be invoked by the renderer).',
-          element: propsClass,
-        );
-      }
       if (!seen.add(spec.name)) {
         throw InvalidGenerationSourceError(
           'Field "$fieldName" of @A2uiGenProps class "$propsName" declares '
