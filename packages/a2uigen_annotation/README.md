@@ -131,6 +131,10 @@ The call whitelist is expressed as `A2uiSchema.functionCall(spec)` nodes:
 Object? command,
 ```
 
+For a typed call result, add `codec:` so the generated decoder converts the
+function's encoded return value into the prop's Dart type (for example
+`codec: IntentCodec()` on a `required Intent intent` prop).
+
 `A2uiSchema` constructors:
 
 | Constructor | Effect |
@@ -262,12 +266,12 @@ error the build reports.
 
 ```yaml
 dependencies:
-  a2uigen_annotation: ^0.5.0
-  a2ui_core: ^0.11.0
-  a2ui_flutter: ^0.7.0
+  a2uigen_annotation: ^0.6.2
+  a2ui_core: ^0.12.0
+  a2ui_flutter: ^0.8.0
 
 dev_dependencies:
-  a2uigen: ^0.5.0
+  a2uigen: ^0.6.2
   build_runner: ^2.17.1
 ```
 

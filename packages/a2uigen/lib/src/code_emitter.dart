@@ -1908,11 +1908,12 @@ class CodeEmitter {
   };
 
   /// Whether [field] is a role carrier that keeps its current decode recipe
-  /// (D11): action/child/children/call carriers are not `A2uiCodec` instances.
+  /// (D11): action/child/children carriers are not `A2uiCodec` instances, and a
+  /// call carrier is one unless it declares a codec that decodes its result.
   static bool _isRoleField(PropFieldEntry field) {
-    return CodecRegistry.isRoleCarrierKind(field.kind) ||
-        field.calls != null ||
-        field.contract != null;
+    if (CodecRegistry.isRoleCarrierKind(field.kind)) return true;
+    return (field.calls != null || field.contract != null) &&
+        field.codec == null;
   }
 
   /// The codec constant expression for [field], or null when the field keeps its

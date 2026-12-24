@@ -654,24 +654,21 @@ void main() {
       ]);
     });
 
-    test('a call carrier combined with codec: names "call" in the error', () {
-      final InvalidGenerationSourceError error = expectRegistryError(
-        () => registry.resolveFieldByTypeKey(
-          field: entry(
-            'command',
-            PropFieldKind.any,
-            contract: CallContract.callOnly,
-            codec: codecRef('Object', 'commandCodec'),
-          ),
-          typeKey: 'Object',
-          propsClassName: 'CarrierProps',
-          element: anchor,
+    test('a call carrier with codec: resolves to that codec, not a role '
+        'carrier', () {
+      final ResolvedCodec resolved = registry.resolveFieldByTypeKey(
+        field: entry(
+          'intent',
+          PropFieldKind.dynamicValue,
+          contract: CallContract.callOnly,
+          codec: codecRef('Intent', 'intentCodec'),
         ),
-        expecting: 'a call carrier combined with codec:',
+        typeKey: 'Intent',
+        propsClassName: 'CarrierProps',
+        element: anchor,
       );
-      expectMessage(error, <String>[
-        'call (a role carrier) and cannot be combined with codec: commandCodec',
-      ]);
+      expect(resolved.kind, ResolvedCodecKind.provided);
+      expect(resolved.codec?.runtimeExpression, 'intentCodec');
     });
   });
 

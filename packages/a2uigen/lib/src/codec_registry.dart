@@ -225,9 +225,7 @@ class CodecRegistry {
     List<CodecRef> propsCodecs = const <CodecRef>[],
     String? catalogName,
   }) {
-    final bool roleCarrier =
-        isRoleCarrierKind(field.kind) || _isCallCarrier(field);
-    if (roleCarrier) {
+    if (isRoleCarrierKind(field.kind)) {
       if (field.codec != null) {
         throw InvalidGenerationSourceError(
           'Field "${field.name}" of @A2uiGenProps class "$propsClassName" is a '
@@ -238,6 +236,12 @@ class CodecRegistry {
           element: element,
         );
       }
+      return ResolvedCodec(
+        kind: ResolvedCodecKind.roleCarrier,
+        typeKey: typeKey,
+      );
+    }
+    if (_isCallCarrier(field) && field.codec == null) {
       return ResolvedCodec(
         kind: ResolvedCodecKind.roleCarrier,
         typeKey: typeKey,

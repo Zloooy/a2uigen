@@ -1,6 +1,6 @@
 # a2uigen
 
-`build_runner` code generator (0.5.0) that turns an annotated component or
+`build_runner` code generator that turns an annotated component or
 function class into its schema, decoder, and adapter base. The annotation
 surface it reads lives in [`package:a2uigen_annotation`](../a2uigen_annotation);
 this package re-exports it from its barrel. It also ships two standalone,
@@ -155,12 +155,14 @@ field's type wins**, with the shipped/generated default underneath:
 
 Structural enums and nested `@A2uiGenProps` models need no registration: the
 generator emits a codec for them, named `<lowerCamelTypeName>Codec`. Role
-carriers (`action`, `call`, `child`, `children`) are not codecs and combining one
-with `codec:` is a build error. A codec argument must be a const expression that
-resolves at the top level of the host library — the generator repeats its source
-text verbatim in the part file. Two codecs for the same type in one level, and a
-type that no codec resolves for, are build errors; so is one declaration that
-resolves a type to different codecs in two catalogs.
+carriers (`action`, `child`, `children`) are not codecs and combining one with
+`codec:` is a build error. A `call` carrier may declare `codec:` to decode the
+whitelisted function's encoded return value into the prop's Dart type; without a
+codec the call value keeps its previous decode behavior. A codec argument must be
+a const expression that resolves at the top level of the host library — the
+generator repeats its source text verbatim in the part file. Two codecs for the
+same type in one level, and a type that no codec resolves for, are build errors;
+so is one declaration that resolves a type to different codecs in two catalogs.
 
 Decoding runs through the codec. When a required non-nullable field decodes to
 nothing, the fallback depends on how the value is decoded:
@@ -221,6 +223,10 @@ The call whitelist is expressed as `A2uiSchema.functionCall(spec)` nodes in
 Object? command,
 ```
 
+For a typed call result, add `codec:` so the generated decoder converts the
+function's encoded return value into the prop's Dart type (for example
+`codec: IntentCodec()` on a `required Intent intent` prop).
+
 ### `A2uiSchema` constructors
 
 | Constructor | Effect |
@@ -279,7 +285,7 @@ imports `a2ui_flutter` or `package:flutter` belongs in `example/test/`.
 ## SDK compatibility
 
 The emitted shapes and the annotation field types are pinned to
-`package:a2ui_core` `^0.11.0` (and `a2ui_cli` `^0.7.0` for the catalog analyzer
+`package:a2ui_core` `^0.12.0` (and `a2ui_cli` `^0.8.0` for the catalog analyzer
 the reverse pipeline uses). `a2ui_flutter` is not a dependency of this package;
 the example app depends on it.
 `lib/src/sdk_contract.dart` records the SDK surface the generator depends on and

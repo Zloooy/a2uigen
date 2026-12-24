@@ -162,22 +162,16 @@ class PropClassifier {
     final contract = prop?.contract;
     _validateCallWhitelist(propsClass, parameter, calls, contract);
 
-    // D11: role carriers keep their current form and cannot be combined with
-    // codec:. action/child/children are classified as their own kinds; `call` is
-    // the call-carrier form (carries calls/contract).
-    final bool callCarrier = calls != null || contract != null;
+    // D11: action/child/children role carriers keep their current form and
+    // cannot be combined with codec:. A call carrier may carry a codec: it
+    // decodes the whitelisted function's encoded return value.
     if (prop?.codec != null &&
-        (annotations.action ||
-            annotations.child ||
-            annotations.childList ||
-            callCarrier)) {
+        (annotations.action || annotations.child || annotations.childList)) {
       final String role = annotations.action
           ? 'action'
           : annotations.child
           ? 'child'
-          : annotations.childList
-          ? 'children'
-          : 'call';
+          : 'children';
       throw InvalidGenerationSourceError(
         'Field "${parameter.name}" of @A2uiGenProps class "${propsClass.name}" '
         'is a $role role carrier and cannot be combined with codec: '

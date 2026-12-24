@@ -2,6 +2,16 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.6.2
+
+### Fixed
+- `@A2uiGenProp.call(...)` may now declare `codec:`. The generated component
+  decoder decodes the whitelisted function's encoded return value through that
+  codec, so a typed call-prop (for example `required Intent intent`) receives
+  the resolved Dart value instead of `null`. `action`, `child`, and `children`
+  role carriers still reject `codec:`. Call carriers without a codec keep their
+  previous decode behavior.
+
 ## 0.6.1
 
 ### Fixed
