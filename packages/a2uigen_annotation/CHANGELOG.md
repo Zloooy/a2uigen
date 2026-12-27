@@ -2,6 +2,11 @@
 
 All notable changes to `a2uigen_annotation` are documented here.
 
+## 0.7.0
+
+- Version bump for release alignment with `a2uigen` 0.7.0. No annotation API
+  changes.
+
 ## 0.6.2
 
 - Version bump for release alignment with `a2uigen` 0.6.2. No annotation API

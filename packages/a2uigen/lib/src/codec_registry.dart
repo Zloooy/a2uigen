@@ -529,6 +529,41 @@ class CodecRegistry {
     return _shippedBindings()[typeKey]?.name;
   }
 
+  /// Matches the D9 **provided** codecs (levels 4/3) for a field's type keys,
+  /// WITHOUT the missing-codec error: returns the winning provided [CodecRef],
+  /// or null when no provided codec matches. This is the lenient twin of
+  /// [resolveFieldByTypeKey] for routes that accept an unmatched type opaquely
+  /// (the function args route) instead of failing the build.
+  ///
+  /// [fieldCodec] is level 4, [propsCodecs] level 3. Shipped leaves (level 1),
+  /// generated codec names (D11) and role carriers are NOT reported: the
+  /// caller only needs the user-provided binding, if any.
+  CodecRef? matchProvidedCodec({
+    required String typeKey,
+    String? listElementTypeKey,
+    CodecRef? fieldCodec,
+    List<CodecRef> propsCodecs = const <CodecRef>[],
+  }) {
+    // D9 level 4: the field's own codec, when it matches the whole property
+    // type.
+    if (fieldCodec != null && _codecMatchesType(fieldCodec, typeKey)) {
+      return fieldCodec;
+    }
+    // D9 level 3: a props/function-class codec matching the whole type.
+    final CodecRef? props = _findMatchingCodec(propsCodecs, typeKey);
+    if (props != null) return props;
+    // D10: for List<T> with no whole-list match, a level-3 codec for the
+    // element type T assembles the array (the field's own codec never applies
+    // to the element, mirroring [resolveFieldByTypeKey]).
+    final String? elementKey =
+        listElementTypeKey ?? listElementTypeKeyOf(typeKey);
+    if (elementKey != null && fieldCodec == null) {
+      final CodecRef? element = _findMatchingCodec(propsCodecs, elementKey);
+      if (element != null) return element;
+    }
+    return null;
+  }
+
   /// Validates [codecs] (a level list) for D9 duplicate-type errors.
   static void validateNoDuplicateCodecs({
     required List<CodecRef> codecs,

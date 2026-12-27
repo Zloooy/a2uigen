@@ -908,9 +908,11 @@ const Map<String, Object?> kExpectedLengthSchema = <String, Object?>{
       'minimum': 0,
       'description': 'The minimum allowed length.',
     },
+    // Codec-schema dedup: min/max share the exact integer codec, so the
+    // second use references the shared `Int` def instead of replicating the
+    // schema (the first use stays inline).
     'max': <String, Object?>{
-      'type': 'integer',
-      'minimum': 0,
+      kRefKey: '${kDefsPrefix}Int',
       'description': 'The maximum allowed length.',
     },
   },
@@ -926,6 +928,13 @@ const Map<String, Object?> kExpectedLengthSchema = <String, Object?>{
   'unevaluatedProperties': false,
 };
 
+/// The shared `Int` codec definition the `length` function's second use
+/// references (dedup records the codec's static schema once).
+const Map<String, Object?> kLengthIntDef = <String, Object?>{
+  'type': 'integer',
+  'minimum': 0,
+};
+
 const Map<String, Object?> kExpectedNumericSchema = <String, Object?>{
   'type': 'object',
   'properties': <String, Object?>{
@@ -934,8 +943,11 @@ const Map<String, Object?> kExpectedNumericSchema = <String, Object?>{
       'type': 'number',
       'description': 'The minimum allowed value.',
     },
+    // Codec-schema dedup: min/max share the plain-number codec, so the second
+    // use references the shared `Num` def instead of replicating the schema
+    // (the first use stays inline).
     'max': <String, Object?>{
-      'type': 'number',
+      kRefKey: '${kDefsPrefix}Num',
       'description': 'The maximum allowed value.',
     },
   },
@@ -950,6 +962,10 @@ const Map<String, Object?> kExpectedNumericSchema = <String, Object?>{
   ],
   'unevaluatedProperties': false,
 };
+
+/// The shared `Num` codec definition the `numeric` function's second use
+/// references (dedup records the codec's static schema once).
+const Map<String, Object?> kNumericNumDef = <String, Object?>{'type': 'number'};
 
 const Map<String, Object?> kExpectedEmailSchema = <String, Object?>{
   'type': 'object',

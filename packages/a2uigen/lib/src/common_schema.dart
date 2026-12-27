@@ -30,7 +30,7 @@ enum ScalarType {
 
 /// The hardcoded shapes of the `CommonSchemas`/`CommonSchemasV1` members, keyed
 /// by member name. Used only when the `a2ui_core` source cannot be parsed
-/// through the element model. Mirrors `a2ui_core` 0.7.0 `common_schemas.dart`.
+/// through the element model. Mirrors `a2ui_core` `common_schemas.dart`.
 Map<String, Object?>? commonSchemaFallback(String memberName, {Object? site}) {
   Map<String, Object?> ref(String name) => commonTypesRef(name);
   Map<String, Object?> binding() => <String, Object?>{

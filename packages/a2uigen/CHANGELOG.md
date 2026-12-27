@@ -2,6 +2,30 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.6.3
+
+### Added
+- Codec-schema deduplication: when the same codec schema is embedded by more
+  than one model of the generated library (two functions, two components, or a
+  component and a function), its schema is recorded once as a shared catalog
+  `$defs` definition and every use becomes a `catalogDefRef` reference instead
+  of a replicated inline schema. A codec schema used by a single model stays
+  inline. Shared definition names derive from the codec's generic type
+  argument (`A2uiCodec<int>` → `Int`, `A2uiCodec<String>` → `String`,
+  `A2uiCodec<bool>` → `Bool`); colliding names get a numeric suffix. The
+  catalog's `definitions` carry the shared defs so the references resolve.
+- Codec-schema dedup also fires within one model: two fields of one
+  component/function that share the exact same codec schema emit a reference
+  to the shared def for the second use.
+
+### Fixed
+- A function's `@A2uiGenFunction(codecs: [...])` class-level codec list now
+  reaches the generated args schema: a parameter whose type matches a
+  declared codec resolves that codec (via the new lenient
+  `CodecRegistry.matchProvidedCodec`, match-only — it never raises the
+  missing-codec error). Previously such codecs were read but never attached to
+  argument fields, so the args schema omitted the codec's schema.
+
 ## 0.6.2
 
 ### Fixed

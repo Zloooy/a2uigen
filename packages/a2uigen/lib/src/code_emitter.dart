@@ -90,8 +90,29 @@ class CatalogModel {
 
 /// Renders part-file Dart source for [PropsModel]s and a [CatalogModel].
 class CodeEmitter {
-  /// Creates an emitter.
-  CodeEmitter();
+  /// Creates an emitter. Pass [dedup] to count codec-schema uses across the
+  /// library's components and functions: a codec schema embedded by more than
+  /// one model is emitted once as a shared catalog `$defs` entry and every
+  /// use references it; a single-use codec schema stays inline. The [dedup]
+  /// assembler's registry must be populated (via
+  /// [SchemaAssembler.dedupLibrary]) before emission.
+  CodeEmitter({
+    this.dedup = false,
+    this.sharedDefs = const <String, Object?>{},
+  });
+
+  /// Whether cross-model codec dedup is on (see [SchemaAssembler.dedupLibrary]).
+  final bool dedup;
+
+  /// The shared codec definitions the library-wide dedup registry recorded,
+  /// keyed by `$defs` name; empty when [dedup] is off.
+  final Map<String, Object?> sharedDefs;
+
+  /// The assembler the component/function schemas are emitted through: a
+  /// seeded [dedup] assembler when the registry is on, so a shared codec
+  /// schema references the recorded def instead of being replicated.
+  SchemaAssembler get _assembler =>
+      dedup ? SchemaAssembler.seeded(sharedDefs) : SchemaAssembler();
 
   /// Emits every artifact for one component as a chunk of part-file source.
   /// [emitted] is the set of shared helper names already produced for this
@@ -166,6 +187,11 @@ class CodeEmitter {
     final Map<String, Object?> definitions = catalog.components.isEmpty
         ? _weightDefinitions()
         : _mergedComponentDefinitions(catalog.components);
+    // Cross-model codec dedup: every shared codec def the library registry
+    // recorded joins the catalog's `definitions:` so the emitted
+    // `catalogDefRef` markers resolve (the registry defs are content-addressed
+    // and identical across catalogs, so the first-write-wins merge is exact).
+    _mergeSharedDefs(definitions, sharedDefs);
     // The registries are NOT `const`, and neither are the `$`-bases they
     // instantiate: the generated `<camel>ComponentApi` / `<camel>FunctionApi`
     // they read `name`/`schema` from is a `final` top-level. So the registry
@@ -747,7 +773,7 @@ class CodeEmitter {
 
   String _emitFunctionApi(FunctionModel model) {
     final String schema = _dartLiteral(
-      SchemaAssembler().emitArgs(model, traits: model.traits),
+      _assembler.emitArgs(model, traits: model.traits),
       inline: true,
     );
     final List<String> lines = <String>[
@@ -910,7 +936,7 @@ class CodeEmitter {
       'class ${model.functionBaseName} extends FunctionImplementation {',
       '  static const FunctionSpec spec = FunctionSpec(',
       "    '${_escape(model.functionName)}',",
-      '    ${_dartLiteral(SchemaAssembler().emitArgs(model, traits: model.traits), inline: true)},',
+      '    ${_dartLiteral(_assembler.emitArgs(model, traits: model.traits), inline: true)},',
       if (model.returnTypeDeclared)
         '    returnType: ${_emitFunctionReturnLiteral(model)},',
       if (model.description case final String description)
@@ -1055,7 +1081,7 @@ class CodeEmitter {
 
   String _emitSchemaConst(PropsModel model) {
     final String schema = _dartLiteral(
-      SchemaAssembler().emit(model, traits: model.traits),
+      _assembler.emit(model, traits: model.traits),
       inline: true,
     );
     return 'const Map<String, Object?> ${_schemaConstName(model)} = $schema;';
@@ -2392,6 +2418,18 @@ class CodeEmitter {
       ),
     );
     return Map<String, Object?>.of(schema.lastCatalogDefinitions ?? const {});
+  }
+
+  /// Merges the library-wide shared codec definitions [shared] into
+  /// [definitions] (first write wins, matching the catalog `definitions:`
+  /// merge rule), so every recorded `catalogDefRef` resolves.
+  static void _mergeSharedDefs(
+    Map<String, Object?> definitions,
+    Map<String, Object?> shared,
+  ) {
+    for (final MapEntry<String, Object?> entry in shared.entries) {
+      definitions.putIfAbsent(entry.key, () => entry.value);
+    }
   }
 
   /// A JSON value as a Dart source literal. [inline] renders every map/list on one

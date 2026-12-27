@@ -266,12 +266,12 @@ error the build reports.
 
 ```yaml
 dependencies:
-  a2uigen_annotation: ^0.6.2
+  a2uigen_annotation: ^0.7.0
   a2ui_core: ^0.12.0
   a2ui_flutter: ^0.8.0
 
 dev_dependencies:
-  a2uigen: ^0.6.2
+  a2uigen: ^0.7.0
   build_runner: ^2.17.1
 ```
 

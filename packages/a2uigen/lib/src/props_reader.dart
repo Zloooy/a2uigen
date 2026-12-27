@@ -237,6 +237,24 @@ class PropsReader {
       ownerName: className,
       element: functionClass,
     );
+    // D9: resolve each arg param's codec against the function-level codecs
+    // (level 3) and the field's own codec: (level 4), so the winning codec's
+    // schema reaches emitArgs' field emission instead of the kind-default
+    // union. The function args route is deliberately lenient about types (an
+    // opaque custom type is accepted, its decode handwritten), so the match is
+    // provided-codec-only and never fails the build: no match leaves the
+    // field on its kind-default shape.
+    final CodecRegistry registry = CodecRegistry.shipped();
+    for (final PropFieldEntry field in fields) {
+      final String typeKey = CodecRegistry.typeKeyOfField(field);
+      final CodecRef? match = registry.matchProvidedCodec(
+        typeKey: typeKey,
+        listElementTypeKey: CodecRegistry.listElementTypeKeyOf(typeKey),
+        fieldCodec: field.codec,
+        propsCodecs: codecs,
+      );
+      if (match != null) field.resolvedCodec = match;
+    }
     final Map<String, Object?>? traits = _readTraits(
       functionClass,
       annotationName: 'A2uiGenFunction',

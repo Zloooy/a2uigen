@@ -1,25 +1,19 @@
+// Copyright 2024 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 /// Assembles a [PropsModel] / [FunctionModel] into the JSON-Schema map a
 /// `ComponentApi.schema` / `FunctionApi.argumentSchema` holds.
-///
-/// The shapes mirror `a2ui_core` 0.7.0's `CommonSchemasV1`. Instead of `$ref`
-/// strings the emitted maps carry the generator's markers — `commonTypesRef:`
-/// and `catalogDefRef:` — which `a2ui_core`'s `Catalog._unbundleMarkers` turns
-/// back into `$ref`s at catalog construction. Only annotation keywords
-/// (`description`, `title`, `default`, `deprecated`, `readOnly`, `writeOnly`,
-/// `examples`) may sit beside a marker.
-///
-/// D6: every schema is assembled from static parts. D16: the object schema is
-/// `{ 'type': 'object', 'properties': {...}, 'required': [...], ...traits }`
-/// with properties/required in declaration order; trait keys that collide with
-/// the assembled keys are a build error, except D17. D17: a class schema may
-/// carry mixins through `traits: {'allOf': [...]}` — then no top-level
-/// `type`/`properties`/`required` is emitted and one object member
-/// `{ 'type': 'object', 'properties': {...}, 'required': [...] }` is appended as
-/// the last element of that `allOf`. D18: the base is the resolved codec schema;
-/// the field description overrides a codec description, but a differing
-/// description in an exact schema is a build error; the Dart default is the only
-/// source of schema `default`, and a differing `default` in an exact schema is a
-/// build error.
 library;
 
 import 'package:a2uigen_annotation/annotations.dart'
@@ -53,15 +47,103 @@ Map<String, Object?> _weightProperty() => <String, Object?>{
 };
 
 /// Assembles the `ComponentApi.schema` / args schema maps from static parts.
+///
+/// Codec-schema dedup: when the same codec schema is embedded by more than one
+/// model (component or args class) the schema is recorded once as a shared
+/// catalog `$defs` entry and every use becomes a `catalogDefRef` to it — one
+/// definition for the whole library. A codec schema embedded by a single model
+/// is emitted inline exactly as before, with no reference. [dedup] enables the
+/// cross-model counting; [dedupLibrary] runs the counting over [models].
 class SchemaAssembler {
-  /// Creates an assembler.
-  SchemaAssembler();
+  /// Creates an assembler. Pass [dedup] to count codec-schema uses across the
+  /// models passed to [dedupLibrary] for cross-model dedup; a default
+  /// assembler dedups within one model only (its fields share a codec schema
+  /// with each other).
+  SchemaAssembler({this.dedup = false}) : _seeded = const <String, Object?>{};
+
+  /// Creates an assembler seeded with the shared definitions [shared] (the
+  /// output of [dedupLibrary]) and [dedup] on: every use of a seeded codec
+  /// schema references its recorded def instead of being replicated. This is
+  /// the emitter's route — the counting ran once over the whole library, and
+  /// each per-model emit consumes the same registry.
+  SchemaAssembler.seeded(Map<String, Object?> shared)
+    : _seeded = shared,
+      dedup = true;
 
   /// The catalog-level `$defs` the last [emit]/[emitArgs] call referenced, or
   /// null when no marker was emitted.
   Map<String, Object?>? get lastCatalogDefinitions => _lastDefs;
 
   Map<String, Object?>? _lastDefs;
+
+  /// Whether this assembler counts codec-schema uses across models for
+  /// cross-model dedup (see [dedupLibrary]).
+  final bool dedup;
+
+  /// The seeded shared definitions (name → definition) a [SchemaAssembler.seeded]
+  /// assembler references; empty otherwise.
+  final Map<String, Object?> _seeded;
+
+  /// The content-addressed registry of shared codec definitions: the
+  /// canonical identity of every embedded codec schema to its def name,
+  /// definition and the number of *distinct* models that embed it.
+  final Map<String, _SharedCodecDef> _registry = <String, _SharedCodecDef>{};
+
+  /// The shared definitions the [dedup] registry has recorded, keyed by
+  /// `$defs` name: only schemas embedded by more than one model qualify — a
+  /// single-use codec stays inline and is not recorded.
+  Map<String, Object?> get sharedDefinitions {
+    final Map<String, Object?> out = <String, Object?>{};
+    for (final _SharedCodecDef entry in _registry.values) {
+      if (entry.count < 2) continue;
+      out[entry.name] = entry.definition;
+    }
+    return out;
+  }
+
+  /// Runs the cross-model codec dedup over [components] and [functions]: a
+  /// codec schema embedded by more than one model is recorded once as a
+  /// shared catalog `$defs` entry (every use references it); a schema
+  /// embedded by a single model stays inline. Returns the shared
+  /// definitions, keyed by `$defs` name.
+  static Map<String, Object?> dedupLibrary(
+    List<PropsModel> components,
+    List<FunctionModel> functions,
+  ) {
+    final SchemaAssembler assembler = SchemaAssembler(dedup: true);
+    final List<List<PropFieldEntry>> models = <List<PropFieldEntry>>[
+      for (final PropsModel model in components) model.fields,
+      for (final FunctionModel model in functions) model.fields,
+    ];
+    assembler._countModels(models);
+    return assembler.sharedDefinitions;
+  }
+
+  /// Counts how many models embed each codec schema across [models]: a
+  /// schema's identity to the number of *distinct* models that carried a
+  /// field with that codec schema (two fields of one model sharing a codec
+  /// count once). The registry key also carries the codec's type argument so
+  /// the shared def can be named after it.
+  void _countModels(List<List<PropFieldEntry>> models) {
+    for (final List<PropFieldEntry> fields in models) {
+      final Map<String, CodecRef> codecs = <String, CodecRef>{};
+      for (final PropFieldEntry field in fields) {
+        final CodecRef? codec = field.resolvedCodec ?? field.codec;
+        if (codec == null) continue;
+        codecs[_identityOf(codec.schema)] = codec;
+      }
+      for (final MapEntry<String, CodecRef> entry in codecs.entries) {
+        final _SharedCodecDef def = _registry.putIfAbsent(
+          entry.key,
+          () => _SharedCodecDef(
+            _baseNameFor(entry.value),
+            _deepCopyMap(entry.value.schema),
+          ),
+        );
+        def.count++;
+      }
+    }
+  }
 
   /// The JSON-Schema map for the component [model] describes.
   Map<String, Object?> emit(PropsModel model, {Map<String, Object?>? traits}) {
@@ -112,12 +194,23 @@ class SchemaAssembler {
     PropsModel model, {
     Map<String, Object?>? traits,
   }) {
+    // Dedup: with cross-model counting on, a codec schema embedded by more
+    // than one model of the library references one shared `$defs` entry;
+    // within one model a codec schema shared by two fields also references
+    // the shared entry (the def is recorded once).
+    final Map<String, String> refByField = dedup
+        ? _refsForFields(model.fields)
+        : _intraModelRefs(model.fields);
     final Map<String, Object?> properties = <String, Object?>{
       'component': <String, Object?>{'const': model.componentName},
     };
     final List<String> required = <String>['component'];
     for (final PropFieldEntry field in model.fields) {
-      properties[field.name] = _emitField(field, allowPassthrough: false);
+      properties[field.name] = _emitField(
+        field,
+        allowPassthrough: false,
+        sharedRef: refByField[field.name],
+      );
       if (field.required) required.add(field.name);
     }
     // Every published component carries the shared weight property; it is never
@@ -147,10 +240,17 @@ class SchemaAssembler {
     FunctionModel model, {
     Map<String, Object?>? traits,
   }) {
+    final Map<String, String> refByField = dedup
+        ? _refsForFields(model.fields)
+        : _intraModelRefs(model.fields);
     final Map<String, Object?> properties = <String, Object?>{};
     final List<String> required = <String>[];
     for (final PropFieldEntry field in model.fields) {
-      properties[field.name] = _emitField(field, allowPassthrough: true);
+      properties[field.name] = _emitField(
+        field,
+        allowPassthrough: true,
+        sharedRef: refByField[field.name],
+      );
       if (field.required) required.add(field.name);
     }
     final Map<String, Object?> object = <String, Object?>{
@@ -166,6 +266,141 @@ class SchemaAssembler {
       traits: traits,
       owner: 'args "${model.argsClassName}"',
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dedup: shared-def lookup and intra-model grouping
+  // ---------------------------------------------------------------------------
+
+  /// The `#/$defs/...` reference each field of [fields] must emit: a field
+  /// whose codec schema is recorded in the cross-model registry as shared
+  /// (embedded by more than one model) references the shared def; every other
+  /// field maps to null (inline). Records the def through [lastCatalogDefinitions]
+  /// when it is not yet recorded.
+  Map<String, String> _refsForFields(List<PropFieldEntry> fields) {
+    final Map<String, String> result = <String, String>{};
+    for (final PropFieldEntry field in fields) {
+      final CodecRef? codec = field.resolvedCodec ?? field.codec;
+      if (codec == null) continue;
+      // A seeded assembler (the emitter's route) references every seeded
+      // shared def; a counting assembler references only defs recorded as
+      // embedded by more than one model.
+      final String? seeded = _seededNameFor(codec);
+      if (seeded != null) {
+        _recordCatalogDef(seeded, _seeded[seeded]! as Map<String, Object?>);
+        result[field.name] = '#/\$defs/$seeded';
+        continue;
+      }
+      final _SharedCodecDef? def = _registry[_identityOf(codec.schema)];
+      if (def == null || def.count < 2) continue;
+      // Ensure the def is carried by this emit's definitions.
+      _recordCatalogDef(def.name, def.definition);
+      result[field.name] = '#/\$defs/${def.name}';
+    }
+    return result;
+  }
+
+  /// The seeded def name for [codec]'s schema when the assembler was seeded
+  /// with a def carrying the identical schema, else null.
+  String? _seededNameFor(CodecRef codec) {
+    final String identity = _identityOf(codec.schema);
+    for (final MapEntry<String, Object?> entry in _seeded.entries) {
+      final Object? value = entry.value;
+      if (value is! Map<String, Object?>) continue;
+      if (_identityOf(value) == identity) return entry.key;
+    }
+    return null;
+  }
+
+  /// Intra-model dedup for a non-[dedup] assembler: a codec schema embedded
+  /// by two fields of the same model records one def and the second field
+  /// references it. Returns the reference each field must emit (null = inline).
+  Map<String, String> _intraModelRefs(List<PropFieldEntry> fields) {
+    final Map<String, String> result = <String, String>{};
+    final Map<String, CodecRef> seen = <String, CodecRef>{};
+    for (final PropFieldEntry field in fields) {
+      final CodecRef? codec = field.resolvedCodec ?? field.codec;
+      if (codec == null) continue;
+      final String identity = _identityOf(codec.schema);
+      final CodecRef? first = seen[identity];
+      if (first == null) {
+        seen[identity] = codec;
+        continue;
+      }
+      // Second use of the same codec schema within this model: reference it.
+      final String defName = _baseNameFor(codec);
+      _recordCatalogDef(defName, _deepCopyMap(codec.schema));
+      result[field.name] = '#/\$defs/$defName';
+    }
+    return result;
+  }
+
+  /// A stable structural JSON key for [schema]: sorted-map serialization, so
+  /// two equal maps built in different key orders compare equal.
+  static String _identityOf(Map<String, Object?> schema) => _canonical(schema);
+
+  static String _canonical(Object? value) {
+    if (value is Map) {
+      final List<String> keys = value.keys.map((Object? k) => '$k').toList()
+        ..sort();
+      final StringBuffer out = StringBuffer('{');
+      bool first = true;
+      for (final String key in keys) {
+        if (!first) out.write(',');
+        first = false;
+        out.write('"$key":');
+        out.write(_canonical(value[key]));
+      }
+      return '$out}';
+    }
+    if (value is List) {
+      return '[${value.map(_canonical).join(',')}]';
+    }
+    return value is String ? '"$value"' : '$value';
+  }
+
+  /// The preferred `$defs` name for the codec whose generic argument is
+  /// [codec]'s `T`: the type argument camel-cased (a `List<bool>` element
+  /// codec folds the list away), prefixed with `Codec` — `A2uiCodec<int>` →
+  /// `CodecInt`, `A2uiCodec<String>` → `CodecString`. A name already taken by
+  /// another identity gets a numeric suffix.
+  String _baseNameFor(CodecRef codec) {
+    final String base = _pascal(_stripNullable(codec.typeArgument));
+    if (_registry.values.any((_SharedCodecDef d) => d.name == base)) {
+      int i = 2;
+      while (_registry.values.any((_SharedCodecDef d) => d.name == '$base$i')) {
+        i++;
+      }
+      return '$base$i';
+    }
+    return base;
+  }
+
+  static String _stripNullable(String type) => type.replaceAll('?', '');
+
+  static String _pascal(String type) {
+    final StringBuffer out = StringBuffer();
+    bool seen = false;
+    for (int i = 0; i < type.length; i++) {
+      final int unit = type.codeUnitAt(i);
+      final bool alnum =
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x61 && unit <= 0x7a) ||
+          (unit >= 0x30 && unit <= 0x39);
+      if (!alnum) continue;
+      if (!seen) {
+        // The first alnum character is upper-cased (a lower-case letter gets
+        // -32; an already-upper-case one stays), the rest keep their case:
+        // `String` → `String`, `bool` → `Bool`.
+        out.write(
+          String.fromCharCode(unit >= 0x61 && unit <= 0x7a ? unit - 32 : unit),
+        );
+        seen = true;
+      } else {
+        out.write(String.fromCharCode(unit));
+      }
+    }
+    return out.toString();
   }
 
   // ---------------------------------------------------------------------------
@@ -223,24 +458,20 @@ class SchemaAssembler {
       result['allOf'] = mergedAllOf;
       return result;
     }
-
-    // No allOf: merge traits into object. D16: collision is a build error.
-    final Map<String, Object?> result = <String, Object?>{
-      for (final MapEntry<String, Object?> entry in object.entries)
-        entry.key: _deepCopyValue(entry.value),
-    };
+    // Flat merge.
+    final Map<String, Object?> result = <String, Object?>{...object};
     for (final MapEntry<String, Object?> entry in traits.entries) {
-      if (result.containsKey(entry.key)) {
+      // D16: collision check — a key already present in the assembled map with
+      // a different value is a build error; same value merges silently.
+      if (result.containsKey(entry.key) &&
+          !_jsonEquals(result[entry.key], entry.value)) {
         throw InvalidGenerationSourceError(
-          'The $owner declares trait key "${entry.key}" that collides with the '
-          'assembled schema key.',
+          'The $owner declares a trait key "${entry.key}" that collides with '
+          'the assembled schema.',
         );
       }
       result[entry.key] = _deepCopyValue(entry.value);
     }
-    // D16 states "properties follow declaration order. required follows..." and
-    // traits are merged in. We keep assembled keys first then traits (insertion
-    // order) which is stable.
     return result;
   }
 
@@ -279,6 +510,7 @@ class SchemaAssembler {
   Map<String, Object?> _emitField(
     PropFieldEntry field, {
     bool allowPassthrough = true,
+    String? sharedRef,
   }) {
     // A call-whitelisted prop: emit a catalogDefRef to a def containing a oneOf
     // over the whitelisted @call shapes.
@@ -305,12 +537,14 @@ class SchemaAssembler {
           field,
           effective,
           allowPassthrough: allowPassthrough,
+          sharedItemsRef: sharedRef,
         );
       }
       return _emitFieldFromCodec(
         field,
         effective,
         allowPassthrough: allowPassthrough,
+        sharedRef: sharedRef,
       );
     }
 
@@ -381,14 +615,22 @@ class SchemaAssembler {
 
   /// D10/D18: array assembly when a level 2/3/4 codec applies to the list
   /// element type rather than the whole list type.
+  ///
+  /// [sharedItemsRef] is the `#/$defs/...` reference the dedup pass handed
+  /// this field when the element codec's schema was embedded elsewhere; the
+  /// `items` then reference the shared def instead of the inline copy.
   Map<String, Object?> _emitArrayAssemblyFromElementCodec(
     PropFieldEntry field,
     CodecRef elementCodec, {
     bool allowPassthrough = true,
+    String? sharedItemsRef,
   }) {
+    final Map<String, Object?> items = sharedItemsRef != null
+        ? <String, Object?>{kCatalogDefRef: sharedItemsRef}
+        : _deepCopyMap(elementCodec.schema);
     final Map<String, Object?> schema = <String, Object?>{
       'type': 'array',
-      'items': _deepCopyMap(elementCodec.schema),
+      'items': items,
     };
     if (field.minItems case final int minItems) {
       schema['minItems'] = minItems;
@@ -402,10 +644,19 @@ class SchemaAssembler {
   }
 
   /// D18: assemble a field schema from its resolved codec.
+  ///
+  /// [sharedRef] is the `#/$defs/...` reference the dedup pass handed this
+  /// field when the codec schema was embedded elsewhere in the same model;
+  /// the field then becomes that reference plus the overlay keys the shared
+  /// def cannot carry (a differing description/default — JSON-Schema
+  /// annotations beside `$ref` override it — and a passthrough key the def
+  /// does not declare). Without [sharedRef] the codec schema is emitted
+  /// inline exactly as before.
   Map<String, Object?> _emitFieldFromCodec(
     PropFieldEntry field,
     CodecRef codec, {
     bool allowPassthrough = true,
+    String? sharedRef,
   }) {
     final Map<String, Object?> schema = _deepCopyMap(codec.schema);
     // D18: description - field description overrides codec description.
@@ -462,9 +713,39 @@ class SchemaAssembler {
       schema.remove('default');
     }
 
-    // For constrained wrapper the codec schema already merged traits; description/default
-    // handled above.
-    return allowPassthrough ? _withPassthrough(schema, field) : schema;
+    // For constrained wrapper the codec schema already merged traits;
+    // description/default handled above.
+    final Map<String, Object?> result = allowPassthrough
+        ? _withPassthrough(schema, field)
+        : schema;
+    if (sharedRef != null) {
+      return _codecRefWithOverlay(result, sharedRef, codec.schema);
+    }
+    return result;
+  }
+
+  /// The reference form of a deduped codec field: [ref] plus the keys of
+  /// [result] the shared def does not already carry. Annotation keywords
+  /// (description/default/…) are kept only when they differ from the def's
+  /// own value — JSON-Schema annotations beside a `$ref` override it — and
+  /// passthrough keys (minimum/minItems/format/…) are kept when the def does
+  /// not declare them. The def is [base], the codec's static schema.
+  static Map<String, Object?> _codecRefWithOverlay(
+    Map<String, Object?> result,
+    String ref,
+    Map<String, Object?> base,
+  ) {
+    final Map<String, Object?> out = <String, Object?>{kCatalogDefRef: ref};
+    for (final MapEntry<String, Object?> entry in result.entries) {
+      if (_annotationKeywords.contains(entry.key)) {
+        if (!_jsonEquals(entry.value, base[entry.key])) {
+          out[entry.key] = _deepCopyValue(entry.value);
+        }
+      } else if (!base.containsKey(entry.key)) {
+        out[entry.key] = _deepCopyValue(entry.value);
+      }
+    }
+    return out;
   }
 
   static String? _descriptionFor(PropFieldEntry field) => field.description;
@@ -790,4 +1071,23 @@ class SchemaAssembler {
     }
     return value;
   }
+}
+
+/// One shared codec definition in the cross-model dedup registry: the codec's
+/// static schema recorded once under [name], with [count] the number of
+/// distinct models that embed it. A schema embedded by a single model is never
+/// recorded (it stays inline).
+class _SharedCodecDef {
+  /// Creates a shared definition.
+  _SharedCodecDef(this.name, this.definition);
+
+  /// The `$defs` entry name, derived from the codec's generic argument.
+  final String name;
+
+  /// The codec's static schema map, the single definition every reference
+  /// resolves to.
+  final Map<String, Object?> definition;
+
+  /// The number of distinct models embedding this schema; 1 means inline.
+  int count = 0;
 }

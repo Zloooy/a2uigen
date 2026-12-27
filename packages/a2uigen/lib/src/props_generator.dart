@@ -16,6 +16,7 @@ import 'element_reader.dart';
 import 'library_index.dart';
 import 'props_model.dart';
 import 'props_reader.dart';
+import 'schema_assembler.dart';
 
 /// Generates the new-mode part-file library for one host library.
 class PropsGenerator {
@@ -29,7 +30,6 @@ class PropsGenerator {
   /// then every function chunk, then the catalog registry chunk(s).
   String generateLibrary(LibraryElement library) {
     final PropsReader reader = PropsReader();
-    final CodeEmitter emitter = CodeEmitter();
     final AnnotationReader annotations = AnnotationReader(_reader);
     final LibraryIndex index = LibraryIndex(_reader);
     final CatalogResolver catalogResolver = CatalogResolver(_reader);
@@ -118,15 +118,27 @@ class PropsGenerator {
       );
     }
 
-    // 5. Emit components, then functions, then catalog registries.
+    // 5. Emit components, then functions, then catalog registries. The
+    //    library-wide codec dedup registry is computed first: a codec schema
+    //    embedded by more than one model is recorded once as a shared catalog
+    //    `$defs` entry and every use references it; single-use codecs stay
+    //    inline.
+    final Map<String, Object?> sharedDefs = SchemaAssembler.dedupLibrary(
+      componentModels,
+      functionModelList,
+    );
+    final CodeEmitter dedupEmitter = CodeEmitter(
+      dedup: true,
+      sharedDefs: sharedDefs,
+    );
     for (final PropsModel model in componentModels) {
-      chunks.add(emitter.emitComponent(model, emitted: emitted));
+      chunks.add(dedupEmitter.emitComponent(model, emitted: emitted));
     }
     for (final FunctionModel model in functionModelList) {
-      chunks.add(emitter.emitFunction(model, emitted: emitted));
+      chunks.add(dedupEmitter.emitFunction(model, emitted: emitted));
     }
     for (final CatalogModel catalog in catalogs) {
-      chunks.add(emitter.emitCatalog(catalog, emitted: emitted));
+      chunks.add(dedupEmitter.emitCatalog(catalog, emitted: emitted));
     }
     return chunks.join('\n\n');
   }
