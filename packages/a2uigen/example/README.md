@@ -348,7 +348,10 @@ method's Dart return type. When declared, use the sealed
 `.any()`, `.void_()`, `.validationResult()`, `.object(...)`). For a typed
 object result, `A2uiFunctionReturn.object(codec: ...)` lets the generator
 encode the Dart return value in `execute`; `object()` without a codec accepts
-only a JSON-native `Map<String, Object?>` return.
+only a JSON-native `Map<String, Object?>` return. For a typed list result,
+`A2uiFunctionReturn.array(codec: ...)` lets the generator encode every item of
+the returned list through the codec — the codec's `T` is the ITEM type, never
+the whole list; `array()` without a codec accepts only a JSON-native list.
 
 `requiresUserActivation` means the function runs only from a user-triggered
 action, so a streamed surface cannot pop a modal on its own.

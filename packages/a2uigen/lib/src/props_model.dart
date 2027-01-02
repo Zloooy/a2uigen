@@ -24,10 +24,13 @@ class ReturnAnnotation {
   /// The sealed variant name (`string`, `object`, ...).
   final String variantName;
 
-  /// Explicit return codec for `object(codec: ...)`, if declared.
+  /// Explicit return codec for `object(codec: ...)`; for `array(codec: ...)`
+  /// it is the codec of the list's ITEM type (D10 element convention), not of
+  /// the whole list. Null when no codec was declared.
   final CodecRef? codec;
 
   bool get isObject => variantName == 'object';
+  bool get isArray => variantName == 'array';
   bool get isAny => variantName == 'any';
   bool get isVoid => variantName == 'void_';
 }
@@ -545,11 +548,14 @@ class FunctionModel {
   /// then omits the key. Hand-built models default to true.
   final bool returnTypeDeclared;
 
-  /// The explicit codec declared on `A2uiFunctionReturn.object(codec: ...)`,
-  /// or null when no explicit return codec was declared.
+  /// The explicit codec declared on `A2uiFunctionReturn.object(codec: ...)` —
+  /// or, for `A2uiFunctionReturn.array(codec: ...)`, the codec of the list's
+  /// ITEM type (D10 element convention). Null when no explicit return codec was
+  /// declared.
   final CodecRef? returnCodec;
 
   /// The effective return codec after resolution (explicit or inferred by type).
+  /// For the array variant this is the resolved ITEM codec.
   final CodecRef? resolvedReturnCodec;
 
   /// Declared return variant name (`string`, `object`, `any`, ...), or null when

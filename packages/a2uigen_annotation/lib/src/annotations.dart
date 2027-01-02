@@ -133,8 +133,12 @@ sealed class A2uiFunctionReturn {
   /// A boolean return.
   const factory A2uiFunctionReturn.boolean() = A2uiBooleanReturn;
 
-  /// An array return.
-  const factory A2uiFunctionReturn.array() = A2uiArrayReturn;
+  /// An array return. When [codec] is provided, it is the codec of the list's
+  /// ITEM type (the same element-codec convention an args field uses): the
+  /// generator encodes every item of the returned `List<T>` through it in
+  /// `execute`, and the codec's `T` must be the item type.
+  const factory A2uiFunctionReturn.array({A2uiCodec<Object?>? codec}) =
+      A2uiArrayReturn;
 
   /// An unconstrained return (escape hatch, no serialization guarantees).
   const factory A2uiFunctionReturn.any() = A2uiAnyReturn;
@@ -182,7 +186,12 @@ final class A2uiBooleanReturn extends A2uiFunctionReturn {
 /// Array return variant.
 final class A2uiArrayReturn extends A2uiFunctionReturn {
   /// Creates an array return descriptor.
-  const A2uiArrayReturn();
+  const A2uiArrayReturn({this.codec});
+
+  /// Codec of the list's item type, used to encode each item of the typed Dart
+  /// return value in generated `execute`. When `null`, the return value must
+  /// already be a JSON-native array list.
+  final A2uiCodec<Object?>? codec;
 
   @override
   A2uiReturnType get wireType => A2uiReturnType.array;

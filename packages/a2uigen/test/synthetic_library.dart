@@ -290,7 +290,7 @@ class A2uiFunctionReturn {
   const factory A2uiFunctionReturn.string() = A2uiStringReturn;
   const factory A2uiFunctionReturn.number() = A2uiNumberReturn;
   const factory A2uiFunctionReturn.boolean() = A2uiBooleanReturn;
-  const factory A2uiFunctionReturn.array() = A2uiArrayReturn;
+  const factory A2uiFunctionReturn.array({A2uiCodec? codec}) = A2uiArrayReturn;
   const factory A2uiFunctionReturn.any() = A2uiAnyReturn;
   const factory A2uiFunctionReturn.void_() = A2uiVoidReturn;
   const factory A2uiFunctionReturn.validationResult() = A2uiValidationResultReturn;
@@ -299,7 +299,7 @@ class A2uiFunctionReturn {
 class A2uiStringReturn extends A2uiFunctionReturn { const A2uiStringReturn(); @override A2uiReturnType get wireType => A2uiReturnType.string; }
 class A2uiNumberReturn extends A2uiFunctionReturn { const A2uiNumberReturn(); @override A2uiReturnType get wireType => A2uiReturnType.number; }
 class A2uiBooleanReturn extends A2uiFunctionReturn { const A2uiBooleanReturn(); @override A2uiReturnType get wireType => A2uiReturnType.boolean; }
-class A2uiArrayReturn extends A2uiFunctionReturn { const A2uiArrayReturn(); @override A2uiReturnType get wireType => A2uiReturnType.array; }
+class A2uiArrayReturn extends A2uiFunctionReturn { const A2uiArrayReturn({this.codec}); final A2uiCodec? codec; @override A2uiReturnType get wireType => A2uiReturnType.array; }
 class A2uiAnyReturn extends A2uiFunctionReturn { const A2uiAnyReturn(); @override A2uiReturnType get wireType => A2uiReturnType.any; }
 class A2uiVoidReturn extends A2uiFunctionReturn { const A2uiVoidReturn(); @override A2uiReturnType get wireType => A2uiReturnType.void_; }
 class A2uiValidationResultReturn extends A2uiFunctionReturn { const A2uiValidationResultReturn(); @override A2uiReturnType get wireType => A2uiReturnType.validationResult; }

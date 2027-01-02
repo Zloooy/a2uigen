@@ -262,7 +262,7 @@ class PropsReader {
     );
 
     CodecRef? resolvedReturnCodec = declaredReturn?.codec;
-    if (resolvedReturnCodec == null && (declaredReturn?.isObject ?? false)) {
+    if (resolvedReturnCodec == null && declaredReturn?.isObject == true) {
       // Optional fallback: function-level codec matching the return type key.
       final String returnTypeKey = _returnTypeKey(body.type.returnType);
       if (returnTypeKey != 'dynamic' && returnTypeKey != 'void') {
@@ -270,6 +270,26 @@ class PropsReader {
             .where(
               (CodecRef c) =>
                   c.typeArgument.replaceAll('?', '') == returnTypeKey,
+            )
+            .toList();
+        if (matches.length == 1) {
+          resolvedReturnCodec = matches.single;
+        }
+      }
+    } else if (resolvedReturnCodec == null &&
+        declaredReturn?.isArray == true) {
+      // The array codec is an ITEM codec (D10 element convention): the
+      // function-level fallback matches a codec whose type argument is the
+      // list's element type, not the whole List type.
+      final DartType? elementType = CodecRegistry.listElementTypeOf(
+        body.type.returnType,
+      );
+      if (elementType != null) {
+        final String elementKey = CodecRegistry.nonNullableTypeKey(elementType);
+        final List<CodecRef> matches = codecs
+            .where(
+              (CodecRef c) =>
+                  c.typeArgument.replaceAll('?', '') == elementKey,
             )
             .toList();
         if (matches.length == 1) {

@@ -246,6 +246,13 @@ infer from the `call` return type):
 - `A2uiFunctionReturn.string()` / `.number()` / `.boolean()` / `.array()` /
   `.any()` / `.void_()` / `.validationResult()` — map to the corresponding wire
   `A2uiReturnType`.
+- `A2uiFunctionReturn.array({A2uiCodec<Object?>? codec})` — wire type is
+  `array`. With `codec`, the codec is the list's ITEM (element) type codec —
+  the same element-codec convention an args field uses, never the whole list
+  type: `execute` encodes every item of the returned `List<T>` through it via
+  `A2uiFunctionCodecContext(key: 'return', ...)`, and the codec's `T` must be
+  the item type. Without a codec, the return value must already be a
+  JSON-native list.
 - `A2uiFunctionReturn.object({A2uiCodec<Object?>? codec})` — wire type is
   `object`. With `codec`, the generator encodes the typed Dart return value in
   `execute` via `A2uiFunctionCodecContext(key: 'return', ...)`. Without a codec,
@@ -266,12 +273,12 @@ error the build reports.
 
 ```yaml
 dependencies:
-  a2uigen_annotation: ^0.7.0
+  a2uigen_annotation: ^0.6.4
   a2ui_core: ^0.12.0
   a2ui_flutter: ^0.8.0
 
 dev_dependencies:
-  a2uigen: ^0.7.0
+  a2uigen: ^0.6.4
   build_runner: ^2.17.1
 ```
 

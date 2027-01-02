@@ -70,7 +70,10 @@ contract (`.string()`, `.number()`, `.boolean()`, `.array()`, `.any()`,
 `.void_()`, `.validationResult()`, `.object(...)`); omit it to infer from the
 Dart return type. `A2uiFunctionReturn.object(codec: ...)` makes the generator
 encode a typed DTO return value in `execute`; `object()` without a codec accepts
-only a JSON-native `Map<String, Object?>` return.
+only a JSON-native `Map<String, Object?>` return. `A2uiFunctionReturn.array(codec: ...)`
+makes the generator encode every ITEM of a typed `List<T>` return through the
+codec (the codec's `T` is the item type, never the whole list); `array()`
+without a codec accepts only a JSON-native list return.
 
 ### Injected services
 

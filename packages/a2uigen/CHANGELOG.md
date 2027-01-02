@@ -2,6 +2,33 @@
 
 All notable changes to `a2uigen` are documented here.
 
+## 0.6.4
+
+### Added
+- `A2uiFunctionReturn.array(codec: ...)` carries an optional ITEM (element)
+  codec for `List<T>` returns — the same element-codec convention an args field
+  uses, never a whole-list codec. `execute` encodes every item of the returned
+  list through the codec with
+  `A2uiFunctionCodecContext(key: 'return', ...)`, e.g.
+  `__result.map((__item) => TitlesCodec().encode(__item as String, ...))`.
+  The generated `FunctionSpec` literal repeats the codec as
+  `A2uiFunctionReturn.array(codec: ...)`, and the wire return type stays
+  `A2uiReturnType.array`. Without a codec the return must already be a
+  JSON-native list.
+
+### Changed
+- Function-level codec fallback (`@A2uiGenFunction(codecs: [...])` without an
+  explicit return codec) for the array variant now matches a codec by the
+  list's ITEM type key instead of the whole `List<T>` key, matching the
+  element-codec convention.
+
+### Fixed
+- The array() item codec is validated at build time: the codec's `T` must equal
+  the element type of the returned `List<T>`; declaring one on a non-list
+  return is an error. A non-nullable item codec on a nullable element type is
+  rejected (the generated per-item `as T` cast would crash on a null item) —
+  use a nullable item codec (`A2uiCodec<T?>`) or return `List<T>`.
+
 ## 0.6.3
 
 ### Added

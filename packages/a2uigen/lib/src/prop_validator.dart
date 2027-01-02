@@ -13,6 +13,7 @@ import 'package:analyzer/dart/element/type.dart';
 import 'package:source_gen/source_gen.dart';
 
 import 'annotation_checkers.dart' show a2uiNodeClassName;
+import 'codec_registry.dart' show CodecRegistry;
 import 'element_reader.dart';
 import 'props_model.dart'
     show PropFieldEntry, PropFieldKind, PropsModel, ReturnAnnotation, CodecRef;
@@ -290,12 +291,15 @@ class PropValidator {
   }) {
     final A2uiReturnType wire = declared?.wireType ?? inferReturnType(returned);
 
-    // Codec is only meaningful for object returns.
-    if (declared != null && !declared.isObject && declared.codec != null) {
+    // Codec is only meaningful for object and array returns.
+    if (declared != null &&
+        !declared.isObject &&
+        !declared.isArray &&
+        declared.codec != null) {
       throw InvalidGenerationSourceError(
         'The @A2uiGenFunction "$className" declares returnType '
         '${declared.variantName} with a codec, but codecs are only supported '
-        'for object() returns.',
+        'for object() and array() returns.',
         element: body,
       );
     }
@@ -347,7 +351,13 @@ class PropValidator {
     if (declared.isObject) {
       final CodecRef? codec = resolvedReturnCodec ?? declared.codec;
       if (codec != null) {
-        _validateReturnCodecType(body, className, returned, codec);
+        _validateReturnCodecType(
+          body,
+          className,
+          returned,
+          codec,
+          variant: 'object',
+        );
         return;
       }
       // object() without codec: only JSON-native map.
@@ -358,6 +368,32 @@ class PropValidator {
         'JSON-native Map return (for example Map<String, Object?>). '
         'Use `A2uiFunctionReturn.object(codec: <codec>)` for typed DTOs, '
         'return a JSON map, or use `A2uiFunctionReturn.any()`.',
+        element: body,
+      );
+    }
+
+    if (declared.isArray) {
+      final CodecRef? codec = resolvedReturnCodec ?? declared.codec;
+      if (codec != null) {
+        // The array codec is an ITEM codec: the codec's T must be the element
+        // type of the returned List (the D10 element-codec convention), not the
+        // whole list type.
+        _validateReturnElementCodecType(
+          body,
+          className,
+          returned,
+          codec,
+        );
+        return;
+      }
+      // array() without codec: only JSON-native list.
+      if (returned is InterfaceType && _isListType(returned)) return;
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction body "$className.$callMethodName" returns '
+        '"$returned", but returnType array() without a codec only allows a '
+        'JSON-native List return (for example List<Map<String, Object?>>). '
+        'Use `A2uiFunctionReturn.array(codec: <codec>)` for typed element '
+        'DTOs, return a JSON list, or use `A2uiFunctionReturn.any()`.',
         element: body,
       );
     }
@@ -375,8 +411,9 @@ class PropValidator {
     MethodElement body,
     String className,
     DartType returned,
-    CodecRef codec,
-  ) {
+    CodecRef codec, {
+    String variant = 'object',
+  }) {
     final String actual = _normalizedTypeDisplay(returned);
     final String expected = codec.typeArgument.replaceAll('?', '').trim();
     if (actual == expected) return;
@@ -385,9 +422,68 @@ class PropValidator {
       return;
     }
     throw InvalidGenerationSourceError(
-      'The @A2uiGenFunction "$className" declares an object() return codec for '
+      'The @A2uiGenFunction "$className" declares a $variant() return codec for '
       '"$expected", but the call() method returns "$returned". The codec type '
       'must match the Dart return type.',
+      element: body,
+    );
+  }
+
+  /// Validates the array() item codec: the codec's `T` must be the element type
+  /// of the returned `List<T>` (the D10 element-codec convention — the codec is
+  /// the ITEM type, never the whole list type). A bare `List` return or a
+  /// non-list return fails naming the item-type remedy.
+  ///
+  /// Nullability: the emitted per-item encode is `__item as T`, so a NON-NULL
+  /// item codec on a NULLABLE element type would crash on a null item at
+  /// runtime; the combination is rejected. A nullable item codec (`A2uiCodec<T?>`)
+  /// on a nullable element type is allowed (the cast `__item as T?` accepts
+  /// null, and a nullable codec's `encode` handles it).
+  void _validateReturnElementCodecType(
+    MethodElement body,
+    String className,
+    DartType returned,
+    CodecRef codec,
+  ) {
+    final String expected = codec.typeArgument.replaceAll('?', '').trim();
+    final bool codecNullable = codec.typeArgument.endsWith('?');
+    if (returned is! InterfaceType || !_isListType(returned)) {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction "$className" declares an array() return codec '
+        'for item type "$expected", but the call() method returns '
+        '"$returned", which is not a List. Declare `A2uiFunctionReturn.array('
+        'codec: <codec>)` only on a List return, or use '
+        '`A2uiFunctionReturn.object(codec: <codec>)` for a typed object.',
+        element: body,
+      );
+    }
+    final DartType elementType = CodecRegistry.listElementTypeOf(returned)!;
+    final String actual = _normalizedTypeDisplay(elementType);
+    final bool elementNullable = actual.endsWith('?');
+    if (actual == expected) return;
+    // A nullable element matching a non-nullable codec type argument is a
+    // runtime crash risk (the per-item `as T` cast rejects a null item), so it
+    // is rejected; only a nullable codec accepts a nullable element.
+    if (!codecNullable && actual == '$expected?') {
+      throw InvalidGenerationSourceError(
+        'The @A2uiGenFunction "$className" declares an array() return codec '
+        'for the non-nullable item type "$expected", but the call() method '
+        'returns "$returned", whose items are nullable. A non-nullable item '
+        'codec cannot encode a null item. Use a nullable item codec '
+        '(A2uiCodec<$expected?>) or return a List<$expected>.',
+        element: body,
+      );
+    }
+    if (!elementNullable && actual.replaceAll('?', '') == expected) {
+      // A non-nullable element under a nullable codec type argument is safe:
+      // the cast `__item as T?` accepts a non-null item.
+      return;
+    }
+    throw InvalidGenerationSourceError(
+      'The @A2uiGenFunction "$className" declares an array() return codec for '
+      'item type "$expected", but the call() method returns '
+      '"$returned". The array codec type must match the item type of the '
+      'Dart return type.',
       element: body,
     );
   }

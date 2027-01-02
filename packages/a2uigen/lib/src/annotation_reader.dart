@@ -2867,7 +2867,7 @@ class AnnotationReader {
       _ => A2uiReturnType.any,
     };
     CodecRef? codec;
-    if (variant == 'object') {
+    if (variant == 'object' || variant == 'array') {
       final DartObject? codecObj = object.getField('codec');
       final Expression? codecExpr = _namedArgOfExpression(expression, 'codec');
       if ((codecObj != null && !codecObj.isNull) || codecExpr != null) {
@@ -2876,6 +2876,7 @@ class AnnotationReader {
           expression: codecExpr,
           className: className,
           element: element,
+          variant: variant,
         );
       }
     }
@@ -2916,7 +2917,7 @@ class AnnotationReader {
           _ => A2uiReturnType.any,
         };
         CodecRef? codec;
-        if (variant == 'object') {
+        if (variant == 'object' || variant == 'array') {
           final Expression? codecExpr = inv.named['codec'];
           final DartObject? codecConst = codecExpr == null
               ? null
@@ -2927,6 +2928,7 @@ class AnnotationReader {
               expression: codecExpr,
               className: className,
               element: element,
+              variant: variant,
             );
           }
         }
@@ -2989,6 +2991,7 @@ class AnnotationReader {
     required Expression? expression,
     required String className,
     required Element element,
+    required String variant,
   }) {
     final bool declared =
         (constant != null && !constant.isNull) || expression != null;
@@ -3004,7 +3007,8 @@ class AnnotationReader {
         // Require expression.
       }
       throw InvalidGenerationSourceError(
-        'The @A2uiGenFunction on "$className" declares returnType.object(codec: ...), '
+        'The @A2uiGenFunction on "$className" declares '
+        'returnType.$variant(codec: ...), '
         'but the codec expression could not be read. Provide a const A2uiCodec '
         'expression that resolves at the top level of the host library.',
         element: element,
@@ -3022,7 +3026,8 @@ class AnnotationReader {
     }
     if (effective == null || effective.isNull) {
       throw InvalidGenerationSourceError(
-        'The @A2uiGenFunction on "$className" declares returnType.object(codec: '
+        'The @A2uiGenFunction on "$className" declares '
+        'returnType.$variant(codec: '
         '$runtimeExpression), but the codec is not a const value the generator '
         'can evaluate. Make the codec a const expression (a top-level const or '
         'a const constructor invocation) that resolves at the top level of the '

@@ -749,6 +749,10 @@ class CodeEmitter {
       case 'boolean':
         return 'A2uiFunctionReturn.boolean()';
       case 'array':
+        final CodecRef? codec = model.returnCodec;
+        if (codec != null) {
+          return 'A2uiFunctionReturn.array(codec: ${codec.runtimeExpression})';
+        }
         return 'A2uiFunctionReturn.array()';
       case 'any':
         return 'A2uiFunctionReturn.any()';
@@ -973,6 +977,10 @@ class CodeEmitter {
 
   List<String> _emitDirectFunctionExecuteBody(FunctionModel model) {
     final CodecRef? returnCodec = model.resolvedReturnCodec;
+    // The array variant's codec is an ITEM codec: execute encodes each item of
+    // the returned List through it (D10 element convention), not the whole list.
+    final bool itemCodec =
+        returnCodec != null && model.declaredReturnVariant == 'array';
     final bool nullableReturn =
         model.bodyReturnType.endsWith('?') ||
         model.bodyReturnType == 'dynamic' ||
@@ -987,6 +995,19 @@ class CodeEmitter {
       }
       if (returnCodec == null) {
         return <String>['    return $callExpr;'];
+      }
+      if (itemCodec) {
+        return <String>[
+          '    final __result = $callExpr;',
+          if (nullableReturn) '    if (__result == null) return null;',
+          '    return __result',
+          '        .map((Object? __item) =>',
+          '            ${returnCodec.runtimeExpression}.encode(',
+          '              __item as ${returnCodec.typeArgument},',
+          "              A2uiFunctionCodecContext(key: 'return', args: args.cast<String, Object?>(), dataContext: context),",
+          '            ))',
+          '        .toList();',
+        ];
       }
       return <String>[
         '    final __result = $callExpr;',
@@ -1056,12 +1077,26 @@ class CodeEmitter {
       out.add('    return null;');
     } else if (returnCodec != null) {
       if (nullableReturn) out.add('    if (__result == null) return null;');
-      out.add('    return ${returnCodec.runtimeExpression}.encode(');
-      out.add('      __result as ${returnCodec.typeArgument},');
-      out.add(
-        "      A2uiFunctionCodecContext(key: 'return', args: raw, dataContext: context),",
-      );
-      out.add('    );');
+      if (itemCodec) {
+        out.add('    return __result');
+        out.add('        .map((Object? __item) =>');
+        out.add(
+          '            ${returnCodec.runtimeExpression}.encode(',
+        );
+        out.add('              __item as ${returnCodec.typeArgument},');
+        out.add(
+          "              A2uiFunctionCodecContext(key: 'return', args: raw, dataContext: context),",
+        );
+        out.add('            ))');
+        out.add('        .toList();');
+      } else {
+        out.add('    return ${returnCodec.runtimeExpression}.encode(');
+        out.add('      __result as ${returnCodec.typeArgument},');
+        out.add(
+          "      A2uiFunctionCodecContext(key: 'return', args: raw, dataContext: context),",
+        );
+        out.add('    );');
+      }
     }
     return out;
   }

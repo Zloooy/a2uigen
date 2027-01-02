@@ -169,6 +169,18 @@ void main() {
       expect(const A2uiGenFunction('alert').traits, isNull);
     });
 
+    test('A2uiFunctionReturn.array carries its codec const-ly', () {
+      const A2uiFunctionReturn bare = A2uiFunctionReturn.array();
+      expect(bare.wireType, A2uiReturnType.array);
+      expect((bare as A2uiArrayReturn).codec, isNull);
+
+      const A2uiFunctionReturn carried = A2uiFunctionReturn.array(
+        codec: stringCodec,
+      );
+      expect(carried.wireType, A2uiReturnType.array);
+      expect((carried as A2uiArrayReturn).codec, same(stringCodec));
+    });
+
     test('@A2uiGenFunction carries traits const-ly (S1.2, D19)', () {
       const A2uiGenFunction annotation = A2uiGenFunction(
         'alert',

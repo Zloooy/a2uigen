@@ -2,9 +2,18 @@
 
 All notable changes to `a2uigen_annotation` are documented here.
 
-## 0.7.0
+## 0.6.4
 
-- Version bump for release alignment with `a2uigen` 0.7.0. No annotation API
+- Version bump for release alignment with `a2uigen` 0.6.4.
+- `A2uiFunctionReturn.array` gained the same optional `codec` argument as
+  `object`: `A2uiFunctionReturn.array({A2uiCodec<Object?>? codec})`. The codec
+  is the ITEM (element) type of the returned list — the same element-codec
+  convention an args field uses — never the whole list type. See `a2uigen`
+  0.6.4 for the generator-side support.
+
+## 0.6.3
+
+- Version bump for release alignment with `a2uigen` 0.6.3. No annotation API
   changes.
 
 ## 0.6.2
